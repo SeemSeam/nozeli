@@ -110,7 +110,7 @@
     "jszip": "3.10.2",
     "node-pty": "^1.1.0",
     "prettier": "3.6.2",
-    "tar": "7.5.22",
+    "tar": "8.0.2",
     "typescript": "5.9.3",
     "typescript-language-server": "6.0.2",
     "vscode-jsonrpc": "9.0.3",
