@@ -51,16 +51,32 @@ test('a project change during save refreshes the current project after settlemen
  let project='A',finish;const calls=[];const ui=fixture(async(op,payload)=>{calls.push([op,payload]);return op.endsWith('.save')?new Promise(resolve=>{finish=resolve;}):{ok:true,value:{...status,projectLimit:payload.projectId==='B'?5:3}};},()=>project);await ui.panel.refresh();ui.node('global-limit').value='12';ui.node('limits-form').listeners.input();const saving=ui.submit();project='B';await ui.panel.projectChanged();finish({ok:true,value:{...status,globalLimit:12}});await saving;assert.equal(ui.node('project-limit').value,5);assert.equal(ui.node('limits-save').disabled,false);assert.deepEqual(calls.at(-1),['settings.agents.status',{projectId:'B'}]);
 });
 
-const projectSkills=['nozeli-frontdesk-project-analysis','nozeli-frontdesk-project-progress','nozeli-frontdesk-history-handoff'];
-const flushSkills=()=>new Promise(resolve=>setImmediate(resolve));
-test('explicit project skill enable preserves selected skills without granting other disabled skills',async()=>{
- const selected=['nozeli-frontdesk-read-material'];let current=[...selected];const calls=[];
- const ui=fixture(async(op,payload)=>{calls.push([op,payload]);if(op==='managed.status')return {ok:true,value:{state:{bindings:{frontdesk:{skills:current}},roleSkills:{frontdesk:[...projectSkills,...selected,'nozeli-frontdesk-handoff']},jobs:[]}}};if(op==='managed.binding'){current=payload.skills;return {ok:true,value:{skills:current}};}return {ok:true,value:status};},()=> 'A');
- await ui.panel.refresh();await flushSkills();const enable=ui.container.querySelector('[data-frontdesk-skills-enable]');assert.equal(enable.disabled,false);assert.equal(calls.some(([op])=>op==='managed.binding'),false);
- await enable.onclick();const request=calls.find(([op])=>op==='managed.binding');assert.deepEqual(request,['managed.binding',{projectId:'A',role:'frontdesk',skills:[...selected,...projectSkills]}]);assert.equal(enable.hidden,true);
+test('the resource link navigates without reading or changing the role binding',async()=>{
+ const calls=[],container=el('section');let opened=0;
+ const panel=mountAgentSettings({container,getProjectId:()=> 'A',openFrontdesk:()=>opened++,invoke:async op=>{calls.push(op);return {ok:true,value:status};}});
+ await panel.refresh();container.querySelector('[data-agent-skills-link]').onclick();
+ assert.equal(opened,1);assert.deepEqual(calls,['settings.agents.status']);
 });
-test('project skill enable rejects a switched project and a busy frontdesk without changing its binding',async()=>{
- let id='A',busy=false;const calls=[];const ui=fixture(async(op,payload)=>{calls.push([op,payload]);return op==='managed.status'?{ok:true,value:{state:{bindings:{frontdesk:{skills:[]}},roleSkills:{frontdesk:projectSkills},jobs:busy?[{target:'frontdesk',status:'running'}]:[]}}}:{ok:true,value:status};},()=>id);
- await ui.panel.refresh();await flushSkills();const enable=ui.container.querySelector('[data-frontdesk-skills-enable]');id='B';await enable.onclick();assert.equal(calls.some(([op])=>op==='managed.binding'),false);
- busy=true;await ui.panel.projectChanged();await flushSkills();assert.equal(enable.disabled,true);await enable.onclick();assert.equal(calls.some(([op])=>op==='managed.binding'),false);
+test('quota edits block restart through save, late input and project switches until explicitly discarded',async()=>{
+ let project='A',finish;
+ const ui=fixture(async op=>op.endsWith('.save')?new Promise(resolve=>{finish=resolve;}):{ok:true,value:status},()=>project);
+ await ui.panel.refresh();ui.node('global-limit').value='14';ui.node('limits-form').listeners.input();
+ const pending=ui.submit();assert.equal(ui.panel.dirtySection(),'settings-agents');
+ ui.node('global-limit').value='15';ui.node('limits-form').listeners.input();project='B';await ui.panel.projectChanged();
+ finish({ok:true,value:{...status,globalLimit:14}});await pending;
+ assert.equal(ui.node('global-limit').value,'15');assert.equal(ui.node('global-limit').disabled,true);assert.equal(ui.panel.dirtySection(),'settings-agents');
+ ui.node('limits-discard').onclick();assert.equal(ui.panel.dirtySection(),null);
+});
+
+test('permanent reset forgets only the targeted quota and ignores its delayed receipt',async()=>{
+ let project='A',finish;
+ const ui=fixture(async op=>op.endsWith('.save')?new Promise(resolve=>{finish=resolve;}):{ok:true,value:status},()=>project);
+ await ui.panel.refresh();
+ const limit=ui.node('project-limit'),edit=value=>{limit.value=value;ui.node('limits-form').listeners.input();};
+ edit('6');const pending=ui.submit();
+ ui.panel.discardProject('A');assert.equal(ui.panel.dirtySection(),null);
+ project='B';await ui.panel.projectChanged();edit('7');
+ ui.panel.discardProject('A');finish({ok:true,value:{...status,projectLimit:6}});await pending;
+ assert.equal(limit.value,'7');assert.equal(ui.panel.dirtySection(),'settings-agents');
+ ui.panel.discardProject('B');assert.equal(ui.panel.dirtySection(),null);
 });

@@ -77,7 +77,8 @@ def build_repository(root, version, platforms, targeted=None):
     return git(root, 'rev-parse', 'HEAD')
 
 
-def build_assets(directory, version, head, with_mac, mac_commit=None, with_windows=False, windows_commit=None):
+def build_assets(directory, version, head, with_mac, mac_commit=None, with_windows=False, windows_commit=None,
+                 protocol='unsupported', candidate_protocol=None, omit_helper=False):
     """Public-asset layout: ASCII manifest names, builder-local 使用说明.md only."""
     directory.mkdir(parents=True, exist_ok=True)
     label = f'Nozeli-{version}-linux-x64'
@@ -111,9 +112,10 @@ def build_assets(directory, version, head, with_mac, mac_commit=None, with_windo
         win_commit = windows_commit or head
         win_name = f'Nozeli-{version}-windows-x64.zip'
         record = {'application': 'Nozeli', 'version': version, 'platform': 'win32', 'arch': 'x64',
-                  'commit': win_commit, 'codesign': 'unsigned', 'authenticode': False, 'autoUpdate': 'unsupported'}
+                  'commit': win_commit, 'codesign': 'unsigned', 'authenticode': False, 'autoUpdate': protocol}
         record_bytes = json.dumps(record).encode('utf-8')
-        candidate = {'version': version, 'platform': 'win32', 'arch': 'x64', 'automaticUpdater': 'unsupported',
+        candidate = {'version': version, 'platform': 'win32', 'arch': 'x64', 'commit': win_commit,
+                     'automaticUpdater': candidate_protocol or protocol,
                      'entries': [{'path': 'RELEASE.json', 'sha256': hashlib.sha256(record_bytes).hexdigest()}],
                      'nativeProvenance': {'schema': 1, 'commit': win_commit, 'files': {'fixture.node': 'fixture'}, 'buildInputs': {'fixture.cc': 'fixture'}}}
         with zipfile.ZipFile(directory / win_name, 'w') as archive:
@@ -121,7 +123,11 @@ def build_assets(directory, version, head, with_mac, mac_commit=None, with_windo
             archive.writestr(prefix + 'Nozeli.exe', b'fixture executable')
             archive.writestr(prefix + 'RELEASE.json', record_bytes)
             archive.writestr(prefix + 'WINDOWS-CANDIDATE.json', json.dumps(candidate))
-        write(directory / 'USAGE-windows.zh-CN.md', 'Unsigned; automatic updater unsupported.\n')
+            if protocol == 'native-windows-health-v1':
+                for helper in ['auto-update-windows', 'auto-update-windows-package', 'auto-update-files', 'auto-update-windows-helper']:
+                    if not (omit_helper and helper == 'auto-update-windows-helper'):
+                        archive.writestr(prefix + 'resources/app/src/main/' + helper + '.mjs', b'fixture')
+        write(directory / 'USAGE-windows.zh-CN.md', f'Unsigned; automatic updater {protocol}.\n')
         smoke = {'commit': win_commit, 'version': version, 'archive': win_name, 'archiveSha256': digest(directory / win_name),
                  'smoke': {'node': {'node': '22.23.4', 'electron': None}, 'electron': {'electron': '44.9.1'}, 'git': 'git version fixture'}}
         write(directory / 'WINDOWS-SMOKE.json', json.dumps(smoke))
@@ -253,6 +259,17 @@ SCENARIOS = [
          excludes=['macos-arm64']),
 ]
 
+for name, options, expected, message in [
+    ('native', {}, 0, 'PASS Windows updater components'),
+    ('manual', {'protocol': 'unsupported'}, 1, 'FAIL Windows metadata'),
+    ('mixed', {'candidate_protocol': 'unsupported'}, 1, 'FAIL Windows metadata'),
+    ('missing-helper', {'omit_helper': True}, 1, 'FAIL Windows updater components'),
+]:
+    SCENARIOS.append(dict(name='windows-update-' + name, version='0.1.0-beta.11', platforms=LINUX_PLATFORMS,
+                          targeted=['linux-x64', 'windows-x64'], phase='prepare', mac=False, windows=True,
+                          remote=None, expect=expected, contains=[message], excludes=[],
+                          updater={'protocol': 'native-windows-health-v1', **options}))
+
 for case in [
     dict(name='reuse-success-with-new-pending', duplicate='in_progress', expect=0),
     dict(name='reuse-never-masks-new-failure', duplicate='completed', duplicate_conclusion='failure', expect=1),
@@ -280,7 +297,8 @@ def run_scenario(workspace, scenario):
         assets = workspace / 'assets'
         manifest = build_assets(assets, scenario['version'], head,
                                 with_mac=scenario['mac'], mac_commit=scenario.get('mac_commit'),
-                                with_windows=scenario.get('windows', False), windows_commit=scenario.get('windows_commit'))
+                                with_windows=scenario.get('windows', False), windows_commit=scenario.get('windows_commit'),
+                                **scenario.get('updater', {}))
     remote = scenario.get('remote')
     if remote is not None:
         bare = workspace / 'origin.git'

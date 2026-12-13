@@ -1,14 +1,16 @@
 import {renderTagMarkdown} from './tag-markdown.mjs';
-export function describeAnnotationSource({relPath = '', anchor = {}, text = '', displayLocation} = {}) {
-  let location = displayLocation?.summary || displayLocation?.label || '';
+export function describeAnnotationSource({relPath = '', anchor = {}, text = '', displayLocation, materialDigest, sourceDraftDigest} = {}) {
+  let location = displayLocation?.summary || displayLocation?.label || (displayLocation?.page ? `第 ${displayLocation.page} 页` : '');
   if (!location && anchor.page) location = '第 ' + anchor.page + ' 页' + (anchor.space === 'rendered-page-normalized' && Number.isFinite(anchor.x) ? '位置' : '');
-  if (!location && Number.isInteger(anchor.start)) {
+  if (!location && Number.isInteger(anchor.start) && anchor.end <= text.length && text) {
     const line = point => text.slice(0, point).split('\n').length;
     location = anchor.start === anchor.end ? '第 ' + line(anchor.start) + ' 行位置' : '第 ' + line(anchor.start) + '–' + line(Math.max(anchor.start,anchor.end-1)) + ' 行';
   }
   if (!location && anchor.space === 'image-normalized') location = Number.isFinite(anchor.x) ? '图片位置' : '图片区域';
   if (!location && anchor.space === 'pptx-slide-normalized') location = Number.isFinite(anchor.x) ? '幻灯片位置' : '幻灯片区域';
-  return [relPath, location || '所选内容'].filter(Boolean).join(' · ');
+  const digest = sourceDraftDigest || materialDigest;
+  const version = digest ? `${sourceDraftDigest ? '草稿版本' : '版本'} ${digest.slice(0, 8)}` : '';
+  return [relPath?.split(/[\\/]/).pop(), location || '所选内容', version].filter(Boolean).join(' · ');
 }
 export function mountAnnotationComposer({root,input}) {
   root.classList.add('annotation-composer');

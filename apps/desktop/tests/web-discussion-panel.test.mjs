@@ -21,3 +21,21 @@ test('reopening the same committed webpage retains unsent text selection and nod
  panel.setPage(other);assert.equal(send.disabled,true);assert.equal(input.value,'未发送的具体问题');panel.setPage(url);assert.equal(send.disabled,false);
  input.listeners.get('compositionstart')();await assert.rejects(panel.flush());assert.equal(saved,'未发送的具体问题');assert.equal(input.value,saved);input.listeners.get('compositionend')();await panel.flush();
 });
+
+test('navigation during save blocks dispatch and old replies keep their own source',async t=>{
+ const previous=globalThis.document,doc={createElement:tag=>Object.assign(new Element(tag),{ownerDocument:doc}),createElementNS:(_,tag)=>doc.createElement(tag),addEventListener(){},removeEventListener(){}};
+ globalThis.document=doc;t.after(()=>{globalThis.document=previous;});
+ const url='https://example.test/original',calls=[];
+ const panel=mountWebDiscussion({identity:{},call:async(_,request)=>{
+  calls.push(request.action);
+  return {draft:'问题',messages:[{role:'user',text:'历史问题',material:{url,title:'原网页',quote:'原文'},delivery:{truncated:true,textCharacters:5,snapshotTextCharacters:10}}]};
+ }});t.after(()=>panel.dispose());
+ panel.setPage(url,{loading:true});await panel.open({url,token:'origin',quotePreview:'今天的引用'});
+ const [header,,history,input,actions]=panel.node.children,[send,task]=actions.children;
+ assert.match(header.textContent,/今天的引用/);assert.equal(send.disabled,true);assert.equal(task.disabled,true);
+ panel.setPage(url,{error:'offline'});await send.onclick();assert.deepEqual(calls,['read']);
+ panel.setPage(url);const submitting=task.onclick();panel.setPage('https://example.test/next');await submitting;
+ assert.deepEqual(calls,['read','draft']);assert.equal(input.value,'问题');
+ const source=history.children[0].children[2].textContent;
+ assert.ok(source.includes(url));assert.match(source,/原选区：原文/);assert.match(source,/5\/10/);
+});

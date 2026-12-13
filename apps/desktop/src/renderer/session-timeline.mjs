@@ -19,12 +19,13 @@ export function createTaskReadingMemory(initial={},onChange=()=>{}){
  return {get:key=>values.get(key),has:key=>values.has(key),set(key,value){values.delete(key);values.set(key,value);while(values.size>400)values.delete(values.keys().next().value);publish();return this;},delete(key){const changed=values.delete(key);if(changed)publish();return changed;}};
 }
 function TaskCard(props){return h(TaskReader,props);}
-export function TaskReader({row,state,projectId,onResult,openFrozenChange,context,call,embedded=false,range,readingMemory,pinnedObjectId}){
+export function TaskReader({row,state,projectId,onResult,openFrozenChange,context,call,embedded=false,range,readingMemory,pinnedObjectId,returnToChat}){
  const localMemory=useRef(new Map()),disclosures={memory:readingMemory||localMemory.current,scope:JSON.stringify([projectId,row.sourceJobId||row.workId,embedded?'review':'conversation'])},view=taskPresentation(row,state),tone=taskIdentityTone(taskIdentityKey(projectId,state,row));
  const bodyKey=disclosures.scope+':body',processKey=disclosures.scope+':process',bodyRef=useRef(null),toggleRef=useRef(null),processRef=useRef(null);
  const [open,setOpen]=useState(()=>disclosures.memory.get(bodyKey)??embedded),[processOpen,setProcessOpen]=useState(()=>disclosures.memory.get(processKey)??false),[location,setLocation]=useState(null);
  const disclose=value=>{if(!value&&bodyRef.current?.contains(document.activeElement))toggleRef.current?.focus({preventScroll:true});disclosures.memory.set(bodyKey,value);setOpen(value);};
  const showProcess=messageId=>{disclose(true);disclosures.memory.set(processKey,true);setProcessOpen(true);if(messageId)setLocation({id:messageId,nonce:Date.now()});};
+ useLayoutEffect(()=>{if(!returnToChat)return;disclose(true);disclosures.memory.set(processKey,false);setProcessOpen(false);},[returnToChat]);
  // Published/review events repeat the status. Keep a distinct live action or host
  // diagnostic when it helps explain work that is still active or held up.
  const detail=(view.running||['running','error','blocked','failed','interrupted','unknown','closing','paused'].includes(view.status))&&view.latest&&view.latest!=='尚无新的宿主事件'&&!view.label.includes(view.latest)?view.latest:null;
@@ -134,9 +135,9 @@ function HistoricalModel({entry}){
  if(entry.speaker!=='agent'||entry.hostTurnStatus)return null;
  return h('details',{className:'session-model-source'},h('summary',null,'模型来源'),h('small',{'data-history-model':entry.model?'recorded':'not-recorded'},entry.model?(entry.provider||'来源未记录')+' / '+entry.model:'模型未记录'));
 }
-const Message=memo(function Message({entry,entries,state,context,onTask,call,unbound=false}){
+const Message=memo(function Message({entry,entries,state,context,onTask,call,unbound=false,execution:replyExecution}){
  const process=entries?.filter(item=>item!==entry&&!item.hostTurnStatus)||[];
- const execution=entry.speaker==='user'||unbound?null:turnPresentation(entries||[entry],state);
+ const execution=entry.speaker==='user'||unbound?null:replyExecution??turnPresentation(entries||[entry],state);
  const role=messageRole(entry,state,{unbound});
  const name=role==='user'?'你':role==='system'?(entry.speaker==='tool'?'工具':'Nozeli'):role==='frontdesk'?'前台':role==='orchestrator'?'主控':'Worker';
  const background=Boolean(entry.taskRequestId)||entry.target==='orchestrator'||Boolean(entry.workId);
@@ -169,8 +170,8 @@ const Message=memo(function Message({entry,entries,state,context,onTask,call,unb
   entry.availability!=='read-required'&&hasReadableText(entry)&&!isProcessEntry(entry)&&(!entries||entries.includes(entry))&&h('details',{className:'message-actions','data-message-actions-menu':'',ref:menuRef,open:menuOpen},h(ActionButton,{as:'summary',action:'more',label:name+'的消息操作','data-message-actions-toggle':'','aria-haspopup':'menu','aria-expanded':menuOpen,onClick:event=>{event.preventDefault();setMenuOpen(value=>!value);}}),h('div',{className:'message-actions-list',role:'menu'},h('button',{type:'button',role:'menuitem','data-message-action':'quote',disabled:!context?.onQuote&&!window.__composerMaterials,onClick:()=>{setMenuOpen(false);const quote={role:role==='orchestrator'?'orchestrator':entry.speaker,text:entry.text,time:entry.at||''};if(context?.onQuote)context.onQuote(quote);else window.__composerMaterials?.setQuote(quote);}},'引用'),h('button',{type:'button',role:'menuitem','data-message-action':'copy',onClick:copy,disabled:copyState==='pending','data-message-copy':copyState,'aria-live':'polite'},copyState==='pending'?'正在复制…':copyState==='copied'?'已复制纯文本':copyState==='failed'?'复制失败，重试':'复制纯文本'),onTask&&!background&&entry.source!=='legacy'&&h('button',{type:'button',role:'menuitem','data-message-action':'task',onClick:()=>{setMenuOpen(false);onTask(entry);}},'转为后台任务'))));
 });
 function Reply({row,...props}){
- const {answer,entry}=replyPresentation(row.entries,props.state);
- return h(Message,{...props,onTask:answer?.speaker==='agent'?props.onTask:null,entry,entries:row.entries});
+ const {answer,entry,execution}=replyPresentation(row.entries,props.state);
+ return h(Message,{...props,onTask:answer?.speaker==='agent'?props.onTask:null,entry,entries:row.entries,execution});
 }
 export function taskReadingRows(row,state){
  const seen=new Set(),records=[];
@@ -256,8 +257,19 @@ function FrozenFiles({receipt,call,openFrozenChange,projectId}){
  useLayoutEffect(()=>{setState({files:[],loading:true,error:null,nextOffset:null,total:null,offset:0,requestOffset:0});if(changeSetId)void load();return()=>{request.current++;};},[changeSetId,projectId]);
  if(!changeSetId)return h('section',{className:'session-frozen-files'},'冻结变更不可用：此轮没有已绑定的变更集；未用模型清单或当前文件替代。');
  return h('section',{className:'session-frozen-files','data-change-set':changeSetId,'aria-label':'本轮冻结变更文件'},
-  h('h4',null,'冻结变更',state.total==null?' · 文件数量未知':' · '+state.total+' 个文件'),h(Fold,{label:'版本依据'},'相对本次工作输入的冻结版本，不以当前文件代替。'),
-  h('ul',null,state.files.map(file=>{const path=file.path,label=file.oldPath&&file.oldPath!==path?file.oldPath+' → '+path:path,hasMaterial=receipt.workId&&receipt.objectId&&(file.after||file.before),openDiff=()=>Promise.resolve(openFrozenChange?.({projectId,changeSetId,fileId:file.fileId})).catch(error=>setState(old=>({...old,error:error.message})));return h('li',{key:file.fileId},h('button',{type:'button','data-frozen-file':file.fileId,title:hasMaterial?'查看本轮成果内容与实际效果；已删除文件显示修改前':'查看本轮冻结差异；此记录没有可打开的成果版本',onClick:()=>hasMaterial?void openMaterial(file):void openDiff()},h(FileIcon,{path}),h('span',{className:'session-file-path'},label),h('small',{className:'session-file-status'},h('span',{'data-file-status':file.status},file.status),file.added!=null&&h('span',{className:'session-file-added'},' +'+file.added),file.deleted!=null&&h('span',{className:'session-file-deleted'},' −'+file.deleted))),hasMaterial&&h('button',{type:'button',className:'session-result-material','data-frozen-diff':file.fileId,title:'查看输入基线与发布冻结候选的只读代码差异',onClick:()=>void openDiff()},'代码差异'));})),
+  h('h4',null,'冻结变更',state.total==null?' · 文件数量未知':' · '+state.total+' 个文件'),h(Fold,{label:'版本依据'},'本次工作输入与发布冻结候选的比较，不含人工稿，不以当前文件代替。'),
+  h('ul',null,state.files.map(file=>{
+   const path=file.path,label=file.oldPath&&file.oldPath!==path?file.oldPath+' → '+path:path;
+   const hasMaterial=receipt.workId&&receipt.objectId&&(file.after||file.before);
+   const compare=file.binary?'版本信息':'查看差异';
+   const hint=file.binary?'查看二进制文件的冻结版本信息':'查看输入基线与发布冻结候选的只读差异，不含人工稿';
+   const openDiff=()=>Promise.resolve(openFrozenChange?.({projectId,changeSetId,fileId:file.fileId})).catch(error=>setState(old=>({...old,error:error.message})));
+   return h('li',{key:file.fileId},
+    h('button',{type:'button','data-frozen-file':file.fileId,title:hasMaterial?'查看本轮成果内容与实际效果；已删除文件显示修改前':hint,onClick:()=>hasMaterial?void openMaterial(file):void openDiff()},
+     h(FileIcon,{path}),h('span',{className:'session-file-path'},label),
+     h('small',{className:'session-file-status'},h('span',{'data-file-status':file.status},file.status),file.added!=null&&h('span',{className:'session-file-added'},' +'+file.added),file.deleted!=null&&h('span',{className:'session-file-deleted'},' −'+file.deleted),!hasMaterial&&' · '+compare)),
+    hasMaterial&&h('button',{type:'button',className:'session-result-material','data-frozen-diff':file.fileId,'aria-label':compare+'：'+path,title:hint,onClick:()=>void openDiff()},compare));
+  })),
   state.loading&&h('p',{role:'status'},'读取冻结清单…'),state.error&&h('p',{role:'alert'},state.error,h('button',{type:'button',disabled:state.loading,onClick:()=>load(state.requestOffset)},'重试读取')),h('nav',{'aria-label':'冻结文件分页'},h('span',null,state.total?'第 '+(state.offset+1)+'–'+(state.offset+state.files.length)+' / '+state.total+' 个文件':''),state.offset>0&&h(ActionButton,{action:'previous',text:'上一页变更文件',label:'上一页变更文件',disabled:state.loading,onClick:()=>load(Math.max(0,state.offset-100))}),state.nextOffset!=null&&h(ActionButton,{action:'next',text:'更多变更文件',label:'下一页变更文件',disabled:state.loading,onClick:()=>load(state.nextOffset)})));
 }
 function TimelineRow({row,...props}){

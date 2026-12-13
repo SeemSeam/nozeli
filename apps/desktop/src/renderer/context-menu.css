@@ -1,23 +1,47 @@
-.nozeli-context-menu{position:fixed;z-index:120000;margin:0;box-sizing:border-box;min-width:218px;max-width:calc(100vw - 12px);max-height:calc(100vh - 12px);overflow:auto;padding:5px;border:1px solid #d1d4c9;border-radius:7px;background:#fcfcf8;color:#303a32;box-shadow:0 6px 24px #27312629;font:13px/1.4 system-ui;user-select:none}
+/* Standalone document frames load this stylesheet without the app palette.
+   Layered system colors yield to the shell's unlayered appearance tokens. */
+@layer menu-frame-defaults{
+  :root{
+    --paper:Canvas;--ink:CanvasText;--muted:GrayText;--line:ButtonBorder;
+    --ui-control-ink:CanvasText;--ui-control-focus:Highlight;
+    --ui-control-hover:color-mix(in srgb,Highlight 16%,Canvas);
+    --ui-control-active:color-mix(in srgb,Highlight 25%,Canvas);
+    --ui-danger-bg:CanvasText;
+  }
+  html[data-theme=dark] :is(.nozeli-context-menu,.context-menu,.contextmenu,.generic-popover){color-scheme:dark}
+}
+.nozeli-context-menu{position:fixed;z-index:120000;margin:0;box-sizing:border-box;min-width:min(218px,100vw - 12px);width:max-content;max-width:calc(100vw - 12px);max-height:calc(100dvh - 12px);overflow:auto;overscroll-behavior:contain;padding:5px;border:1px solid var(--line);border-radius:7px;background:var(--paper);color:var(--ink);box-shadow:0 6px 24px #0002;font:var(--chrome-font-size,13px)/1.4 var(--chrome-font-family,system-ui);user-select:none}
 .nozeli-context-menu[hidden]{display:none!important}
-.nozeli-context-menu>button{display:flex;align-items:center;justify-content:space-between;gap:22px;width:100%;min-height:29px;padding:5px 8px;margin:0;border:0;border-radius:3px;white-space:nowrap;text-align:left;color:inherit;background:transparent;font:inherit;cursor:default}
-.nozeli-context-menu>button:hover:not(:disabled),.nozeli-context-menu>button:focus-visible{outline:0;background:#e6ede2;color:#283e2f}
-.nozeli-context-menu>button:disabled{opacity:.42}
+.nozeli-context-menu>button{box-sizing:border-box;display:flex;align-items:center;justify-content:space-between;gap:16px;width:100%;min-height:29px;padding:5px 8px;margin:0;border:0;border-radius:3px;white-space:normal;overflow-wrap:anywhere;text-align:left;color:inherit;background:transparent;font:inherit;cursor:default}
+.nozeli-context-menu>button>span{min-width:0}
+.nozeli-context-menu>button:is(:hover,:focus-visible,[aria-expanded=true]):not(:disabled){background:var(--ui-control-hover);color:var(--ink)}
+.nozeli-context-menu>button:focus-visible{outline:2px solid var(--ui-control-focus);outline-offset:-2px}
+.nozeli-context-menu>button:disabled{color:var(--muted);opacity:.65}
+.nozeli-context-menu>button:is([data-command=trash],[data-command=card-remove],[data-command=delete-project],[data-command=reset-project]):not(:disabled)>span{color:var(--ui-danger-bg);font-weight:600}
 .nozeli-context-menu>button[role="menuitemcheckbox"]>span::before{content:"";display:inline-block;width:1.3em}
 .nozeli-context-menu>button[role="menuitemcheckbox"][aria-checked="true"]>span::before{content:"✓"}
-.nozeli-context-menu kbd{font:11px system-ui;color:#7a8477}
+.nozeli-context-menu kbd{font:inherit;color:var(--ui-control-ink);min-width:0;overflow-wrap:anywhere}
+.nozeli-context-menu kbd:empty{display:none}
 .nozeli-context-menu kbd .ui-icon{display:block;width:14px;height:14px;color:inherit;pointer-events:none}
-.document-menu-separator{height:1px;margin:5px 3px;background:#dfe2d8}
+.document-menu-separator{height:1px;margin:5px 3px;background:var(--line)}
 /* Native driver shells use the same dimensions and focus treatment. */
-.context-menu,.contextmenu>.menu-content{box-sizing:border-box!important;min-width:218px!important;max-width:calc(100vw - 12px);max-height:calc(100vh - 12px);padding:5px!important;border:1px solid #d1d4c9!important;border-radius:7px!important;background:#fcfcf8!important;color:#303a32!important;box-shadow:0 6px 24px #27312629!important;font:13px/1.4 system-ui!important}
-.context-menu-item,.contextmenu .menu-item:not(.divider){min-height:29px!important;height:auto!important;padding:5px 8px!important;border-radius:3px;line-height:1.4!important;color:inherit}
-.context-menu-item:hover,.context-menu-item:focus-visible,.contextmenu .menu-item:not(.disable):hover,.contextmenu .menu-item:focus-visible{outline:0!important;background:#e6ede2!important}
-.contextmenu .sub-menu{display:none!important;box-sizing:border-box;min-width:150px;max-width:calc(100vw - 12px);max-height:calc(100vh - 12px);overflow:auto;padding:5px;border:1px solid #d1d4c9;border-radius:7px;background:#fcfcf8;box-shadow:0 6px 24px #27312629}
+.context-menu,.contextmenu>.menu-content{box-sizing:border-box!important;min-width:min(218px,100vw - 12px)!important;max-width:calc(100vw - 12px);max-height:calc(100dvh - 12px);padding:5px!important;border:1px solid var(--line)!important;border-radius:7px!important;background:var(--paper)!important;color:var(--ink)!important;box-shadow:0 6px 24px #0002!important;font:var(--chrome-font-size,13px)/1.4 var(--chrome-font-family,system-ui)!important}
+.context-menu-item,.contextmenu .menu-item:not(.divider){min-height:29px!important;height:auto!important;padding:5px 8px!important;border-radius:3px;line-height:1.4!important;color:inherit!important}
+.context-menu-item[aria-disabled=true],.contextmenu .menu-item.disable{color:var(--muted)!important}
+.context-menu-item:hover,.context-menu-item:focus-visible,.contextmenu .menu-item:not(.disable):hover,.contextmenu .menu-item:focus-visible{background:var(--ui-control-hover)!important}
+.context-menu-item:focus-visible,.contextmenu .menu-item:focus-visible{outline:2px solid var(--ui-control-focus)!important;outline-offset:-2px}
+.contextmenu .sub-menu{display:none!important;box-sizing:border-box;min-width:150px;max-width:calc(100vw - 12px);max-height:calc(100dvh - 12px);overflow:auto;padding:5px;border:1px solid var(--line);border-radius:7px;background:var(--paper);color:var(--ink);box-shadow:0 6px 24px #0002}
 .contextmenu .menu-item[data-keyboard-open=true]>.menu-item-content>.sub-menu{display:block!important}
-.context-menu-items,.contextmenu>.menu-content{overflow-y:auto}
-.context-menu kbd{font:11px system-ui;color:#7a8477;margin-left:auto}
-.context-menu-default-content{display:flex!important;align-items:center;gap:22px;width:100%;color:#303a32!important}
-.context-menu .context-menu-item.sd-is-selected{background:#e6ede2!important}
+.context-menu-items,.contextmenu>.menu-content{max-height:calc(100dvh - 24px);overflow-y:auto}
+.context-menu kbd{font:inherit;color:var(--ui-control-ink);margin-left:auto}
+.context-menu-default-content{display:flex!important;align-items:center;gap:16px;width:100%;color:inherit!important}
+.context-menu .context-menu-item.sd-is-selected{background:var(--ui-control-active)!important}
 .context-menu:has(.context-menu-item:focus) .sd-is-selected:not(:focus){background:transparent!important}
-.generic-popover{border:1px solid #d1d4c9!important;border-radius:7px!important;background:#fcfcf8!important;color:#303a32!important;box-shadow:0 6px 24px #27312629!important}
-@media(forced-colors:active){.nozeli-context-menu{background:Canvas;color:CanvasText;border-color:CanvasText}.nozeli-context-menu>button:focus-visible{outline:1px solid Highlight}}
+.generic-popover{border:1px solid var(--line)!important;border-radius:7px!important;background:var(--paper)!important;color:var(--ink)!important;box-shadow:0 6px 24px #0002!important}
+@media(forced-colors:active){
+  .nozeli-context-menu>button:disabled{color:GrayText;opacity:1}
+  .nozeli-context-menu>button:disabled kbd{color:GrayText}
+  .nozeli-context-menu>button[data-command]>span{color:inherit!important}
+  .document-menu-separator{border-top:1px solid ButtonBorder;height:0}
+  .nozeli-context-menu>button:hover:not(:disabled),.nozeli-context-menu>button:focus-visible,.context-menu-item:focus-visible,.contextmenu .menu-item:focus-visible{outline:2px solid Highlight!important;outline-offset:-2px}
+}

@@ -559,8 +559,12 @@ test('fullunion: complete change set with fixed counts, exact accepted token and
   assert.equal(await fs.readFile(path.join(content,'gone.md'),'utf8').then(()=>true,()=>false),false);
 });
 
-test('accepted projection binds to its own publication: accepting B never pollutes historical A',async t=>{
-  const {c,w,objectId,dir}=await fixture(t);
+test('accepting the latest cumulative report preserves effective early changes and keeps history isolated',async t=>{
+  const {c,w,objectId,dir,content}=await fixture(t,{prePublish:async worktree=>{
+    await fs.writeFile(path.join(worktree,'early.md'),'Earlier deliverable still in scope.\n');
+    await fs.writeFile(path.join(worktree,'preview.html'),'Temporary preview.\n');
+    await fs.writeFile(path.join(worktree,'notes.md'),'Temporary notes revision.\n');
+  }});
   // A轮：人工稿→续作（消费A稿）→Worker发布B。
   await c.reviewSave({objectId,relPath:'reading.md',text:'# 阅读\n\nA轮人工确认正文。\n',expectedDraftRevision:0});
   const aRead=await c.reviewRead({objectId});
@@ -568,8 +572,10 @@ test('accepted projection binds to its own publication: accepting B never pollut
   await c.store.mutate(()=>{const job=c.store.state.jobs.find(j=>j.key==='review-continue:cont-accept-b-1');job.status='completed';job.completedAt=new Date().toISOString();});
   const v2='# 阅读\n\nWorker 候选正文 v2。\n';
   await fs.writeFile(path.join(dir,'reading.md'),v2);
+  await fs.rm(path.join(dir,'preview.html'));
+  await fs.writeFile(path.join(dir,'notes.md'),BASELINE_NOTES);
   await c.execution.publish(c.store.find(w.id),{id:'report-job-2'},()=>true);
-  await c.store.publish(w.id,2,'result',page('Candidate v2'),'report-2',{jobId:'report-job-2',files:[{relPath:'reading.md'},{relPath:'notes.md'}]});
+  await c.store.publish(w.id,2,'result',page('Final reading and early deliverable with reference notes'),'report-2',{jobId:'report-job-2',files:[{relPath:'reading.md'},{relPath:'early.md'},{relPath:'notes.md'}]});
   await c.store.settle(w.id);
   await c.store.mutate(()=>{c.store.state.jobs.push({id:'report-job-2',target:w.id,revision:2,type:'manual',status:'completed'});});
   const receipt2=c.store.state.receipts.find(r=>r.id==='report-2');
@@ -577,8 +583,14 @@ test('accepted projection binds to its own publication: accepting B never pollut
   const humanB='# 阅读\n\nB轮人工终稿。\n';
   await c.reviewSave({objectId:receipt2.objectId,relPath:'reading.md',text:humanB,expectedDraftRevision:0});
   const bRead=await c.reviewRead({objectId:receipt2.objectId});
+  assert.deepEqual(bRead.files.map(f=>[f.relPath,f.status]),[['early.md','added'],['notes.md','unchanged'],['reading.md','modified']]);
+  assert.equal(bRead.files.find(f=>f.relPath==='reading.md').baselineText,BASELINE_MD);
+  await assert.rejects(c.reviewAccept({objectId,reviewVersion:aRead.reviewVersion,requestKey:'accept-old-report'}));
   const outcome=await c.reviewAccept({objectId:receipt2.objectId,reviewVersion:bRead.reviewVersion,requestKey:'accept-on-b-1'});
   assert.equal(outcome.merge.status,'merged');
+  assert.equal(await fs.readFile(path.join(content,'early.md'),'utf8'),'Earlier deliverable still in scope.\n');
+  assert.equal(await fs.readFile(path.join(content,'notes.md'),'utf8'),BASELINE_NOTES);
+  await assert.rejects(fs.stat(path.join(content,'preview.html')),{code:'ENOENT'});
   // B：接受投影完整（精确令牌+人工稿）。
   const archivedB=await c.reviewRead({objectId:receipt2.objectId});
   assert.equal(archivedB.reviewVersion,bRead.reviewVersion);
@@ -588,6 +600,8 @@ test('accepted projection binds to its own publication: accepting B never pollut
   assert.equal(archivedB.files.find(f=>f.relPath==='reading.md').draft.text,humanB);
   // A：历史读取绝不投B的人工稿/B的接受令牌——回到A自身candidate字节与重算令牌。
   const oldA=await c.reviewRead({objectId});
+  assert.equal(oldA.files.find(f=>f.relPath==='preview.html')?.candidateText,'Temporary preview.\n');
+  assert.equal(oldA.files.find(f=>f.relPath==='notes.md')?.candidateText,'Temporary notes revision.\n');
   assert.equal(oldA.accepted,undefined);
   assert.equal(oldA.revision,1);assert.equal(oldA.workRevision,2);
   assert.equal(oldA.merge,null);assert.equal(oldA.mergeConsent,null);

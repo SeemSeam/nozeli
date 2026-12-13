@@ -105,8 +105,7 @@ async function openFile(file) {
 }
 async function closeDiff(diff, before) {
   report.stage='close Diff button';
-  assert.equal(await diff.page.$eval('.document-diff-head header:first-child button',n=>n.textContent),'关闭对比');
-  await diff.page.click('.document-diff-head header:first-child button');
+  await diff.page.click('.document-diff-head button[aria-label="关闭对比"]');
   // Host invoke may ACK forwarding: wait for actual surface deletion AND same pane destination.
   report.stage='await Diff surface removal';
   await until(async () => !(await windows()).flatMap(w=>w.surfaces).some(s=>s.viewId===diff.scope.viewId), 'diff surface removed');
@@ -217,10 +216,7 @@ try {
         const count=()=>diff.page.$eval('.diff-navigation span',n=>n.textContent);
         const first=await count(); await diff.page.click('[aria-label="下一处差异"]');const next=await count();assert.notEqual(next,first);await diff.page.click('[aria-label="上一处差异"]');assert.notEqual(await count(),next);
       }else{assert.equal(await diff.page.$eval('.diff-navigation span',n=>n.textContent),'内容相同');assert.match(await diff.page.$eval('.frozen-change-mode',n=>n.textContent),/100644 → 100755/);}
-      // Keyboard disclosure, not hover/title access.
-      await diff.page.focus('.frozen-change-path summary'); await diff.page.keyboard.press('Enter');
-      assert.equal(await diff.page.$eval('.frozen-change-path',n=>n.open),true); assert.equal(await diff.page.$eval('.frozen-change-path p',n=>n.textContent),file.path);
-      await diff.page.keyboard.press('Enter');
+      assert.equal(await diff.page.$('.document-diff-head details'),null);
       const data=await capture(palette+'-'+theme+'-'+size+'-'+width+'-'+key,diff);
       if(width===450)assert(data.bodyWidth>=320&&data.bodyWidth<=400,'Actual Diff width must be approximately 350, not root window width: '+data.bodyWidth);
       for(const b of data.buttons)assert.equal(parseFloat(b.font),size); for(const v of [...data.versions,...data.counts])assert.equal(parseFloat(v.font),Math.max(12,size-1));

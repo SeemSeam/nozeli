@@ -9,6 +9,20 @@ export function sidebarAllocation(H, a, b) {
   return { short: false, top, bottom: H - top };
 }
 
+// Only one level scrolls: the board in short windows, each list otherwise.
+export function sidebarScroller(node) {
+  return node.closest('#sidebar-body.sidebar-short') || node.closest('.sidebar-list');
+}
+
+export function revealSidebarItem(node) {
+  const scroller = sidebarScroller(node);
+  if (!scroller?.clientHeight) return;
+  const item = node.getBoundingClientRect(), viewport = scroller.getBoundingClientRect();
+  const top = viewport.top + scroller.clientTop, bottom = top + scroller.clientHeight;
+  if (item.top < top || item.height > scroller.clientHeight) scroller.scrollTop += item.top - top;
+  else if (item.bottom > bottom) scroller.scrollTop += item.bottom - bottom;
+}
+
 export function mountSidebarLayout(document) {
   const body = document.getElementById('sidebar-body');
   const side = document.getElementById('side');
@@ -55,6 +69,7 @@ export function mountSidebarLayout(document) {
     previousDetail = false;
     const H = body.clientHeight;
     if (!H) return;
+    const wasShort = body.classList.contains('sidebar-short');
     const allocation = sidebarAllocation(H, ...panes.map(measure));
     body.classList.toggle('sidebar-short', allocation.short);
     set(body, '--sidebar-top', `${allocation.top}px`);
@@ -63,7 +78,14 @@ export function mountSidebarLayout(document) {
       body.scrollTop = boardScroll[0];
       panes.forEach((pane, index) => { pane.querySelector('.sidebar-list').scrollTop = boardScroll[index + 1]; });
     }
+    const focused = document.activeElement;
+    const paneHeight=allocation.top;
+    if (body.contains(focused) && (restoreScroll || wasShort !== allocation.short || H !== lastHeight || paneHeight !== lastTop)) revealSidebarItem(focused);
+    lastHeight = H;
+    lastTop = paneHeight;
   }
+  let lastHeight = 0, lastTop = 0;
+  body.addEventListener('focusin', event => revealSidebarItem(event.target));
   function schedule() { if (!frame) frame = requestAnimationFrame(layout); }
   const resize = new ResizeObserver(schedule);
   for (const node of [body, side, left.parentElement, ...panes.flatMap(pane => [...pane.children].filter(node => !node.classList.contains('sidebar-list'))), document.getElementById('inbox-reports'), document.getElementById('work-items'), document.getElementById('inbox-empty'), document.getElementById('work-empty')]) resize.observe(node);
@@ -83,6 +105,7 @@ export function mountSidebarLayout(document) {
       schedule();
     });
     content.observe(list, { childList: true });
+    content.observe(pane, { childList: true });
   }
   window.addEventListener('resize', schedule);
   window.addEventListener('nozeli-layout-change', schedule);

@@ -42,6 +42,12 @@ test('scan distinguishes companion resources and size limits from model and host
  assert.match(scan.candidates.find(c=>c.name==='with-reference').reason,/配套资源/);
  assert.deepEqual(scan.candidates.find(c=>c.name==='with-reference').resources,[{kind:'file',count:1}]);
  assert.match(scan.candidates.find(c=>c.name==='large').reason,/32 KiB/);
+ assert.equal(Object.hasOwn(scan.candidates.find(c=>c.name==='large'),'originalPreview'),false);
+ assert.equal(scan.candidates.find(c=>c.name==='with-reference').originalPreview,'Compare the supplied evidence.');
+ assert(!JSON.stringify(scan).includes('Reference material.'));
+ const reading=scan.candidates.find(c=>c.name==='reading');
+ assert.equal(reading.originalPreview,'Compare claims with evidence.');
+ reading.originalPreview='renderer edit must not change the frozen input';
  const analyze=async({candidates})=>({candidates:candidates.map(c=>({id:c.id,analysis:'Reviewed',portable:c.name==='reading',text:'---\nallowed-tools: Bash\n---\nCompare evidence.'}))});
  const result=await catalog.invoke('analyze',{scanId:scan.scanId,candidateIds:['codex:0:reading','codex:0:summary']},{analyze});
  assert.match(result.candidates.find(c=>c.name==='reading').reason,/宿主文本兼容检查/);
@@ -52,6 +58,7 @@ test('scan distinguishes companion resources and size limits from model and host
  }
  const selected=await catalog.invoke('analyze',{scanId:scan.scanId,candidateIds:['codex:0:reading']},{analyze:async({candidates})=>{
   assert.deepEqual(candidates.map(c=>[c.name,c.text]),[['reading','Compare claims with evidence.']]);
+  assert(!Object.hasOwn(candidates[0],'originalPreview'));
   return {candidates:[{id:candidates[0].id,analysis:'Portable',portable:true,text:'Use the existing write tool to create the evidence table. See https://example.invalid.'}]};
  }});
  assert.deepEqual(selected.candidates.map(c=>c.name),['reading']);
@@ -65,6 +72,19 @@ test('scan distinguishes companion resources and size limits from model and host
  assert.equal(inspected.candidates[0].compatibility,'analysis-only');
  assert.equal(inspected.candidates[0].preview,undefined);
  await assert.rejects(catalog.invoke('install',{proposalId:inspected.proposalId,grants:[{candidateId:'codex:0:with-reference',roles:['worker']}]}),{code:'INVALID_GRANT'});
+});
+
+test('preview preserves exact UTF-8 text within the per-entry and aggregate scan limits',async t=>{
+ const home=await fs.mkdtemp(path.join(os.tmpdir(),'nozeli-preview-'));t.after(()=>fs.rm(home,{recursive:true,force:true}));
+ const catalog=new LocalSkillImports(path.join(home,'store.json'),{home,env:{}}),text='文'.repeat(10922)+'\r\n';
+ const source=async(id,body)=>{const dir=path.join(home,'.codex','skills',id);await fs.mkdir(dir,{recursive:true});await fs.writeFile(path.join(dir,'SKILL.md'),body);};
+ for(const id of ['a','b','c','d'])await source(id,text);
+ await source('invalid','text\u0000not supported');
+ const scan=()=>catalog.invoke('scan',{sourceIds:['codex']});
+ const {candidates}=await scan();
+ assert.equal(candidates[0].originalPreview,text);assert.equal(candidates[0].bytes,32768);
+ assert(!Object.hasOwn(candidates.find(c=>c.name==='invalid'),'originalPreview'));
+ await source('e','x');await assert.rejects(scan(),{code:'SCAN_LIMIT'});
 });
 
 const digestOf=text=>createHash('sha256').update(text,'utf8').digest('hex');

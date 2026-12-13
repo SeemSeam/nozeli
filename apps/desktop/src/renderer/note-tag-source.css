@@ -1,0 +1,41 @@
+/* The header stays outside this scrollport even at the shell's minimum size.
+   Long drafts, receipts and wrapped controls must remain reachable. */
+.note-projection.tag-chat-window.tag-discussion { overflow:auto; }
+.local-window .note-projection.tag-discussion { container:tag-discussion / inline-size; }
+.local-window.tag-chat-window .note-projection-head.panel-tiny { padding-inline:0; gap:2px; }
+.tag-discussion > .tag-binding {
+  order:0; flex:none; display:grid; align-items:center; grid-template-columns:auto minmax(0,1fr) auto;
+  gap:2px 8px; min-width:0; padding:5px 12px; border:0; border-bottom:1px solid var(--line);
+  text-align:start; font-size:12px; line-height:1.5; background:var(--tag-window-head); color:var(--tag-window-ink); cursor:pointer;
+}
+.tag-binding > span { min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.tag-binding-action { color:var(--tag-window-accent); font-weight:600; }
+.tag-binding:hover .tag-binding-action { text-decoration:underline; }
+.tag-binding:focus-visible { outline:2px solid var(--ui-control-focus); outline-offset:-2px; }
+.tag-binding-warning { color:var(--annotation-red); }
+.tag-binding-excerpt { grid-column:1/-1; }
+.note-projection.tag-discussion > .tag-source {
+  box-sizing:border-box; max-height:clamp(90px,35%,180px); font-size:12px; overflow-wrap:anywhere; user-select:text;
+}
+.tag-discussion .tag-source-summary { white-space:normal; }
+.tag-discussion .tag-source-quote, .tag-source-current { color:var(--ink); }
+.tag-source-comparison { display:block; font-weight:600; color:var(--tag-window-accent); }
+.tag-source-passage { display:block; margin:4px 0 7px; padding-inline-start:10px; border-inline-start:2px solid var(--tag-window-accent); white-space:pre-wrap; color:var(--ink); }
+.tag-source-comparison[hidden], .tag-source-passage[hidden] { display:none; }
+.tag-source-handoff, .tag-source-identity, .tag-source-current, .tag-source-help { display:block; margin-top:4px; }
+.note-projection.tag-discussion > .tag-transcript:not(:empty) { min-height:48px; }
+.tag-discussion > .tag-binding-notice {
+  order:2; flex:none; display:flex; flex-wrap:wrap; justify-content:space-between;
+  padding:0 12px; gap:2px 8px; font-size:12px; line-height:1.5; color:var(--muted); overflow-wrap:anywhere;
+}
+.tag-draft-state { color:var(--ink); }
+.tag-discussion > .discussion-composer { grid-template-columns:minmax(0,1fr); }
+.tag-discussion .discussion-composer-actions > * { max-width:100%; }
+.tag-discussion .collaboration-chip > :not(.collaboration-dot) { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+@container tag-discussion (max-width:250px) {
+  .tag-discussion > .tag-binding { grid-template-columns:auto minmax(0,1fr); padding-inline:6px; }
+  .tag-binding-warning { grid-column:1/-1; }
+  .tag-discussion > .tag-binding-notice { padding-inline:6px; }
+  .tag-discussion > .tag-composer.discussion-composer { margin-inline-start:6px; padding-inline:4px; }
+  .tag-discussion .discussion-composer-actions > button { padding-inline:6px; }
+}

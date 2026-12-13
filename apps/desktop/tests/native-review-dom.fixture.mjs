@@ -14,6 +14,10 @@ export async function startReviewDOM(directory){
  const root=path.resolve(import.meta.dirname,'..');
  await build({absWorkingDir:root,stdin:{resolveDir:root,sourcefile:'review-dom-entry.mjs',contents:`
  import {mountManagedReview,flushManagedReviews,applyManagedReviewBarrier} from './src/renderer/managed-review.mjs';
+ import {mountReviewFiles} from './src/renderer/managed-review-files.mjs';
+ import {mountManagedTodos} from './src/renderer/managed-todos.mjs';
+ import {mountSidebarLayout,sidebarScroller} from './src/renderer/sidebar-layout.mjs';
+ Object.assign(window,{mountReviewFiles,mountManagedTodos,mountSidebarLayout,sidebarScroller});
  import {setActionButton} from './src/renderer/ui-actions.mjs';
  import {setUiHint,getUiHint} from './src/renderer/ui-tooltip.mjs';
  window.setUiHint=setUiHint;window.getUiHint=getUiHint;
@@ -23,6 +27,10 @@ export async function startReviewDOM(directory){
  import './src/renderer/workspace.css';
  import './src/renderer/managed-review.css';
  import './src/renderer/review-discussion.css';
+ import './src/renderer/settings-appearance.css';
+ import './src/renderer/region-drawing.css';
+ import {mountThreadTranscript} from './src/renderer/discussion-thread.mjs';
+ window.mountThreadTranscript=mountThreadTranscript;
  window.nozeli={subscribe:()=>()=>{}};
  window.all=root=>[root,...[...root.children].flatMap(all)];
  window.by=root=>key=>all(root).find(node=>Object.hasOwn(node.dataset,key));
@@ -34,7 +42,10 @@ export async function startReviewDOM(directory){
   const calls=[],root=document.createElement('section'),opinions={text:'',revision:0},views=new Map();document.body.append(root);
   const invoke=async(op,payload)=>{calls.push([op,payload]);if(handle){const result=await handle(op,payload);if(result)return result;}
    if(op==='managed.review.read')return {ok:true,value};
-   if(op==='managed.review.discussion.read')return {ok:true,value:{taskFrame:{version:1,entries:[],deltas:[],hasMore:false,nextCursor:null},taskState:{works:[],jobs:[],receipts:[],todos:[],agents:[]},latestObjectId:payload.objectId,active:false,queued:0,canSend:!['running','ended'].includes(value.status)&&!value.stale&&Boolean(value.reviewVersion),reasons:[]}};
+   if(op==='managed.review.discussion.read'){
+    const canSend=!['running','ended'].includes(value.status)&&!value.stale&&Boolean(value.reviewVersion);
+    return {ok:true,value:{...reviewReading(),latestObjectId:payload.objectId,canSend,canHandBackDrafts:canSend}};
+   }
    if(op==='managed.review.instruction.read')return {ok:true,value:{...opinions}};
    if(op==='managed.review.instruction.save'){if(payload.expectedRevision!==opinions.revision)throw Error('unexpected fixture CAS');opinions.text=payload.text;opinions.revision++;return {ok:true,value:{...opinions}};}
    if(op==='workspace.displayView.read'){const id=payload.projectId+':'+JSON.stringify(payload.key);return {ok:true,value:{key:payload.key,state:views.get(id)??null}};}

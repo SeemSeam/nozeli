@@ -10,6 +10,7 @@ import {createRequire} from 'node:module';
 import {createHash} from 'node:crypto';
 import puppeteer from 'puppeteer-core';
 import {prepareFrozenWorkflow} from './desktop-frozen-workflow.fixture.mjs';
+import {documentLayoutAction} from './native-content-tools.fixture.mjs';
 const appRoot=process.env.NOZELI_TEST_APP_ROOT||path.resolve(import.meta.dirname,'..');
 const {Controller}=await import(path.join(appRoot,'src/agents/managed/controller.mjs')); 
 import {staticReport} from './static-report.fixture.mjs';
@@ -169,28 +170,35 @@ try{
  assert.equal(afterTheme.scroll,before.scroll,'theme switching must not scroll the editor');
  assert.deepEqual(afterTheme.drafts,before.drafts,'theme switching must not trigger saves or draft changes');
  report.checks.push('editor document colors follow the live appearance switch without touching editor state');
- // Dock regression: button float and host drag-float must both return the view
- // to a visible pane in the main window.
- const detachedRootFor=async()=>{for(let i=0;i<200;i++){for(const p of await browser.pages()){if(await p.evaluate(()=>window.__workspaceScope?.role==='detached'&&window.__nozeliReady).catch(()=>false))return p;}await new Promise(r=>setTimeout(r,50));}throw Error('detached root missing');};
- await shell.click('.workspace-pane:has([data-view-id="'+doc.scope.viewId+'"]) [data-workspace-command="floatOpen"]');
- let docDetached=await detachedRootFor();
- let dockPoint=await docDetached.$eval('[data-workspace-command="dock"]',n=>{const b=n.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2};});
- await docDetached.mouse.click(dockPoint.x,dockPoint.y);
- await until(async()=>{const l=await windows();return l.length===1&&l[0].surfaces.some(s=>s.viewId===doc.scope.viewId&&s.visible);},'button-floated document docks back visible');
+ // Menu-float and host drag-float must both dock back into a visible main pane.
+ const detachedDocumentRoot=()=>until(async()=>{
+  const owner=(await windows()).find(w=>w.id!=='main'&&w.surfaces.some(s=>s.viewId===doc.scope.viewId&&s.visible));
+  if(!owner)return null;
+  for(const page of await browser.pages()){
+   if(await page.evaluate(id=>window.__workspaceScope?.role==='detached'&&window.__workspaceScope.windowId===id&&window.__nozeliReady,owner.id).catch(()=>false))return page;
+  }
+ },'ready detached document root');
+ await documentLayoutAction(shell,doc.page,'float');
+ await documentLayoutAction(await detachedDocumentRoot(),doc.page,'dock');
+ await until(async()=>{const l=await windows();return l.length===1&&l[0].surfaces.some(s=>s.viewId===doc.scope.viewId&&s.visible);},'menu-floated document docks back visible');
  const dragBegin=await shell.evaluate(viewId=>window.nozeli.invoke('workspace.drag.begin',{viewId,screenX:600,screenY:400}),doc.scope.viewId);
  assert(dragBegin.ok,'drag begin: '+JSON.stringify(dragBegin.error));
  await shell.evaluate(sessionId=>window.nozeli.invoke('workspace.drag.update',{sessionId,screenX:1800,screenY:350}),dragBegin.value.sessionId).catch(()=>{});
  const dragEnd=await shell.evaluate(sessionId=>window.nozeli.invoke('workspace.drag.end',{sessionId,screenX:1800,screenY:350,cancelled:false}),dragBegin.value.sessionId);
  assert(dragEnd.ok,'drag detach: '+JSON.stringify(dragEnd.error));
  await until(async()=>(await windows()).length===2,'drag detached the document');
- docDetached=await detachedRootFor();
- dockPoint=await docDetached.$eval('[data-workspace-command="dock"]',n=>{const b=n.getBoundingClientRect();return {x:b.x+b.width/2,y:b.y+b.height/2};});
- await docDetached.mouse.click(dockPoint.x,dockPoint.y);
+ await documentLayoutAction(await detachedDocumentRoot(),doc.page,'dock');
  await until(async()=>{const l=await windows();return l.length===1&&l[0].surfaces.some(s=>s.viewId===doc.scope.viewId&&s.visible);},'drag-floated document docks back visible');
- report.checks.push('document button-float and drag-float both dock back into a visible pane');
+ report.checks.push('document menu-float and drag-float both dock back into a visible pane');
  // Use a second real pane, keeping the original editor mounted and owned by its pane.
- await shell.click('.workspace-pane:has([data-view-id="'+doc.scope.viewId+'"]) .workspace-pane-title',{button:'right'});await shell.waitForSelector('#workspace-title-menu [data-command="split-x"]',{visible:true});await shell.click('#workspace-title-menu [data-command="split-x"]');
- const empty=await until(()=>shell.$$eval('.workspace-pane',nodes=>nodes.find(n=>!n.querySelector('[data-view-id]'))?.dataset.workspaceGroup),'empty pane');await shell.click('[data-workspace-group="'+empty+'"] .workspace-pane-title');
+ await documentLayoutAction(shell,doc.page,'split-x');
+ const focusEmptyPane=async label=>{
+  const groupId=await until(()=>shell.$$eval('.workspace-pane',nodes=>nodes.find(node=>!node.querySelector('[data-view-id]'))?.dataset.workspaceGroup),label);
+  const pane='[data-workspace-group="'+groupId+'"]';
+  await shell.click(pane+' .workspace-pane-empty',{offset:{x:8,y:8}});
+  await shell.waitForSelector(pane+'.is-focused');
+ };
+ await focusEmptyPane('empty pane');
  const sideOpen=await shell.$eval('#app',n=>n.classList.contains('narrow-layout')?n.classList.contains('drawer-side-open'):!n.classList.contains('side-collapsed'));if(!sideOpen)await shell.click('#toggle-sidebar');
  report.stage='before-work-report-click';
  await monitorUI();monitor=setInterval(()=>{monitorPending=monitorPending.then(monitorUI).catch(e=>{monitorError=e;});},75);
@@ -212,7 +220,7 @@ try{
  assert.equal(await terminal.page.$eval('.work-terminal-preview-follow',n=>n.hidden),true,'follow bar starts hidden');
  const terminalBefore=(await windows()).flatMap(w=>w.surfaces).find(s=>s.viewId===terminal.scope.viewId);
  await shell.click('.workspace-pane:has([data-view-id="'+terminal.scope.viewId+'"]) .workspace-pane-title',{button:'right'});await shell.waitForSelector('#workspace-title-menu [data-command="split-y"]',{visible:true});await shell.click('#workspace-title-menu [data-command="split-y"]');
- const reportPane=await until(()=>shell.$$eval('.workspace-pane',nodes=>nodes.find(n=>!n.querySelector('[data-view-id]'))?.dataset.workspaceGroup),'empty report pane');await shell.click('[data-workspace-group="'+reportPane+'"] .workspace-pane-title');await offline(baseline);
+ await focusEmptyPane('empty report pane');await offline(baseline);
  report.terminalPreview={scope:terminal.scope,surface:terminalBefore,forbidden};
  await shell.locator('[data-managed-todo="'+todo.id+'"]:not(:disabled)').click();
  const result=await scoped('report');await visible(result.scope.viewId);

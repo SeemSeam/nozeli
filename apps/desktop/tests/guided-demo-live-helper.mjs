@@ -29,7 +29,7 @@ async function emptyDirectory(directory) {
 
 function isolatedEnvironment(root, port, observer) {
   const env = {...process.env};
-  for (const key of Object.keys(env)) if (PROVIDER.test(key) || SECRET.test(key) || key.startsWith('NOZELI_')) delete env[key];
+  for (const key of Object.keys(env)) if (key !== 'XAUTHORITY' && (PROVIDER.test(key) || SECRET.test(key) || key.startsWith('NOZELI_'))) delete env[key];
   Object.assign(env, {
     HOME: path.join(root, 'home'),
     XDG_CONFIG_HOME: path.join(root, 'home', '.config'),

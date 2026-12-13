@@ -344,6 +344,17 @@ test('shell and matching report reuse one Work window, but history never acquire
  f.shell.projectId='other';f.manager.refreshWorkWindows();assert.equal(row.win.isVisible(),false);
  assert.throws(()=>f.manager.authorize(record,'managed.work.chat.read',f.binding),{code:'REVIEW_SCOPE_DENIED'});
 });
+test('scope decisions in a task conversation require the visible original Work',async()=>{
+ const f=workWindowFixture();
+ await f.invoke(f.shell,'workShow',f.binding);
+ const [record]=f.manager.workRecords('p','work');
+ const op='managed.deviation.resolve';
+ assert.equal(f.manager.authorize(record,op,f.binding),record);
+ assert.throws(()=>f.manager.authorize(record,op,{...f.binding,workId:'another'}),{code:'REVIEW_SCOPE_DENIED'});
+ f.workspace.lifecycle.add('p');
+ assert.throws(()=>f.manager.authorize(record,op,f.binding),{code:'REVIEW_SCOPE_DENIED'});
+});
+
 test('native Work mutation is fixed to its Work and exact report sends retain their lane',async()=>{
  const f=workWindowFixture();await f.invoke(f.shell,'workShow',f.binding);
  const [record]=f.manager.workRecords('p','work'),authorize=(op,payload=f.binding)=>f.manager.authorize(record,op,payload);
@@ -356,7 +367,7 @@ test('native Work mutation is fixed to its Work and exact report sends retain th
  f.manager.capture(record,'managed.work.chat.read',{workId:'work',taskFrame:{entries:[{id:'disclosed'}]}});
  assert.equal(authorize('managed.timeline.read',{projectId:'p',id:'disclosed'}),record);
  await f.invoke(f.report,'show',f.reportPayload);
- assert.throws(()=>authorize('managed.work.chat.send'),{code:'REVIEW_SCOPE_DENIED'});
+ assert.equal(authorize('managed.work.chat.send'),record);
  const workReceipt={...f.binding,revision:3,requestKey:'before-report',text:'Question',lane:'next'};
  f.manager.managed.workChatReceipt=async payload=>{assert.deepEqual(payload,workReceipt);return {accepted:true,jobId:'original-job'};};
  assert.deepEqual(await f.invoke(record,'receipt',{...workReceipt,objectId:null}),{accepted:true,jobId:'original-job'});
@@ -366,7 +377,13 @@ test('native Work mutation is fixed to its Work and exact report sends retain th
  assert.equal(authorize('managed.work.chat.retract'),record);
  const exact={...f.reportPayload,reviewVersion:'a'.repeat(64),requestKey:'one-send',text:'Opinion',lane:'normal'};
  assert.equal(authorize('managed.review.discussion.send',exact),record);
+ const control={...f.binding,expectedProjectInstanceId:record.discussionRow.projectInstanceId};
+ assert.equal(authorize('managed.work.control.status'),record);
+ assert.equal(authorize('managed.work.control',control),record);
+ assert.throws(()=>authorize('managed.work.control',{...control,expectedProjectInstanceId:'another'}),{code:'REVIEW_SCOPE_DENIED'});
+ assert.throws(()=>authorize('managed.work.control.status',{...f.binding,jobId:'another'}),{code:'REVIEW_SCOPE_DENIED'});
  f.workspace.reviewBarriers.add({projectId:'p',workId:'work'});
+ assert.throws(()=>authorize('managed.work.control',control),{code:'REVIEW_SCOPE_DENIED'});
  assert.throws(()=>authorize('managed.work.chat.dispatch'),{code:'REVIEW_SCOPE_DENIED'});
  assert.throws(()=>authorize('managed.review.discussion.send',exact),{code:'REVIEW_SCOPE_DENIED'});
  f.workspace.reviewBarriers.clear();await f.invoke(f.shell,'workShow',f.binding);

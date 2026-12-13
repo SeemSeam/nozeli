@@ -61,16 +61,34 @@ window.__ps={calls:log,mounts:[],armed:null,saveHold:null,
 const invoke=async(op,p={})=>{
   log.push({op,args:structuredClone(p),seq:log.length});
   if(op==='admin.status')return {ok:true,value:{model:null,effort:null,configRevision:0,busy:false,models:structuredClone(state.catalog)}};
-  if(op==='settings.providers.status'){
+  if(['settings.providers.status','settings.providers.refresh'].includes(op)){
     if(window.__ps.armed)await window.__ps.armed;
-    return {ok:true,value:{sources:structuredClone(state.sources),models:structuredClone(state.catalog),defaults:structuredClone(state.defaults),modelSync:{applied:0,pending:0,failed:[]},login:null}};
+    return {ok:true,value:{sources:structuredClone(state.sources),models:structuredClone(state.catalog),defaults:structuredClone(state.defaults),defaultsVersion:state.version,modelSync:state.sync??{applied:0,pending:0,failed:[]},login:structuredClone(state.login??null)}};
   }
   if(op==='settings.models.save'){
-    state.defaults=structuredClone(p);
+    if(p.expectedVersion!==state.version)return {ok:false,error:{code:'SETTINGS_CONFLICT',message:'其他窗口已保存'}};
+    const {expectedVersion,...roles}=p;state.defaults=structuredClone(roles);
     if(window.__ps.saveHold)await window.__ps.saveHold;
-    return {ok:true,value:{saved:true,modelSync:{applied:0,pending:0,failed:[],sessions:[]}}};
+    return {ok:true,value:{saved:true,defaultsVersion:state.version,modelSync:{applied:0,pending:0,failed:[],sessions:[]}}};
   }
-  if(op==='settings.providers.discover')return {ok:true,value:{status:'succeeded',models:[{id:'service-only-model'}],fetchedAt:'2026-01-01T00:00:00.000Z'}};
+  if(op==='settings.providers.discover')return {ok:true,value:state.discovery??{status:'succeeded',models:[{id:'service-only-model'}],fetchedAt:'2026-01-01T00:00:00.000Z'}};
+  if(op==='settings.providers.save')return {ok:false,error:{message:'synthetic write failure'}};
+  if(op==='settings.providers.nativeKeyProviders')return {ok:true,value:[{id:'first',name:'First'},{id:'second',name:'Second'}]};
+  if(op==='settings.login.providers')return {ok:true,value:[{id:'account',name:'Account'}]};
+  if(op==='settings.login.start'){
+    state.login={id:'session-one',state:'running',output:'授权中'};
+    return {ok:true,value:structuredClone(state.login)};
+  }
+  if(op==='settings.login.status'){
+    const previous=structuredClone(state.login);
+    await new Promise(resolve=>{window.__ps.releasePoll=resolve;});
+    return {ok:true,value:previous};
+  }
+  if(op==='settings.login.cancel'){
+    if(p.id!==state.login.id)throw Error('wrong account');
+    state.login={id:p.id,state:'cancelled',output:'已取消'};
+    return {ok:true,value:structuredClone(state.login)};
+  }
   return {ok:false,error:{message:'unexpected operation '+op}};
 };
 window.__ps.mount=()=>{
@@ -104,7 +122,7 @@ const dom=()=>page.evaluate(()=>{
     refreshDisabled:document.querySelector('[data-model-refresh]').disabled,
     catalog:document.querySelector('[data-model-catalog-status]').textContent};
 });
-const counts=state=>({status:state.calls.filter(call=>call.op==='settings.providers.status').length,save:state.calls.filter(call=>call.op==='settings.models.save').length});
+const counts=state=>({status:state.calls.filter(call=>['settings.providers.status','settings.providers.refresh'].includes(call.op)).length,save:state.calls.filter(call=>call.op==='settings.models.save').length});
 const setState=value=>page.evaluate(value=>window.__ps.setState(value),{...value,...(value.defaults?{defaults:Object.fromEntries(Object.entries(value.defaults).map(([role,entry])=>[role,typeof entry==='string'?{model:entry?{mode:'explicit',selector:entry}:{mode:'native-default'},thinking:{mode:'native-default'}}:entry]))}:{})});
 const holdStatus=()=>page.evaluate(()=>window.__ps.holdStatus());
 const resolveStatus=payload=>page.evaluate(payload=>window.__ps.resolveStatus(payload),payload);
@@ -252,6 +270,7 @@ try{
   await until(async()=>counts(await dom()).save===1,'save request starts');
   state=await dom();
   for(const role of ROLES)assert.equal(state.selects[role].disabled,true,role+' frozen while the save is in flight');
+  assert.equal(await page.evaluate(()=>window.__ps.mounts.at(-1).api.dirtySection()),'settings-models');
   assert.equal(state.saveDisabled,true,'save button disabled while busy');
   const saveCall=state.calls.filter(call=>call.op==='settings.models.save')[0];
   assert.deepEqual(saveCall.args,nestedDefaults(submitted),'the payload carries all three role model+thinking values captured before the freeze');
@@ -298,7 +317,7 @@ try{
   assert.equal(state.saveDisabled,true,'no catalog or stored defaults means nothing can be submitted');
   await clickSave();await quiet();
   state=await dom();
-  assert(state.calls.slice(callsAtMount).every(call=>['settings.providers.status','admin.status'].includes(call.op)),'refresh and disabled save perform only catalog/configuration reads, never hidden mutation or inference');
+  assert(state.calls.slice(callsAtMount).every(call=>['settings.providers.status','settings.providers.refresh','admin.status'].includes(call.op)),'refresh and disabled save never modify configuration or run inference');
   assert.equal(counts(state).save,savesAtMount,'no model selection is ever submitted from an empty catalog (user did not change any role)');
   await shot('empty-catalog-not-savable');
   const capabilityCatalog=[{...ALPHA[0],thinking:{supported:true,levels:['off','low'],source:'native-model-definition'}},{...ALPHA[1],thinking:{supported:true,levels:['off','high'],source:'native-model-definition'}}];
@@ -322,9 +341,74 @@ try{
   await page.type('[data-provider-model-panel="alpha"] > .provider-model-browser input','no-match');
   assert.equal(await page.$$eval('[data-provider-model-list="alpha"] li',rows=>rows.length),0);assert.equal(await page.$$eval('[data-discovery-models="alpha"] li',rows=>rows.length),1);
   report.scenes.push({name:'discovery-before-first-model-expansion',configuredAndDiscoveredRemainSeparate:true});
+  await setState({discovery:{status:'failed',models:[],error:{code:'OFFLINE'}}});
+  await page.click('[data-provider-discover="alpha"]');
+  await page.waitForFunction(()=>document.querySelector('[data-discovery-box="alpha"]')?.textContent.includes('上次'));
+  assert.equal(await page.$eval('[data-discovery-models="alpha"] li',item=>item.textContent),'service-only-model');
+  assert.equal(await page.$('[data-discovery-add="alpha"]'),null);
+  const dirty=()=>page.evaluate(()=>window.__ps.mounts.at(-1).api.dirtySection());
+  const refresh=()=>page.evaluate(()=>window.__ps.mounts.at(-1).api.refresh());
+  const sources=[...SOURCES_ALPHA,...SOURCES_BETA].map(source=>({...source,models:[{id:'one'}]}));
+  await freshMount({catalog:[...ALPHA,...BETA],defaults:{frontdesk:'alpha/m-one'},sources});await refresh();
+  assert.deepEqual(await page.$$eval('.provider-setup details',nodes=>nodes.map(node=>node.open)),[false,false,false]);
+  await page.select('[data-default-provider="frontdesk"]','beta');assert.equal(await dirty(),null);
+  assert.equal((await dom()).selects.frontdesk.value,'alpha/m-one');
+  await page.select('[data-default-role="frontdesk"]','beta/b-one');assert.equal(await dirty(),'settings-models');
+  await setState({defaults:{frontdesk:'alpha/m-two'}});await refresh();
+  assert.equal((await dom()).selects.frontdesk.value,'beta/b-one');assert.equal((await dom()).saveDisabled,true);
+  await page.click('[data-default-discard]');assert.equal((await dom()).selects.frontdesk.value,'alpha/m-two');assert.equal(await dirty(),null);
+  await page.click('[data-provider-edit="alpha"]');
+  const api='[data-provider-api-form] ',url=api+'[name="baseUrl"]',key=api+'[name="key"]',consent=api+'[name="confirmNewOrigin"]';
+  const changeUrl=value=>page.$eval(url,(el,value)=>{el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}));},value);
+  await changeUrl('https://other.invalid/v1');await page.click(consent);
+  await changeUrl('https://other.invalid/v2');assert.equal(await page.$eval(consent,el=>el.checked),false);
+  await page.click(consent);await page.click('[data-provider-edit="beta"]');await page.click('[data-provider-edit="alpha"]');
+  assert.equal(await page.$eval(consent,el=>el.checked),false);assert.equal(await page.$eval(url,el=>el.value),'https://other.invalid/v2');
+  await page.type(key,'synthetic-input');await refresh();assert.equal(await dirty(),'settings-provider');
+  await page.click('[data-provider-edit="beta"]');assert.equal(await page.$eval(key,el=>el.value),'');
+  await page.click('[data-provider-edit="alpha"]');await page.click(api+'button[type="submit"]');
+  await page.waitForFunction(()=>document.body.textContent.includes('synthetic write failure'));
+  assert.equal(await page.$eval(key,el=>el.value),'synthetic-input');assert.equal(await dirty(),'settings-provider');
+  await page.click('[data-provider-cancel-edit]');assert.equal(await dirty(),null);
+  await page.click('[data-provider-remove="alpha"]');await setState({sources:[{...sources[0],revision:2}]});await refresh();
+  assert.equal(await page.$('[data-provider-confirm-remove]'),null);
+  report.scenes.push({name:'stale-discovery-draft-isolation-and-concurrent-defaults'});
+  await setState({version:'initial'});await refresh();
+  await page.select('[data-default-role="worker"]','alpha/m-one');await setState({version:'concurrent'});await clickSave();
+  await page.waitForFunction(()=>document.querySelector('[data-model-status]').textContent.includes('其他窗口已保存'));
+  assert.equal((await dom()).saveDisabled,true);assert.equal(await dirty(),'settings-models');
+  await refresh();assert.equal((await dom()).selects.worker.value,'alpha/m-one');
+  await page.click('[data-default-review]');await clickSave();
+  await page.waitForFunction(()=>document.querySelector('[data-model-status]').textContent.includes('已保存'));
+  assert.equal((await dom()).calls.filter(c=>c.op==='settings.models.save').at(-1).args.expectedVersion,'concurrent');
+  assert.equal(await dirty(),null);
+  const failedSession={target:'worker',state:'failed',effective:{model:'alpha/m-one'},desired:{model:'beta/b-one'}};
+  await setState({sync:{applied:0,pending:0,failed:[{message:'请核对连接'}],sessions:[failedSession]}});await refresh();
+  const status=await page.$eval('[data-model-status]',el=>el.textContent);
+  assert.match(status,/当前 alpha\/m-one/);assert.match(status,/失败.*请核对连接/);assert.doesNotMatch(status,/已切换|当前 beta/);
+  const detail=await page.$eval('[data-model-sync-details-body]',el=>el.textContent);
+  assert.match(detail,/未切换到 beta\/b-one/);assert.doesNotMatch(detail,/下次目标/);
+  const refreshProviders=()=>page.evaluate(()=>window.__ps.mounts.at(-1).api.refreshProviders());
+  await refreshProviders();await page.click('[data-provider-native-section] summary');
+  const native='[data-native-key-provider]',nativeKey='[data-provider-native-key-form] [name="key"]';
+  await page.select(native,'first');await page.type(nativeKey,'unsubmitted');await refreshProviders();
+  assert.equal(await page.$eval(native,el=>el.disabled),true);assert.equal(await dirty(),'settings-provider');
+  await page.select(native,'second');assert.equal(await page.$eval(native,el=>el.value),'first');
+  await page.click('[data-native-key-discard]');await page.select(native,'second');
+  assert.equal(await page.$eval(nativeKey,el=>el.value),'');assert.equal(await dirty(),null);
+  await page.click('[data-provider-login-section] summary');await page.select('[data-login-provider]','account');
+  await page.click('[data-provider-login-form] button[type="submit"]');
+  const loginInput='[data-login-input-form] input';await page.waitForSelector(loginInput);await page.type(loginInput,'local-input');
+  await refreshProviders();assert.equal(await page.$eval(loginInput,el=>el.value),'local-input');assert.equal(await dirty(),'settings-provider');
+  await page.waitForFunction(()=>!!window.__ps.releasePoll);await page.click('[data-login-cancel]');
+  await page.waitForFunction(()=>document.querySelector('[data-provider-login]').textContent.includes('已取消'));
+  await page.evaluate(()=>window.__ps.releasePoll());assert.equal(await page.$(loginInput),null);assert.equal(await dirty(),null);
+  assert.equal(await page.$$eval('[data-provider-row="alpha"]',rows=>rows.length),1);
+  report.scenes.push({name:'save-conflict-recovery-native-credential-and-cancelled-login'});
   // Contract guard: the component never asked the double for anything else.
   state=await dom();
-  assert.ok(state.calls.every(call=>['settings.providers.status','settings.models.save','settings.providers.discover','admin.status'].includes(call.op)),'no unexpected IPC operations');
+  assert.ok(state.calls.some(call=>call.op==='settings.providers.refresh'),'the refresh button requests the upstream catalog');
+  assert.ok(state.calls.every(call=>['settings.providers.status','settings.providers.refresh','settings.models.save','settings.providers.discover','settings.providers.save','settings.providers.nativeKeyProviders','settings.login.providers','settings.login.start','settings.login.status','settings.login.cancel','admin.status'].includes(call.op)),'no unexpected IPC operations');
   report.ok=report.errors.length===0;
 }catch(error){
   report.failure=String(error.stack||error);console.log(report.failure);

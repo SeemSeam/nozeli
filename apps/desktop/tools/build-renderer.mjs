@@ -107,8 +107,61 @@ for(const direction of ['undo','redo']){
   if(fortune.split(original).length!==2)throw Error('Recheck Fortune formula undo/redo compatibility after dependency change.');
   fortune=fortune.replace(original,`newContext.formulaCache.updateFormulaCache(newContext, history, "${direction}");\n          return fn(newContext,function(draftCtx){calculateFormula(draftCtx);triggerGroupValuesRefresh(draftCtx);});`);
 }
+const imperativeApi='return generateAPIs(context, setContextWithProduce, handleUndo, handleRedo, mergedSettings, cellInput.current, scrollbarX.current, scrollbarY.current);';
+if(fortune.split(imperativeApi).length!==2)throw Error('Recheck Fortune active cell commit after dependency change.');
+fortune=fortune.replace(imperativeApi,`const api=generateAPIs(context, setContextWithProduce, handleUndo, handleRedo, mergedSettings, cellInput.current, scrollbarX.current, scrollbarY.current);
+      const identity = ctx => ctx.luckysheetCellUpdate.length ? JSON.stringify([ctx.currentSheetId, ...ctx.luckysheetCellUpdate]) : null;
+      api.editingCell = () => identity(context);
+      api.commitCellInput = (input, cell) => setContextWithProduce(draftCtx => {
+        if (!draftCtx.allowEdit || !cell || identity(draftCtx) !== cell) return;
+        const [row, column] = draftCtx.luckysheetCellUpdate;
+        updateCell(draftCtx,row,column,input);
+      });
+      return api;`);
+// Permission changes update the existing context, not the imported workbook.
+const editSetting='draftCtx.allowEdit = mergedSettings.allowEdit;';
+const imperativeHook='React.useImperativeHandle(ref, function () {\n      const api=generateAPIs';
+if(fortune.split(editSetting).length!==2||fortune.split(imperativeHook).length!==2)throw Error('Recheck live Fortune permission compatibility.');
+fortune=fortune.replace(editSetting,'draftCtx.allowEdit = (liveAllowEdit.current ?? mergedSettings.allowEdit) && !draftCtx.luckysheetfile.find(sheet => sheet.id === draftCtx.currentSheetId)?.nozeliContentReadOnly;')
+ .replace(imperativeHook,'const liveAllowEdit = React.useRef(null);\n    '+imperativeHook)
+ .replace('      api.editingCell =','      api.setEditable = editable => {\n        liveAllowEdit.current = editable;\n        setContextWithProduce(draftCtx => { draftCtx.allowEdit = editable && !draftCtx.luckysheetfile.find(sheet => sheet.id === draftCtx.currentSheetId)?.nozeliContentReadOnly; }, { noHistory: true });\n      };\n      api.editingCell =');
+const formulaEditDeps=`isHidenRC]);\n    return /*#__PURE__*/React__default['default'].createElement("aside", null`;
+if(fortune.split(formulaEditDeps).length!==2)throw Error('Recheck Fortune formula bar permission compatibility.');
+fortune=fortune.replace(formulaEditDeps,`isHidenRC, context.allowEdit]);\n    return /*#__PURE__*/React__default['default'].createElement("aside", null`);
+// Multiline plain text uses Fortune's inline-string representation; keep the original font size.
+const inlineFont='var fontSize=curv.fs||10;';
+const multilineRun='curv.ct.s=[{v:inputText,fs:fontSize}];';
+if(fortune.split(inlineFont).length!==2||fortune.split(multilineRun).length!==2)throw Error('Recheck Fortune plain multiline cell conversion after dependency change.');
+fortune=fortune.replace(inlineFont,'var noOriginalFont=isCopyVal&&curv.fs===undefined;'+inlineFont).replace(multilineRun,multilineRun+'if(noOriginalFont)delete curv.fs;');
+// Nozeli preflights the merge. Fortune must only update its merge projection,
+// not relocate a value or copy the anchor's style to other cells.
+const mergeAnchor='if(_cell3!=null&&(isInlineStringCT(_cell3.ct)||!lodash.isEmpty(_cell3.v)||_cell3.f!=null)&&!isfirst){_fv2=lodash.cloneDeep(_cell3)||{};isfirst=true;}d[_r9][_c9]={mc:{r:_r7,c:_c7}};';
+const splitFollower='var cell_clone=lodash.cloneDeep(fv["".concat(mc_r,"_").concat(mc_c)]);delete cell_clone.v;delete cell_clone.m;delete cell_clone.ct;delete cell_clone.f;delete cell_clone.spl;d[r][c]=cell_clone;';
+if(fortune.split(mergeAnchor).length!==2||fortune.split(splitFollower).length!==2)throw Error('Recheck Fortune merge projection compatibility.');
+fortune=fortune.replace(mergeAnchor,'if(_r9===_r7&&_c9===_c7){_fv2=lodash.cloneDeep(_cell3)||{};}else{d[_r9][_c9]={..._cell3,mc:{r:_r7,c:_c7}};}')
+ .replace(splitFollower,'delete cell.mc;');
+for(const [needle,replacement] of [
+ ['cfg.rowlen[r]=Math.ceil(size/ctx.zoomRatio);','cfg.rowlen[r]=Math.ceil(size/ctx.zoomRatio);cfg.customHeight[r]=1;'],
+ ['_cfg.columnlen[r]=Math.ceil(_size/ctx.zoomRatio);','_cfg.columnlen[r]=Math.ceil(_size/ctx.zoomRatio);_cfg.customWidth[r]=1;'],
+ ['delete cell.m;delete cell.v;if(cell.f!=null){delete cell.f;delFunctionGroup(ctx,row,column,sheet.id);','delete cell.m;delete cell.v;if(cell.ct?.t==="inlineStr"){cell.ct.t="g";delete cell.ct.s;}if(cell.f!=null){delete cell.f;delFunctionGroup(ctx,row,column,sheet.id);'],
+ ['draggable: context.allowEdit && !editing,','draggable: false,'],
+ ['onDoubleClick: function onDoubleClick() {\n        return setEditing(true);\n      },\n      onBlur: onBlur,','onBlur: onBlur,'],
+ ['styleStr,"\x27>").concat(strObj.v,"</span>");','styleStr,"\x27>").concat(lodash.escape(strObj.v),"</span>");'],
+ ['value = getInlineStringHTML(row_index, col_index, flowdata);','value = cell.ct.s?.length === 1 ? lodash.escape(cell.ct.s[0].v) : getInlineStringHTML(row_index, col_index, flowdata);'],
+ ['allowEdit: edit ? !isHidenRC : edit','allowEdit: context.allowEdit !== false && edit && !isHidenRC'],
+]){
+ if(fortune.split(needle).length!==2)throw Error('Recheck Fortune dimension and sheet tab compatibility.');
+ fortune=fortune.replace(needle,replacement);
+}
+// Keep Fortune's hit testing and selection, but never mount a second menu
+// and its click-blocking backdrop behind the Nozeli menu.
+for(const area of ['cell','rowHeader','columnHeader']){
+ const select=`handleContextMenu(draftCtx, settings, nativeEvent, refs.workbookContainer.current, refs.cellArea.current, "${area}");`;
+ if(fortune.split(select).length!==2)throw Error('Recheck Fortune context menu selection compatibility.');
+ fortune=fortune.replace(select,select+'\n        draftCtx.contextMenu = {};');
+}
 await fs.writeFile(fortuneFile,fortune);
-for (const name of ['sheet-frame.html', 'sheet-frame.css', 'sheet-frame.mjs', 'sheet-readiness.mjs', 'xlsx-package.mjs','context-menu.mjs','ui-icons.mjs','ui-tooltip.mjs','ui-icons.LICENSE','workspace-conversation-controls.LICENSE']) await fs.copyFile(path.join(root, 'src/renderer', name), path.join(output, name));
+for (const name of ['sheet-frame.html', 'sheet-frame.css', 'sheet-frame.mjs', 'sheet-readiness.mjs', 'sheet-charts.mjs', 'xlsx-package.mjs','context-menu.mjs','ui-icons.mjs','ui-tooltip.mjs','ui-icons.LICENSE','workspace-conversation-controls.LICENSE']) await fs.copyFile(path.join(root, 'src/renderer', name), path.join(output, name));
 
 // Pinned PPTist (AGPL-3.0), local-only, with separate Nozeli draft persistence.
 await fs.cp(path.join(root,'vendor/pptist/dist'),path.join(output,'ppt-vendor'),{recursive:true});

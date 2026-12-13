@@ -1,14 +1,19 @@
 import './action-confirmation.css';
 
+const tagContainer = node => node.closest('.local-window, .note-anchor') || node.closest('.note-projection');
+const ordinal = node => tagContainer(node)?.querySelector('.tag-ordinal')?.textContent || '';
+const draft = node => node.closest('.note-projection')?.querySelector('textarea.tag-editor')?.value;
+
 const actions = [
-  { selector: '#close-subject', key: 'closeDocument', title: '关闭当前文件？', command: '关闭文件', description: '文件内容会保留，可从文件列表重新打开。', name: () => document.getElementById('subject-title').textContent },
-  { selector: '#secondary-close', key: 'closeCompare', title: '关闭对照文件？', command: '关闭对照', description: '只关闭右侧对照，文件内容会保留。', name: () => document.getElementById('secondary-path').textContent },
-  { selector: '.tag-remove', key: 'removeTag', title: '移除对话标签？', command: '移除标签', description: '对话历史会保留，标签中未发送的输入会被丢弃。', name: node => '对话标签 ' + (node.closest('.local-window')?.querySelector('.tag-ordinal')?.textContent || '') },
-  { selector: '.tag-delete', key: 'deleteNote', title: '删除这条备注？', command: '删除备注', description: '备注会被删除，原文件内容保持不变。', name: node => '备注 ' + (node.closest('.local-window')?.querySelector('.tag-ordinal')?.textContent || '') },
+  { selector: '#close-subject', key: 'closeDocument', title: '关闭当前文件？', command: '关闭文件', description: '将先检查保存状态。若有未解决的问题，请返回文件查看。', name: () => document.getElementById('subject-title').textContent, alwaysConfirm: true },
+  { selector: '.tag-remove', key: 'removeTag', title: '移除对话标签？', command: '移除标签', description: '对话历史会保留，标签中未发送的输入会被丢弃。', name: node => '对话标签 ' + ordinal(node), draft },
+  { selector: '.tag-delete', key: 'deleteNote', title: '删除这条备注？', command: '删除备注', description: '备注及其未保存的编辑会被删除，原文件内容保持不变。', name: node => '备注 ' + ordinal(node), draft },
   { selector: '#chat-clear-frontdesk-context', key: 'clearFrontdeskContext', title: '清空前台 Agent 上下文？', command: '清空前台上下文', description: '仅开启新的前台会话。主控和 Worker 不受影响；原对话历史、报告、项目文件及未发送草稿保留。', name: () => '当前项目的前台 Agent', alwaysConfirm: true },
 ];
 
-export function mountActionConfirmation({ scope, preferences, setPreferences, toast }) {
+const selectors = actions.map(action => action.selector).join(',');
+
+export function mountActionConfirmation({ scope, preferences, setPreferences, toast, canCloseDocumentSilently, hasNoteEdits }) {
   const dialog = document.createElement('dialog');
   dialog.id = 'action-confirmation';
   dialog.setAttribute('aria-labelledby', 'action-confirmation-title');
@@ -28,39 +33,63 @@ export function mountActionConfirmation({ scope, preferences, setPreferences, to
   document.body.append(dialog);
   const restore = document.createElement('button');
   restore.type = 'button'; restore.id = 'restore-action-confirmations'; restore.textContent = '恢复操作确认';
-  restore.title = '重新开启此项目的关闭文件、移除标签及删除备注确认';
+  restore.title = '重新开启此项目的移除标签及删除备注确认';
   document.getElementById('files').append(restore);
   let pending = null;
   const replaying = new WeakSet();
   const path = () => document.getElementById('file-path').textContent;
-  const valid = request => request && request.scope === scope() && request.path === path() && request.node.isConnected && !request.node.hidden && request.name === request.action.name(request.node);
-  function refresh() { restore.hidden = !actions.some(action => preferences()?.[action.key] === true); }
+  function required(action, node, value) {
+    if (action.alwaysConfirm || value === undefined) return true;
+    if (action.key === 'removeTag') return value !== '';
+    const annotationId = tagContainer(node)?.dataset.annotation;
+    return !annotationId || node.closest('.editing-note') !== null || hasNoteEdits?.(annotationId) !== false;
+  }
+  function valid(request) {
+    const {node, action} = request;
+    return pending === request && request.scope === scope() && request.path === path() && node.isConnected && !node.hidden && !node.disabled &&
+      request.name === action.name(node) && request.value === action.draft?.(node) && request.required === required(action, node, request.value);
+  }
+  function refresh() { restore.hidden = !actions.some(action => !action.alwaysConfirm && preferences()?.[action.key] === true); }
   function dismiss() {
-    const target = pending?.node;
+    const target = pending?.trigger;
     pending = null;
     skip.checked = false;
     if (dialog.open) dialog.close();
     if (target?.isConnected) target.focus({ preventScroll: true });
   }
   document.addEventListener('click', event => {
-    const node = event.target.closest?.(actions.map(action => action.selector).join(','));
+    const node = event.target.closest?.(selectors);
     if (!node || node.disabled || replaying.has(node)) return;
     const action = actions.find(action => node.matches(action.selector));
-    if (!action.alwaysConfirm && preferences()?.[action.key] === true) return;
+    // A read-only comparison has no interceptor. A clean document click also
+    // continues to the original handler, including its native save/close gates.
+    let value, mandatory;
+    try {
+      if (!pending && action.key === 'closeDocument' && canCloseDocumentSilently?.() === true) return;
+      value = action.draft?.(node);
+      mandatory = required(action, node, value);
+      if (!pending && !mandatory && preferences()?.[action.key] === true) return;
+    } catch (failure) {
+      // Throwing from a capture listener alone still lets the target run.
+      event.preventDefault(); event.stopImmediatePropagation();
+      toast('无法检查当前内容，操作已取消：' + failure.message);
+      return;
+    }
     event.preventDefault(); event.stopImmediatePropagation();
     if (pending) return;
-    pending = { node, action, scope: scope(), path: path(), name: action.name(node) };
+    const trigger = action.draft ? tagContainer(node)?.querySelector('[data-tag-more]') || node : node;
+    pending = { node, trigger, action, scope: scope(), path: path(), name: action.name(node), value, required: mandatory };
     title.textContent = action.title; name.textContent = pending.name; description.textContent = action.description;
     confirm.textContent = action.command;
     confirm.dataset.uiAction = action.key === 'deleteNote' || action.key === 'removeTag' ? 'danger' : 'primary';
     skip.checked = false; skip.title = '仅适用于当前项目的' + action.command + '操作';
-    label.hidden=action.alwaysConfirm===true;
+    label.hidden = skip.disabled = mandatory;
     error.hidden = true; confirm.disabled = false; cancel.disabled = false;
     dialog.showModal(); cancel.focus({ preventScroll: true });
   }, true);
   cancel.addEventListener('click', dismiss);
-  dialog.addEventListener('cancel', event => { event.preventDefault(); dismiss(); });
-  dialog.addEventListener('close', () => { pending = null; });
+  dialog.addEventListener('cancel', event => { event.preventDefault(); if (!confirm.disabled) dismiss(); });
+  dialog.addEventListener('close', () => { if (!dialog.open) pending = null; });
   dialog.addEventListener('keydown', event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); if (!confirm.disabled) dismiss(); }
   });
@@ -69,15 +98,17 @@ export function mountActionConfirmation({ scope, preferences, setPreferences, to
     const request = pending;
     if (!valid(request)) { dismiss(); toast('内容已变化，请重新选择操作。'); return; }
     confirm.disabled = true; cancel.disabled = true;
-    if (skip.checked) {
+    if (!request.required && skip.checked) {
       try {
         const result = await setPreferences({ ...preferences(), [request.action.key]: true });
-        if (result?.ok === false) throw new Error('偏好未能保存，请取消勾选后重试。');
+        if (result?.ok !== true) throw new Error('偏好未能保存，请取消勾选后重试。');
       } catch (failure) {
+        if (pending !== request) return;
         error.textContent = failure?.message || '偏好未能保存，请取消勾选后重试。'; error.hidden = false;
         confirm.disabled = false; cancel.disabled = false; return;
       }
     }
+    if (pending !== request) return;
     if (!valid(request)) { dismiss(); toast('内容已变化，请重新选择操作。'); return; }
     dismiss(); refresh();
     replaying.add(request.node);
@@ -87,7 +118,7 @@ export function mountActionConfirmation({ scope, preferences, setPreferences, to
     restore.disabled = true;
     try {
       const result = await setPreferences({});
-      if (result?.ok === false) throw new Error('确认偏好未能保存，请重试。');
+      if (result?.ok !== true) throw new Error('确认偏好未能保存，请重试。');
       refresh(); toast('已恢复此项目的操作确认。');return true;
     } catch (failure) { toast(failure?.message || '确认偏好未能保存，请重试。');throw failure; }
     finally { restore.disabled = false; }

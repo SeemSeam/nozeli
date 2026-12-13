@@ -242,7 +242,7 @@ export class ProviderSettings {
   return {provider:entry.provider,revision,type:oauth?'oauth':'api',baseUrl:this.safeUrl(entry.baseUrl),...(entry.api?{api:entry.api}:{}),credential:{configured:keyConfigured,kind:oauth?'oauth':keyConfigured?'api-key':'none'},models,discovery:discoveryDTO(storedDiscovery)};
  }
  async status(){await this.queue;const worker=this.requireWorker();
-  const [credentials,providers,models,defaults,revisions,discovery]=await Promise.all([worker.request('authList'),worker.request('providerList'),this.models(),this.defaults(),this.readRevisions(),this.readDiscovery()]);
+  const [credentials,providers,models,defaults,defaultsVersion,revisions,discovery]=await Promise.all([worker.request('authList'),worker.request('providerList'),this.models(),this.defaults(),this.recordVersion(),this.readRevisions(),this.readDiscovery()]);
   const credentialBy=new Map((credentials?.credentials??[]).map(c=>[c.provider,c]));
   const sources=new Map();
   for(const entry of providers?.providers??[]){if(!text(entry.provider,64))continue;sources.set(entry.provider,this.sourceSummary(entry,credentialBy.get(entry.provider),revisions.sources[entry.provider]?.revision??1,discovery.sources[entry.provider]));}
@@ -251,7 +251,7 @@ export class ProviderSettings {
    sources.set(provider,{provider,revision:revisions.sources[provider]?.revision??1,type:credential.type==='oauth'?'oauth':'api',baseUrl:'',credential:{configured:true,kind:credential.type==='oauth'?'oauth':'api-key'},models:[],discovery:discoveryDTO(discovery.sources[provider])});
   }
   const configured=models.length;
-  return {sources:[...sources.values()],models,defaults,modelSync:await this.getModelSync(),login:this.loginStatus(),notice:configured?`目录模型 ${models.length} 个（手动配置/内置目录；凭据已配置不代表服务端授权）。保存默认模型后同步在线角色；忙会话在当前回合结束后应用，原会话身份保持。`:'尚无已配置凭据的目录模型：请登录账号、配置API源或刷新。凭据可用不代表服务端授权任何模型。'};
+  return {sources:[...sources.values()],models,defaults,defaultsVersion,modelSync:await this.getModelSync(),login:this.loginStatus(),notice:configured?`目录模型 ${models.length} 个（手动配置/内置目录；凭据已配置不代表服务端授权）。保存默认模型后同步在线角色；忙会话在当前回合结束后应用，原会话身份保持。`:'尚无已配置凭据的目录模型：请登录账号、配置API源或刷新。凭据可用不代表服务端授权任何模型。'};
  }
  saveApi(payload){const p=validateApiSource(payload);return this.serial(async()=>{
   this.refuseMutationDuringLogin(p.provider);
@@ -303,7 +303,7 @@ export class ProviderSettings {
   const value=validateRoleDefaults(payload);
   return this.serial(async()=>{
    const version=await this.recordVersion();
-   if(options.expectedVersion!==undefined&&options.expectedVersion!==version)throw Object.assign(Error('全局默认配置已变更，请重新准备方案。'),{code:'SETTINGS_CONFLICT'});
+   if(options.expectedVersion!==undefined&&options.expectedVersion!==version)throw Object.assign(Error('全局默认配置已变更，请刷新并重新核对。'),{code:'SETTINGS_CONFLICT'});
    const models=await this.models();
    const current=await this.defaults();
    for(const role of roles){
@@ -313,11 +313,13 @@ export class ProviderSettings {
     // currently cannot list it.
     if(model.mode==='explicit'&&model.selector!==current[role].model.selector&&!models.some(m=>m.selector===model.selector))fail('所选模型不在当前已配置Pi目录中，请刷新。');
    }
-   await this.writeRecord(this.file,JSON.stringify({schema:2,revision:randomUUID(),roles:value},null,2)+'\n');
+   // Version is the digest of the raw record on every platform (see recordVersion).
+   const serialized=JSON.stringify({schema:2,revision:randomUUID(),roles:value},null,2)+'\n';
+   await this.writeRecord(this.file,serialized);
    let modelSync;
    try{modelSync=await this.onDefaultsSaved(value);}
    catch{modelSync={applied:0,pending:0,failed:[{code:'PI_DEFAULTS_APPLY_UNKNOWN',message:'默认配置已保存，在线应用结果未知。'}],sessions:[]};}
-   return {saved:true,modelSync};
+   return {saved:true,defaultsVersion:createHash('sha256').update(serialized).digest('hex'),modelSync};
   });
  }
  async discover(payload){

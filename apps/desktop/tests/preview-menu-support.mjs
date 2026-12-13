@@ -39,7 +39,7 @@ export async function openPreviewMenu(page, control, side = 'preview') {
 }
 
 export async function clickPreviewControl(page, control, side = 'preview') {
-  const command = control === 'tex-refresh' ? 'preview-refresh' : control.endsWith('sync') ? 'preview-link' : 'preview-toggle';
+  const command = control.endsWith('sync') ? 'preview-link' : 'preview-toggle';
   await openPreviewMenu(page, control, side);
   const selector = '.nozeli-submenu [data-command="' + command + '"]';
   assert.equal(await page.$eval(selector, node => node.disabled), false, command + ' is unavailable');

@@ -1,4 +1,5 @@
 import fs from 'node:fs/promises';
+import { constants } from 'node:fs';
 import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { validateFileLabel } from '../domain/file-label.mjs';
@@ -14,6 +15,7 @@ const exists = async p => { try { await fs.lstat(p); return true; } catch (e) { 
 const inside = (rel, parent) => rel === parent || rel.startsWith(parent + '/');
 const key = rel => createHash('sha256').update(rel).digest('hex');
 const projectBinding = p => key(JSON.stringify([p.id,p.instanceId,p.root,p.identity,p.metadataIdentity]));
+const permissionVersion = stat => `${stat.dev}:${stat.ino}:${stat.ctimeNs}:${stat.mode}`;
 const validClosedPath = p => typeof p === 'string' && p.length > 0 && p.length <= 4096 && !p.includes('\\') && p.split('/').every(c => c && c !== '.' && c !== '..');
 const validViewPath = p => typeof p === 'string' && p.length > 0 && p.length <= 4096 && !/[\\:\x00-\x1f]/.test(p) && p.split('/').every(c => c && c !== '.' && c !== '..' && !c.startsWith('.') && c !== 'node_modules');
 const validateViewPaths = (paths, message, valid = validViewPath) => {
@@ -95,6 +97,33 @@ export class FileTreeOps {
       if (stat?.isSymbolicLink()) fail('不支持通过符号链接操作文件。');
     }
     return current;
+  }
+  async permissions({projectId,relPath,ownerWritable,expectedVersion}, assertScope) {
+    if(process.platform==='win32')fail('Windows 请在系统文件管理器中修改文件权限。');
+    const project=await this.host.requireProject(projectId);
+    return this.host.fileLock(projectId,relPath)(async()=>{
+      const abs=await this.locate(project,relPath);
+      const check=stat=>{
+        if(!stat.isFile()||stat.nlink!==1n||(stat.mode&0o7000n)!==0n)fail('仅支持修改没有其他硬链接或特殊权限的普通文件。');
+        if(stat.uid!==BigInt(process.getuid()))fail('只有文件所有者可以在此修改写权限。');
+        return {ownerWritable:(stat.mode&0o200n)!==0n,sourceReadOnly:(stat.mode&0o222n)===0n,version:permissionVersion(stat)};
+      };
+      const current=check(await fs.lstat(abs,{bigint:true}));
+      assertScope();
+      if(ownerWritable===undefined&&expectedVersion===undefined)return current;
+      if(typeof ownerWritable!=='boolean'||expectedVersion!==current.version)fail('文件或权限已变化，请重新打开权限窗口。');
+      if(ownerWritable===current.ownerWritable)return current;
+      const file=await fs.open(abs,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+      try {
+        const stat=await file.stat({bigint:true});
+        const live=await fs.lstat(await this.locate(project,relPath),{bigint:true});
+        if(check(stat).version!==expectedVersion||check(live).version!==expectedVersion)fail('文件或权限已变化，请重新打开权限窗口。');
+        assertScope();
+        const mode=Number(stat.mode&0o777n);
+        await file.chmod(ownerWritable?mode|0o200:mode&~0o200);
+        return check(await file.stat({bigint:true}));
+      } finally {await file.close();}
+    });
   }
   validName(name) {
     if (typeof name !== 'string' || !name.trim() || name.length>255 || name.startsWith('.') || /[<>:"/\\|?*\x00-\x1f]/.test(name) || /[. ]$/.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) fail('请输入有效的文件名，不含路径分隔符或系统保留名称。');

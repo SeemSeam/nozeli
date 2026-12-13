@@ -283,14 +283,14 @@ test('discussion send keys ignore IME and held keys and share click submission',
   const card=root.children[1],editor=editorOf(card),send=sendOf(card);
   send.click=()=>send.emit('click');
   editor.value='keep draft';
-  for(const extra of [{isComposing:true},{keyCode:229},{repeat:true}])editor.emit('keydown',{key:'Enter',ctrlKey:true,...extra});
-  assert.equal(calls,0);
-  editor.emit('keydown',{key:'Enter',metaKey:true});
-  assert.equal(calls,0,'non-platform modifier must not send');
-  editor.emit('keydown',{key:'Enter',ctrlKey:true});
-  assert.equal(calls,1);
-  editor.emit('keydown',{key:'Enter',ctrlKey:true});
+  // Same rule as the main conversation and the Worker window: plain Enter
+  // sends, Shift+Enter breaks the line, modifiers and IME never send.
+  for(const extra of [{isComposing:true},{keyCode:229},{repeat:true},{shiftKey:true},{ctrlKey:true},{metaKey:true},{altKey:true},{defaultPrevented:true}])editor.emit('keydown',{key:'Enter',...extra});
+  editor.emit('keydown',{key:'Enter'});
+  assert.equal(calls,1,'plain Enter sends once');
+  editor.emit('keydown',{key:'Enter'});
   assert.equal(calls,1,'pending submission cannot dispatch again');
+  assert.match(editor.placeholder,/^Enter 发送 · Shift \+ Enter 换行 · ↑↓ 历史$/);
   settle(false);await new Promise(resolve=>queueMicrotask(resolve));
   assert.equal(editor.value,'keep draft');
   assert.equal(send.disabled,false);
@@ -469,6 +469,15 @@ test('drift is advisory and task receipts preserve newer discussion input', asyn
   editor.value='';await button.emitAsync('click');assert.equal(calls,1,'empty task must not resend historical question');
 });
 
+test('drift retains the captured page, file version and quotation rather than similar live text',()=>{
+  const root=noteTag.makeAnchorTag({id:'frozen-origin',ordinal:1,kind:'discuss',relPath:'project/chapter/report.pdf',anchorKind:'pdf-selection',anchor:{page:9,quote:'similar'},material:{anchor:{page:3,quote:'original'}},information:{source:{digest:'a1b2c3d4'.repeat(8)},location:{label:'第 3 页'}},resolution:{anchor:null}},{});
+  const card=root.children[1],source=card.children.find(node=>node.className==='tag-source');
+  assert.match(source.children[0].textContent,/report\.pdf.*第 3 页.*a1b2c3d4/);
+  assert.doesNotMatch(source.children[0].textContent,/project\/chapter/);
+  assert.equal(source.children[1].textContent,'original');
+  assert.equal(card.children[0].children.find(node=>node.className==='note-source-change').textContent,'原位置未找到');
+});
+
 test('file discussion hides positional advisory and only confirmed acceptance clears its composer', async () => {
   let receipt={accepted:false};
   const root=noteTag.makeAnchorTag({id:'whole-file',ordinal:2,kind:'discuss',anchorKind:'file',draftText:'task',resolution:{advisory:'原位置未找到'},anchor:{scope:'file'},relPath:'whole.txt'}, {confirmTask:()=>true,execute:async()=>receipt});
@@ -495,4 +504,139 @@ test('advisory changes invalidate projected tag content without changing its ori
   tag.resolution={advisory:'原位置未找到',locationStatus:'unresolved',contentStatus:'unknown'};
   assert.notEqual(tagProjectionContent(tag),before);
   assert.equal(tag.material.anchor.quote,'original');
+});
+
+const part = (parent, name) => parent.children.find(node => node.className === name);
+
+test('discussion preview and full disclosure follow the original reference, not the changed selection or a neighboring note', () => {
+  const quote = '原'.repeat(41) + '𠀀\n  **不是 Markdown**\n末行';
+  const original = {start: 0, end: quote.length, quote};
+  const live = {start: 2, end: 4, quote: '改写'};
+  const calls = [];
+  const {card, editor} = discussion({anchorKind:'text-selection', originAnchor:original, anchor:live,
+    material:{anchor:{quote:'unrelated'},excerpt:'excerpt only'},relPath:'章节/资料.md',materialDigest:'12345678'.repeat(8),
+    information:{location:{label:'第 1 行第 1 列'}}, resolution:{anchor:live,locationStatus:'exact',contentStatus:'modified',targetDigest:'abcdefab'.repeat(8)}},
+    {sourceText:()=> '首\n改写',onDraft:()=>calls.push('draft'),save:()=>calls.push('send'),execute:()=>calls.push('task'),onOpen:()=>calls.push('open')});
+  const preview = part(card,'tag-binding'), details = part(card,'tag-source');
+  assert.equal(part(preview,'tag-binding-excerpt').textContent,`原引文：${'原'.repeat(41)}𠀀…`);
+  assert.equal(part(preview,'tag-binding-file').textContent,'资料.md');
+  assert.match(part(card,'tag-binding-notice').children[0].textContent,/本地备注不会自动附带/);
+  preview.emit('click');
+  assert.equal(preview.getAttribute('aria-expanded'),'true');
+  assert.equal(part(details,'tag-source-quote').textContent,quote);
+  assert.match(part(details,'tag-source-summary').textContent,/第 1 行.*12345678/);
+  assert.match(part(details,'tag-source-identity').textContent,/章节\/资料.md.*版本已变化.*abcdefab/);
+  assert.match(part(details,'tag-source-current').textContent,/当前位置：第 2 行.*内容可能已变/);
+  assert.equal(part(details,'tag-source-passage').textContent,'改写');
+  assert.match(part(details,'tag-source-help').textContent,/历史版本.*重新选中.*讨论.*新建/);
+  part(card.children[0],'tag-ordinal').emit('click');
+  assert.equal(preview.getAttribute('aria-expanded'),'false');
+  assert.equal(editor.value,'FIRST'); assert.deepEqual(calls,[]);
+});
+
+test('even an exact live projection cannot fill a missing original or old version; unresolved guidance respects read-only', () => {
+  const anchor = {start:0,end:2,quote:'现文'};
+  const {card,root} = discussion({anchorKind:'text-selection',anchor,material:{excerpt:'现文'},
+    resolution:{anchor,locationStatus:'exact',contentStatus:'unchanged'}}, {sourceText:()=> '现文'});
+  const preview = part(card,'tag-binding'), details = part(card,'tag-source');
+  preview.emit('click');
+  assert.match(part(preview,'tag-binding-excerpt').textContent,/原引文未知/);
+  assert.match(part(details,'tag-source-summary').textContent,/原位置未知/);
+  assert.match(part(details,'tag-source-identity').textContent,/原版本未知/);
+  assert.doesNotMatch(part(details,'tag-source-quote').textContent,/现文/);
+  root.updateConversation({status:'draft',anchor,resolution:{anchor:null},material:{anchor:{quote:'旧文'}}});
+  assert.equal(part(details,'tag-source-quote').textContent,'旧文');
+  assert.match(part(details,'tag-source-current').textContent,/原位置未找到/);
+  assert.equal(part(details,'tag-source-passage').textContent,'');
+  assert.match(part(details,'tag-source-comparison').textContent,/无法核实/);
+  assert.match(part(details,'tag-source-help').textContent,/未定位标签.*重新定位/);
+  root.updateReadOnly(true);
+  assert.doesNotMatch(part(details,'tag-source-help').textContent,/重新定位|新建/);
+});
+
+test('draft notice distinguishes unsent follow-ups from document writes and tracks late receipts',async()=>{
+  let accept;
+  const {card,editor,send}=discussion({status:'completed',draftText:'恢复的续问'}, {save:()=>new Promise(resolve=>{accept=resolve;})});
+  const badge=part(part(card,'tag-binding-notice'),'tag-draft-state');
+  assert.equal(badge.hidden,false); assert.match(badge.textContent,/未发送.*不写入原文件/);
+  assert.doesNotMatch(badge.textContent,/已保存/);
+  const sent=send.emitAsync('click'); editor.value='新的草稿'; editor.emit('input'); accept({text:'恢复的续问'}); await sent;
+  assert.equal(badge.hidden,false); assert.equal(editor.value,'新的草稿');
+  const next=send.emitAsync('click'); accept({text:'新的草稿'}); await next;
+  assert.equal(badge.hidden,true);
+});
+
+test('moving an unchanged quote updates only the current location, even before the annotation package arrives', () => {
+  const origin = {start:2,end:4,quote:'原文'};
+  let buffer = '甲\n原文';
+  const {card,root} = discussion({anchorKind:'text-selection',anchor:origin,originAnchor:origin,
+    relPath:'笔记.txt',material:{anchor:origin,materialText:buffer},materialDigest:'a'.repeat(64),
+    resolution:{anchor:origin,targetDigest:'a'.repeat(64),locationStatus:'exact',contentStatus:'unchanged'}}, {sourceText:()=>buffer});
+  const source=part(card,'tag-source');
+  part(card,'tag-binding').emit('click');
+  buffer='乙\n'+buffer;
+  root.updateAnchor({...origin,start:4,end:6});
+  assert.match(part(source,'tag-source-summary').textContent,/第 2 行/);
+  assert.match(part(source,'tag-source-current').textContent,/第 3 行.*位置已变化/);
+  assert.match(part(source,'tag-source-comparison').textContent,/与原引文相同/);
+  assert.equal(part(source,'tag-source-passage').hidden,true);
+  assert.equal(part(source,'tag-source-quote').textContent,'原文');
+  buffer='乙\n甲\n别处';
+  root.updateAnchor({...origin,start:4,end:6});
+  assert.match(part(source,'tag-source-current').textContent,/当前位置未核实/);
+  assert.equal(part(source,'tag-source-quote').textContent,'原文');
+});
+
+test('file, point and region previews do not present context or a display excerpt as selected text', () => {
+  for (const anchorKind of ['file','text-point','pdf-region']) {
+    const {card}=discussion({anchorKind,material:{excerpt:'区域说明',pointContext:{before:'附近文字'}},anchor:{quote:'现文'}});
+    const preview=part(card,'tag-binding');
+    assert.doesNotMatch(part(preview,'tag-binding-excerpt').textContent,/现文|原引文|区域说明|附近文字/);
+    preview.emit('click');
+    const source=part(card,'tag-source');
+    assert.equal(part(source,'tag-source-quote').hidden,true);
+    if(anchorKind==='text-point')assert.match(part(source,'tag-source-context').textContent,/附近原文：附近文字/);
+  }
+});
+
+test('a recorded context quote survives a version change and an empty current document', () => {
+  const anchor = {start:0,end:2,quote:'旧文'};
+  let current = anchor.quote;
+  const {card,root}=discussion({anchorKind:'text-selection',anchor,originAnchor:{start:0,end:2},
+    materialDigest:'a'.repeat(64),information:{location:{context:{quote:'旧文'},label:'第 1 行第 1 列'}},
+    resolution:{anchor,locationStatus:'exact',contentStatus:'unchanged',targetDigest:'b'.repeat(64)}}, {sourceText:()=>current});
+  const preview=part(card,'tag-binding'),source=part(card,'tag-source');
+  assert.equal(part(preview,'tag-binding-warning').textContent,'版本已变化');
+  preview.emit('click');
+  assert.equal(part(source,'tag-source-quote').textContent,'旧文');
+  assert.match(part(source,'tag-source-current').textContent,/当前位置：第 1 行/);
+  current='';
+  root.updateAnchor({...anchor});
+  assert.match(part(source,'tag-source-current').textContent,/当前位置未核实/);
+  assert.equal(part(source,'tag-source-help').hidden,false);
+  assert.equal(part(source,'tag-source-quote').textContent,'旧文');
+  assert.equal(part(source,'tag-source-passage').textContent,'');
+});
+
+test('an open disclosure follows changes, loss and undo without replacing its original or draft', () => {
+  const origin={start:0,end:2,quote:'原文'};
+  let current='原文';
+  const {root,card,editor}=discussion({anchorKind:'text-selection',originAnchor:origin,anchor:origin,
+    resolution:{anchor:origin,locationStatus:'exact'}}, {sourceText:()=>current});
+  const source=part(card,'tag-source');
+  part(card,'tag-binding').emit('click');
+  editor.value='仍在输入';
+  current='新内容';
+  root.updateLocation({anchor:{start:0,end:3,quote:current},locationStatus:'estimated',contentStatus:'modified'});
+  assert.match(part(source,'tag-source-comparison').textContent,/位置可能偏移/);
+  assert.equal(part(source,'tag-source-passage').textContent,current);
+  current='';
+  root.updateLocation({anchor:null,locationStatus:'orphaned'});
+  assert.equal(part(source,'tag-source-passage').textContent,'');
+  assert.match(part(source,'tag-source-comparison').textContent,/无法核实/);
+  current=origin.quote;
+  root.updateLocation({anchor:origin,locationStatus:'exact'});
+  assert.match(part(source,'tag-source-comparison').textContent,/与原引文相同/);
+  assert.equal(part(source,'tag-source-quote').textContent,origin.quote);
+  assert.equal(editor.value,'仍在输入');
 });

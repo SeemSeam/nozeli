@@ -7,6 +7,10 @@ export function recoveryExportName(id){return 'nozeli-recovery-'+String(id).repl
 export function recoveryReference(value,{reference,receiptId}){
   let item;
   if(reference==='object'&&value?.kind==='object')item={digest:value.digest};
+  else if(reference==='object'&&value?.kind==='sheet'&&value.candidate?.sheetObject){
+    const name=path.posix.basename(value.relPath||'workbook.xlsx');
+    item={digest:value.candidate.sheetObject.digest,filename:name.replace(/\.xlsx$/i,'')+'-恢复副本.xlsx',sheet:true};
+  }
   else if(reference==='report'&&receiptId===value?.receiptId)item=value.report;
   else if(reference==='receipt')item=value?.collections?.managed_receipts?.find(row=>row.id===receiptId)?.value?.report;
   if(!item||! /^[a-f0-9]{64}$/.test(item.digest??''))throw Object.assign(Error('保留材料不属于所选恢复记录。'),{code:'RECOVERY_REFERENCE_DENIED'});
@@ -51,10 +55,11 @@ export async function exportRecoveryRecord({storage,dialog,scope,projectId,id,re
     let started=false;
     const run=async({handle,stat})=>{
       started=true;const hash=createHash('sha256');
-      return exportNativeChunks({dialog,scope,defaultName:'retained-'+item.digest+(item.format==='html-static'?'.html':item.format==='markdown'?'.md':'.bin'),expectedTotal:stat.size,
+      return exportNativeChunks({dialog,scope,defaultName:item.filename??('retained-'+item.digest+(item.format==='html-static'?'.html':item.format==='markdown'?'.md':'.bin')),expectedTotal:stat.size,
         async readChunk(offset){const bytes=Buffer.allocUnsafe(Math.min(64*1024,stat.size-offset)),result=await handle.read(bytes,0,bytes.length,offset),chunk=bytes.subarray(0,result.bytesRead);hash.update(chunk);return {bytes:chunk,offset,nextOffset:offset+chunk.length,total:stat.size};},
         async finalize(){if(hash.digest('hex')!==item.digest)throw changed();await storage.readRecoveryChunk(projectId,id,{...options,maxBytes:1});}});
     };
+    if(item.sheet)return storage.withRecoveryObject(projectId,item.digest,run);
     try{return await storage.withObject(projectId,item.digest,run);}
     catch(error){if(started)throw error;return storage.withRecoveryObject(projectId,item.digest,run);}
   }

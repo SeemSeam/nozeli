@@ -99,8 +99,10 @@ try {
   // Starting learning again must retire the stale copy (real retention chain,
   // no ten-second stall, no PROJECT_FLUSH_FAILED) and create a fresh copy of
   // the current template.
-  await shell.click('[data-settings-section="settings-help"]');
-  await shell.click('#settings-demo-help');
+  await shell.locator('#open-settings').click();
+  await shell.waitForSelector('#settings-dialog[open]', { visible: true });
+  await shell.locator('#settings-dialog[open] [data-settings-section="settings-help"]').click();
+  await shell.locator('#settings-dialog[open] #settings-help:not([hidden]) #settings-demo-help').click();
   ({ page: controls } = await h.scope(scope => scope.role === 'demo-controls'));
   const fresh = await h.until(async () => {
     const model = (await controlsState()).model;
@@ -113,7 +115,8 @@ try {
   assert((await fs.readFile(path.join(newState.project.rootDisplay, 'sample.tex'), 'utf8')).includes('documentclass'));
   assert.equal(await fs.readFile(path.join(oldRoot, 'my-note.txt'), 'utf8'), 'KEEP OLD EXPLORATION');
   await assert.rejects(fs.stat(path.join(oldRoot, 'sample.tex')), { code: 'ENOENT' });
-  assert.equal((await h.invoke(shell, 'demo.state', { projectId: oldId })).isDemo, false);
+  const activeDemos = (await h.invoke(shell, 'demo.state', {})).projects;
+  assert.deepEqual(activeDemos.map(demo => demo.project.id), [newId]);
   assert(!(await h.invoke(shell, 'project.recent')).projects.some(project => project.id === oldId));
   r.checks.push('Retirement closes the failed-surface project through the real retention chain, creates the current template and preserves old exploration');
 

@@ -1,6 +1,17 @@
 # 当前状态与能力边界
 
-当前源码基线：`0.1.0-beta.10` 候选，目标 Linux x64、macOS arm64 与 Windows x64；下列旧版本验证不替代候选版本资格。
+当前源码基线：`0.1.0-beta.11`（R3，三平台 Beta 预发行候选），上一版为 [Beta.10](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.10)。以下说明源码能力，不代表同一最终提交的 CI、原生包或发布已经完成。公开状态以[发行页](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.11)为准。
+
+## R3 的使用边界
+
+- **阅读与检索**：内容一致且无未保存修改时，文本可按上次可见位置续读；已开始滚动、选取或编辑时不抢回位置。批注跳转使用映射后的位置，无法定位时不跳到开头。项目搜索区分完整零命中、搜索中、停止和覆盖不全。
+- **审阅与对话**：冻结文件可切换对比基准，选中差异片段可单独保留摘录与讨论草稿。保存不派工，讨论不自动采纳。对话输入框可用 ↑／↓ 回看已发送文字、回到草稿；选区讨论的模型选择作用于前台后续回合。
+- **TeX 与表格**：TeX 对比按章节对齐，历史侧须有可核验的 Git 文件树，否则只看源码；预览仍需本机工具链。XLSX 常用图表支持创建与编辑，不等于任意 Excel 对象保真。
+- **应用更新**：Linux x64 仅合格的用户级安装和便携目录；macOS arm64 仅本人拥有、位置安全可写的本地应用包，Beta.7 及之前须先手动安装；Windows x64 的 Beta.10 仅手动升级，带 `native-windows-health-v1` 的已登记独立安装才可接收未来自动更新。源码和未登记的 Windows 解压程序不能自动替换。设置或资源商店有未保存或提交中的更改会阻止安装重启，回退只换程序。
+
+**分发审计未完成**：SuperDoc/PPTist 对应源码、Git 对应源码及通告、私有 OMP 对应源码及 Bun 通告、Electron/Chromium 通告、PPTist 传递依赖、Pi 运行时来源与依赖闭包六项均未签收。2026-12-13 用户在披露后明确授权仅本版三平台公开 Beta 例外；`--public` 仍阻断，不构成签收、稳定版或 latest。macOS 仅 ad-hoc 签名、无 Developer ID 和公证；Windows 未做 Authenticode 签名。详见[发布说明](release.md)。
+
+以下按原日期保留旧版验证与当时限制，旧包结果不替代 R3 验收。
 
 ## 2026-11-18 Windows 本地整合（完成，未发布）
 
@@ -111,7 +122,7 @@ Windows chrome WebContentsView 随原生显示／隐藏／最小化／恢复／�
 
 2026-11-09 **紧凑Task与内联过程已安装，未commit／push／Release**。current=`compact-inline-task-20261109-local-01`，previous=`approval-shared-task-flow-20261109-local-01`；806份生产输入一致，清单`/tmp/nozeli-compact-inline-install-LWOSlB/`。实际包主卡旅程`/tmp/nozeli-task-workspace-jEoIg1/report.json`通过默认折叠、过程零新view／window／模型增长、1800行原文分页、草稿与冷恢复；审核旅程`/tmp/nozeli-approval-discussion-1Kd2gZ/report.json`通过默认展开、内联零布局变更、FIFO、明确换版、四主题窄短窗／200%、明确合入／ended及正常退出。69项安全／布局／定位回归及真实消费者`/tmp/nozeli-session-consumer-7YPfMZ`通过；Reviewer已关闭材料白名单及初读失败空覆盖两项阻断。未删用户已存独立阅读布局，未强退日常窗口，正常重开加载。Linux及回环模型限定，其他平台和历史原生像素边界未扩大。
 
-历史基线（非当前版本）：`0.1.0-alpha.5` 的 Linux x64/Wayland、X11/XWayland及GitHub Ubuntu/X11验证，当时安装与打包工具仅实现Linux。当前双平台草稿状态以上方Beta基线为准。
+历史基线（非当前版本）：`0.1.0-alpha.5` 的 Linux x64/Wayland、X11/XWayland及GitHub Ubuntu/X11验证，当时安装与打包工具仅实现Linux。当前三平台候选状态以页首为准。
 历史 Mac 开发线：基于 `0.1.0-alpha.5`（`9215afafcb82c2b96b80acaa05e302db71228a07`）新增 macOS arm64 原生安全文件／耐久性／进程归属与独立 ad-hoc `.app`，已在该旧基线实际验证包内 Markdown 阅读、Command-S 保存、项目 zsh 终端与正常退出，以及本地 HTTP Provider 的 Pi 交接、发布、丢弃、冲突与生命周期。这些是 alpha.5 时代的本机证据，不代表本轮Beta回归、真实账号、Developer ID或Apple公证通过。
 
 2026-11-09 **Mac 已基于 alpha.6 构建与验收**：新工作树 `/Users/bfly/nozeli-macos-alpha6`（分支 `macos-alpha6`，基线 `v0.1.0-alpha.6` = `9a2466a847267620747b79f9c1b97fbac8f00280`），旧 `/Users/bfly/nozeli` 留存。交付 `dist/Nozeli-0.1.0-alpha.6-macos-arm64-verified/Nozeli.app`，独立Node/Git/Pi、原生文件／耐久性／进程适配、品牌图标与网页叠放修复均保留。完整默认unit798通过/1跳过、integration1873通过/25跳过，零失败；新增初始化／重置／退出合同29项全过。真实Mac包的受限skill初始化（403门控、取消、SIGKILL零重放）、永久重置＋PTY停稳、任务多轮／只读过程／冷恢复通过，只用合成项目与本地Provider。旧基线证据不冒作新验收；九格式显示矩阵仍在截图阶段超时，不能计通过。详见[测试记录](testing.md#alpha6-macos-本机迁移与验收2026-11-09)与 `.test-output/alpha6-acceptance/`。未提交、推送、安装到Applications或操作日常项目；ad-hoc签名，未公证。
@@ -193,7 +204,7 @@ Windows chrome WebContentsView 随原生显示／隐藏／最小化／恢复／�
 
 2026-11-05 U3收尾（第四轮源码，未安装／提交）：正常字号800默认上下并读已实际同屏定位结论与完整助手解释、输入意见、收起展开，布局／字号不改；2次滚动、0次额外布局调整，原文位置与草稿保留，对话约7.33px数值偏移仍在但整条解释可见，不声称所有更拥挤提示状态通过。异常进展首屏改为补充未完成、哪些材料可读、当前暂不能继续及就近查看／复制／返回；技术原文折叠保留，原报告当前暂停说明与禁用动作一致，历史系统消息不改写。真实失败后只读操作无新增执行或文件写入；[操作与剩余边界](testing.md#u3-01u3-02-小批收尾2026-11-05源码未安装)。
 
-## 已具备的主要能力（Linux 实测）
+## 已具备的主要能力（Linux 历史实测）
 
 - **报告审核与讨论（2026-11-05 重做源码实测）**：待办先展示报告，底部可看真实成果、冻结交付物Diff、明确采用，只有点击“审核讨论”才打开直接可移动的标签式窗。复用标签消息组件，按真实Work/job/request与原修订整理多段回复，原请求/交接和过程折叠、发布为独立事件；与主Work消息ID/正文实际对照。原生HTML保持完整viewport，只裁切可见区域，开关/拖动不再重排原文，关闭恢复阅读；裁切范围仍可能大于窗体。原线程、草稿/CAS、队列、不可用/历史只读和真实合入保护保留。Linux隔离真实Electron/Pi/文件已验证，不等于模型质量、完整历史导航或跨平台签收。详见[当前接入决策](worker-review-chat-demo.md#生产接入决策本轮优先)。
 
@@ -220,9 +231,9 @@ Windows chrome WebContentsView 随原生显示／隐藏／最小化／恢复／�
 
 ## 已知限制（不作已验收声明）
 
-- **平台**：Windows 未验证；macOS arm64 仅有上述本机开发专项验证。Mac 不支持 bubblewrap 沙箱、外部系统终端接管；管理员提权、自动更新、完整 Office／PDF／分屏回归和 Developer ID／公证未验收。Linux 安装器与既有公开附件不变。
+- **平台**：早期 Linux 验证不覆盖 Windows，当时的 macOS arm64 仅有本机开发专项。后续 Windows 本地整合、Mac 更新专项见上文，不能推定 R3 全部通过。Mac 不支持 bubblewrap 沙箱、外部系统终端接管；不宣称管理员提权、完整 Office／PDF／分屏回归、Developer ID／公证或 Windows SmartScreen 资格。
 - **本轮严格对齐候选**：整文件讨论、网页工作面／讨论、标签漂移提示、会话管理与新 Pi 问答正在按冻结原版逐项验收。旧开发数据迁移不在范围；当前执行证据见 [Pi 对齐记录](pi-integration-execution.md)。不得将此前套件数量或某一组件通过视为最终候选全功能签收。
-- **Office 子集**：XLSX 图表与未知 OOXML 部分保留在原包但不显示，格式／结构编辑暂不可写；PPT 图片、转场、母版保真有限，旧 `.ppt` 不支持；Word 批注与作者标记限于正文段落与表格文本。
+- **Office 子集**：早期 XLSX 只保留图表和未知 OOXML、不显示图表；R3 支持柱形、条形、折线、面积和单系列饼图，复杂类型（如堆叠图）不可按普通图表编辑。不承诺任意格式或结构可写；PPT 图片、转场、母版保真有限，旧 `.ppt` 不支持；Word 批注与作者标记限于正文段落与表格文本。
 - **PDF**：批注为页／选区级，锚定保存时的版本；不承诺无损改写任意 PDF。
 - **并发写入**：宿主在替换前复核摘要，但不承诺关闭与不合作外部写入者的全部竞态；检测到外部变化时显式提示。
 - **依赖与隔离**：TeX 预览／补全依赖本机工具链。普通受管执行以当前用户权限运行，不默认声明沙箱保护；只有显式启用隔离时需要系统 bubblewrap，隔离建立失败则拒绝该隔离启动，不冒充隔离成功。

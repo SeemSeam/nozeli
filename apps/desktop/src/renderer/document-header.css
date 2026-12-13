@@ -3,7 +3,7 @@
 :root{--workspace-header-paper:var(--paper,#fff);--workspace-header-ink:var(--ink,#292929);--workspace-seam:color-mix(in srgb,var(--ink,#292929) 16%,var(--paper,#fff));--workspace-focus-seam:color-mix(in srgb,var(--ink,#292929) 32%,var(--paper,#fff))}
 @media(forced-colors:active){:root{--workspace-header-paper:Canvas;--workspace-header-ink:CanvasText;--workspace-seam:ButtonBorder;--workspace-focus-seam:Highlight}}
 #reader.document-header-unified > .desk-header { flex-wrap:nowrap;min-width:0;min-height:44px;gap:8px;padding:6px 12px; }
-#reader.document-header-unified:not(.document-dual) #reader-bar { display:none; }
+#reader.document-header-unified:not(.document-dual) #reader-bar:not(.document-content-header) { display:none; }
 #reader.document-dual > .desk-header #subject-title { display:none; }
 #reader.document-header-unified > .desk-header #subject-title { flex:1;min-width:24px;margin:0;font-size:14px; }
 .document-meta { display:flex;align-items:center;flex:0 0 auto;gap:8px;min-width:0; }
@@ -19,11 +19,10 @@
 #reader.document-header-unified > .document-header-compact #save-status::after { content:'';display:block;width:7px;height:7px;border-radius:50%;background:currentColor; }
 #reader.document-header-unified > .document-header-narrow .desk-tools button { flex-basis:24px;width:24px;padding:0;font-size:11px; }
 #reader.document-header-unified > .document-header-narrow #text-mode-toggle { padding-inline:4px;font-size:11px; }
-#reader.document-header-unified.document-dual #reader-bar { display:flex;flex-wrap:nowrap;gap:6px; }
-#reader.document-header-unified.document-dual #reader-bar .file-path { flex:1;min-width:0; }
-#reader.document-header-unified.document-dual #reader-bar .document-meta { gap:5px; }
-#reader.document-header-unified.document-dual #reader-bar #save-status { max-width:80px; }
-#reader.document-header-unified .documents.dual .reader-bar { height:44px;min-height:44px;flex:0 0 44px; }
+#reader.document-header-unified.document-dual #reader-bar:not(.document-content-header) { display:flex;flex-wrap:nowrap;gap:6px; }
+#reader.document-header-unified.document-dual #reader-bar:not(.document-content-header) .document-meta { gap:5px; }
+#reader.document-header-unified.document-dual #reader-bar:not(.document-content-header) #save-status { max-width:80px; }
+html:not([data-workspace-kind=document]) #reader.document-header-unified .documents.dual .reader-bar { height:44px;min-height:44px;flex:0 0 44px; }
 #reader.document-header-unified:has(#text-host[hidden]):has(#text-preview[hidden]) #text-mode-toggle { display:none; }
 #reader.document-header-unified .documents.diff-mode .document-diff { top:0; }
 #reader.document-header-unified .documents.diff-mode #primary-pane .reader-bar { visibility:hidden; }
@@ -45,6 +44,7 @@
 #word-host iframe { min-height:0!important; }
 
 #reader.document-word #word-host{flex:1;min-width:0}
+#reader.document-word #word-host:has(>iframe[src="./sheet-frame.html"]){min-height:0}
 
 
 
@@ -65,10 +65,10 @@
 
 /* Each split pane owns a single file row; overflow stays discoverable in … . */
 #reader.document-dual>.desk-header{display:none}
-#reader.document-header-unified .desk-tools{display:flex;flex:none;align-items:center;gap:1px;white-space:nowrap}
+#reader.document-header-unified .desk-tools{display:flex;flex:none;align-items:center;gap:2px;white-space:nowrap}
 #reader.document-header-unified .reader-bar{flex-direction:row;align-items:center;flex-wrap:nowrap;overflow:visible;min-width:0;gap:5px;padding-inline:8px}
 #reader.document-header-unified .reader-bar .file-path{flex:1;min-width:18px;max-width:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#reader.document-header-unified .reader-bar .desk-tools>button{width:28px;min-width:28px;height:28px;padding:3px;border:0}
+#reader.document-header-unified .reader-bar .desk-tools>button{width:var(--ui-hit-size);min-width:var(--ui-hit-size);height:var(--ui-hit-size);padding:3px;border:0}
 #reader.document-header-unified .reader-bar #font-settings{width:auto;min-width:56px;white-space:nowrap;padding:3px 5px}
 #reader.document-header-unified .reader-bar #font-size-label{display:inline;font-size:11px}
 #reader.document-pdf .desk-header,#reader.document-pdf #reader-bar{overflow:visible}
@@ -78,7 +78,7 @@ html[data-workspace-role=surface] #reader #primary-pane>#pdf-toolbar:not([hidden
 #reader #secondary-tools{display:flex;align-items:center;font-size:11px}
 #reader #word-region,#reader #image-region{font-size:0;width:28px!important;min-width:28px;flex:none!important;padding:3px!important}
 #reader #word-region::after,#reader #image-region::after{content:'▣';font-size:15px}
-#reader .panel-narrow .document-meta #save-status{max-width:12px;font-size:0}
+#reader .panel-narrow:not(.document-content-header) .document-meta #save-status{max-width:12px;font-size:0}
 #reader .panel-narrow #comparison-change{display:none}
 .file-navigation{display:flex;align-items:center;gap:3px;margin:10px 7px 6px;min-width:0}
 .file-navigation .file-filter{flex:1;min-width:0;width:0;margin:0}
@@ -86,30 +86,53 @@ html[data-workspace-role=surface] #reader #primary-pane>#pdf-toolbar:not([hidden
 .files-collapsed .file-navigation{display:none}
 #app.narrow-layout.drawer-files-open #files>.file-navigation{display:flex!important}
 #reader #tex-toolbar{display:flex;flex-wrap:nowrap;flex:none;border:0;padding:0;gap:4px;white-space:nowrap;font-size:11px;min-width:0}
-#reader #tex-toolbar select{min-width:66px;max-width:130px;padding:3px}
 #reader #tex-status{display:none}
 #reader #primary-pane>#tex-toolbar{flex-wrap:wrap;padding:6px 8px;border-bottom:1px solid var(--line);white-space:normal}
 #reader #primary-pane>#tex-toolbar[hidden]{display:none}
-#reader #primary-pane>#tex-toolbar #tex-status{display:block;flex:1 1 100%;min-width:0;overflow-wrap:anywhere}
-#reader #primary-pane>#tex-toolbar>label,#reader #primary-pane>#tex-toolbar #tex-engine{display:flex}
-#reader .panel-compact #tex-toolbar>label,#reader .panel-compact #tex-engine{display:none}
+#reader #primary-pane>#tex-toolbar #tex-status:not(:empty){display:block;min-width:0;overflow-wrap:anywhere}
 /* Keep the source filename readable before secondary TeX controls consume it. */
-#reader .panel-medium:has(#tex-toolbar:not([hidden])) #tex-toolbar>label,
-#reader .panel-medium:has(#tex-toolbar:not([hidden])) #tex-engine,
 #reader .panel-medium:has(#tex-toolbar:not([hidden])) #code-status,
 #reader .panel-medium:has(#tex-toolbar:not([hidden])) #code-jump{display:none}
-#reader.document-header-unified .reader-bar:has(#tex-toolbar:not([hidden])) .file-path{min-width:72px}
-#reader.document-header-unified .reader-bar.panel-tiny:has(#tex-toolbar:not([hidden])) .file-path{min-width:18px}
+#reader.document-header-unified .reader-bar:not(.document-content-header):has(#tex-toolbar:not([hidden])) .file-path{min-width:72px}
+#reader.document-header-unified .reader-bar.panel-tiny:not(.document-content-header):has(#tex-toolbar:not([hidden])) .file-path{min-width:18px}
 #reader .panel-narrow #pdf-toolbar .page-label{font-size:0}
 #reader .panel-narrow #pdf-toolbar .page-label input,#reader .panel-narrow #pdf-count{font-size:11px}
 #reader .panel-narrow #pdf-count::before{content:'/ ';font-size:11px}
-.document-diff:not(.frozen-change-reader) .document-diff-head>header{flex-wrap:nowrap!important}
-.document-diff-head .panel-more{width:28px!important;min-width:28px!important;padding:3px!important}
-.document-diff-head .panel-narrow #comparison-change{display:none}
-@media(max-width:640px){.document-diff:not(.frozen-change-reader) .document-diff-head .document-diff-title,.document-diff:not(.frozen-change-reader) .document-diff-head #secondary-path{flex:1 1 auto!important;min-width:18px}}
 #reader[data-file-kind=unsupported] #font-control,#reader[data-file-kind=legacy-word] #font-control,#reader[data-file-kind=unsupported] #open-beside,#reader[data-file-kind=legacy-word] #open-beside{display:none}
 #reader .reader-bar #code-status{flex:0 1 auto;max-width:120px;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #reader .reader-bar.panel-compact #code-status{display:none}
 #reader .reader-bar #code-jump{white-space:nowrap;flex:none}
 #app.narrow-layout.drawer-files-open .file-navigation .file-filter{display:block!important}
 #reader.document-header-unified #document-owner-focus{flex:0 0 auto;white-space:nowrap;font-size:11px;padding:3px 6px}
+#reader-bar.document-content-header{container:document-bar / inline-size}
+.document-content-header .file-path{-webkit-app-region:no-drag}
+.document-content-header .document-menu-only{display:none!important}
+#reader .document-content-header + #tex-status:not(:empty){display:block;flex:none;padding:4px 8px;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.document-content-header :is(button,input){-webkit-app-region:no-drag}
+.document-content-header .document-meta{flex:none}
+/* Toolbar visibility, not a document-pdf class, is the live PDF state. */
+.document-content-header:has(> :is(#pdf-toolbar,#image-toolbar):not([hidden])) .document-meta{display:none}
+#reader .document-content-header .document-meta #save-status{max-width:96px;line-height:20px;text-align:end}
+#reader .document-content-header.panel-compact .document-meta #save-status{max-width:64px}
+#reader .document-content-header.panel-narrow .document-meta #save-status{max-width:36px}
+#reader .document-content-header #pdf-toolbar{display:flex;flex-wrap:nowrap;gap:3px;font-size:12px}
+#reader .document-content-header :is(#pdf-toolbar,#image-toolbar,#tex-toolbar)[hidden]{display:none!important}
+#reader .document-content-header #pdf-toolbar :is(.pdf-actions,.pdf-pages-control){flex-wrap:nowrap}
+#reader.document-image.document-header-unified .document-content-header #image-toolbar{flex-wrap:nowrap;gap:3px;padding:0;border:0;background:transparent}
+#reader .document-content-header.panel-compact :is(#pdf-zoom-out,#pdf-zoom-in,#image-region){display:none!important}
+#reader .document-content-header #code-status:empty{display:none}
+#reader .document-content-header.panel-narrow #tex-build .ui-icon-text{display:none}
+#reader .document-content-header.panel-tiny :is(#image-toolbar,#tex-toolbar){display:none!important}
+/* A dirty/error state still needs a visible marker and its full accessible name. */
+#reader .document-content-header.panel-tiny .document-meta #save-status:not(.quiet-saved){width:12px;font-size:0;display:inline-flex;align-items:center;justify-content:center}
+#reader .document-content-header.panel-tiny #save-status:not(.quiet-saved)::after{content:'';width:7px;height:7px;border-radius:50%;background:currentColor}
+@container document-bar (max-width:220px){
+  #file-path>.file-type-icon{display:none}
+}
+@container document-bar (max-width:170px){
+  #reader-bar #text-mode-toggle{display:none}
+}
+@container document-bar (max-width:140px){
+  #reader.document-header-unified #reader-bar .desk-tools{--ui-hit-size:24px;gap:0}
+  #reader-bar .document-meta:has(#save-status.quiet-saved){display:none}
+}

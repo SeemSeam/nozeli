@@ -37,7 +37,7 @@ function checkWire(request, names, maintenance) {
   }
 }
 
-async function fixture(t, handler, {tools=[dispatch,manage,ordinaryMaintenance],nativeTools=['read'],answerHost=null}={}) {
+async function fixture(t, handler, {role='orchestrator',tools=[dispatch,manage,ordinaryMaintenance],nativeTools=['read'],answerHost=null}={}) {
   const pin = JSON.parse(await fs.readFile(new URL('../../../integrations/pi/upstream-manifest.json',import.meta.url)));
   const sdk = JSON.parse(await fs.readFile(new URL('../../../integrations/pi/node_modules/@earendil-works/pi-coding-agent/package.json',import.meta.url)));
   assert.equal(`${sdk.name}@${sdk.version}`,pin.sdk);
@@ -75,7 +75,7 @@ async function fixture(t, handler, {tools=[dispatch,manage,ordinaryMaintenance],
       }
     }});
     owners.push(owner);
-    const initial = await owner.start({...dirs,...resume,role:'orchestrator',rolePackageRoot:dirs.root,roleSkillCatalog:[],nativeTools,
+    const initial = await owner.start({...dirs,...resume,role,rolePackageRoot:dirs.root,roleSkillCatalog:[],nativeTools,
       projectInstanceId, tools, model:'local-fixture/scripted'});
     return {owner,initial};
   };
@@ -83,6 +83,18 @@ async function fixture(t, handler, {tools=[dispatch,manage,ordinaryMaintenance],
 }
 
 const observations = (frames, phase) => frames.filter(frame=>frame.eventData?.type==='nozeliToolCatalog'&&frame.eventData.phase===phase);
+
+test('Worker discussion strips native execution, writes and publication from the provider catalog',async t=>{
+  const {provider,frames,start}=await fixture(t,request=>request.messages.at(-1).role==='user'
+    ?{tool:'read',id:'discussion-read',args:{path:'ordinary-note.txt'}}:{text:'No project access.'},
+    {role:'worker',tools:[tool('nozeli_publish','report')],nativeTools:['read','write','edit','bash']});
+  const {owner}=await start();
+  await owner.prompt({text:'Explain only',requestId:'scope-discussion',job:{id:'discussion-job',type:'manual',context:{restrictedMode:'worker-discussion',projectInstanceId}},tools:[]});
+  const requests=inference(provider);
+  assert.equal(requests.length,2);
+  for(const request of requests){checkWire(request,['read']);assert.ok(!JSON.stringify(request.messages).includes('LOCAL_FILE_BODY_SENTINEL'));}
+  assert.equal(frames.some(frame=>frame.event==='tool'),false);
+});
 
 test('pinned Pi sends exact ordinary–DEBUG success/failure–ordinary catalogs, including retry, compaction and cold reconnect',{timeout:90000},async t=>{
   let retry=0;

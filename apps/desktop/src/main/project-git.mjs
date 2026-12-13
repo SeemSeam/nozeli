@@ -111,6 +111,9 @@ async function initializeProjectGit(root,{operationId,expectedIdentity,journal,i
       } else if (!dir.isDirectory() || dir.isSymbolicLink() || await io.readText(marker).catch(() => null) !== operationId) {
         throw fail('PROJECT_GIT_CONFLICT', 'Repository initialization ownership cannot be verified');
       }
+      // A prepared journal and marker can survive an interruption partway
+      // through private directory creation. Finish its barriers before Git.
+      if(state.phase==='prepared')await io.ensureInitialLayout?.(ownGit,operationId);
       if (!await exists(path.join(ownGit, 'HEAD'))) {
         // An empty template prevents copying executable user templates/hooks.
         await git(root, ['init', '--quiet', `--template=${scratch}`, '--initial-branch=main', root]);

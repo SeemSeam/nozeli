@@ -5,15 +5,36 @@ import { markdown } from '@codemirror/lang-markdown';
 import { languageSupportForPath } from './code-language.mjs';
 import { readerEditorTheme } from './text-view.mjs';
 import { basicSetup } from 'codemirror';
-import { syntaxHighlighting } from '@codemirror/language';
+import { StreamLanguage, syntaxHighlighting } from '@codemirror/language';
 import { classHighlighter } from '@lezer/highlight';
+import { diffTexSections } from './tex-section-diff.mjs';
 
-export function mountDocumentDiff({ parent, leftPath, leftText, rightPath, rightText, leftLabel = '基线（只读）', rightLabel = '候选版本（只读）', onNavigate = () => {} }) {
-  const language = path => /\.(md|markdown)$/i.test(path) ? markdown() : languageSupportForPath(path);
+const unchangedContext = {margin: 3, minSize: 5};
+
+const texSource = StreamLanguage.define({
+  name: 'tex-source',
+  token(stream) {
+    if (stream.eatSpace()) return null;
+    if (stream.eat('%')) {
+      stream.skipToEnd();
+      return 'comment';
+    }
+    if (stream.match(/\\(?:[a-zA-Z@]+\*?|.)/u)) return 'keyword';
+    if (stream.match(/\$\$?|[{}\[\]&_^]/)) return 'punctuation';
+    stream.eatWhile(/[^\s\\%${}\[\]&_^]/);
+    // A trailing backslash has no following control symbol.
+    if (stream.pos === stream.start) stream.next();
+    return null;
+  },
+});
+
+export function mountDocumentDiff({ parent, leftPath, leftText, rightPath, rightText, leftLabel = '基线（只读）', rightLabel = '候选版本（只读）', onNavigate = () => {}, focusChanges = false }) {
+  const language = path => /\.(tex|sty|cls)$/i.test(path) ? texSource
+    : /\.(md|markdown)$/i.test(path) ? markdown() : languageSupportForPath(path);
   const nonce = document.querySelector('meta[name="nozeli-style-nonce"]').content;
   const makeState = (path, doc, label) => ({
     doc,
-    extensions: [basicSetup, readerEditorTheme(), syntaxHighlighting(classHighlighter), language(path), EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.contentAttributes.of({'aria-label':`${path} · ${label}`}), EditorView.cspNonce.of(nonce)],
+    extensions: [basicSetup, readerEditorTheme(), syntaxHighlighting(classHighlighter), language(path), EditorState.readOnly.of(true), EditorView.editable.of(false), EditorView.lineWrapping, EditorView.contentAttributes.of({'aria-label':`${path} · ${label}`}), EditorView.cspNonce.of(nonce), ...(focusChanges ? [EditorState.phrases.of({'$ unchanged lines':'展开 $ 行未修改内容'})] : [])],
   });
   parent.replaceChildren();
   const merge = new MergeView({
@@ -23,60 +44,38 @@ export function mountDocumentDiff({ parent, leftPath, leftText, rightPath, right
     highlightChanges: true,
     gutter: true,
     collapseUnchanged: false,
-    diffConfig: { scanLimit: 5000 },
+    diffConfig: /\.tex$/i.test(leftPath) && /\.tex$/i.test(rightPath)
+      ? { override: diffTexSections } : { scanLimit: 5000 },
   });
-  let synchronizing = false, frame = 0, index = -1;
-  onNavigate(index, merge.chunks.length);
-  const mapPosition = (position, fromA) => {
-    const from = fromA ? 'fromA' : 'fromB', to = fromA ? 'toA' : 'toB';
-    const otherFrom = fromA ? 'fromB' : 'fromA', otherTo = fromA ? 'toB' : 'toA';
-    let delta = 0;
-    for (const chunk of merge.chunks) {
-      if (position < chunk[from]) return position + delta;
-      if (position <= chunk[to]) {
-        const sourceSpan = Math.max(0, chunk[to] - chunk[from]);
-        const targetSpan = Math.max(0, chunk[otherTo] - chunk[otherFrom]);
-        if (!sourceSpan) return chunk[otherFrom];
-        const ratio = Math.max(0, Math.min(1, (position - chunk[from]) / sourceSpan));
-        return chunk[otherFrom] + Math.round(targetSpan * ratio);
-      }
-      delta += (chunk[otherTo] - chunk[otherFrom]) - (chunk[to] - chunk[from]);
+  let index = -1;
+  function selectChange(nextIndex) {
+    index = nextIndex;
+    const chunk = merge.chunks[index];
+    if (!chunk) return;
+    const reveal = chunk.fromA === chunk.toA ? merge.b : merge.a;
+    for (const [view, from] of [[merge.a, chunk.fromA], [merge.b, chunk.fromB]]) {
+      const position = Math.min(from, view.state.doc.length);
+      view.dispatch({selection:{anchor:position}, effects:view === reveal ? EditorView.scrollIntoView(position,{y:'center'}) : []});
     }
-    return position + delta;
-  };
-  const sync = (source, target, fromA) => {
-    if (synchronizing) return;
-    synchronizing = true;
-    try {
-      const sourceLine = source.lineBlockAtHeight(source.scrollDOM.scrollTop);
-      const targetPos = Math.max(0, Math.min(target.state.doc.length, mapPosition(sourceLine.from, fromA)));
-      const targetLine = target.lineBlockAt(targetPos);
-      const withinLine = source.scrollDOM.scrollTop - sourceLine.top;
-      target.scrollDOM.scrollTop = Math.max(0, targetLine.top + withinLine);
-    } finally {
-      cancelAnimationFrame(frame);frame=requestAnimationFrame(() => { synchronizing = false; });
-    }
-  };
-  const onA = () => sync(merge.a, merge.b, true);
-  const onB = () => sync(merge.b, merge.a, false);
-  merge.a.scrollDOM.addEventListener('scroll', onA, { passive: true });
-  merge.b.scrollDOM.addEventListener('scroll', onB, { passive: true });
+    onNavigate(index, merge.chunks.length);
+  }
+  if (focusChanges && merge.chunks.length) {
+    merge.reconfigure({collapseUnchanged: unchangedContext});
+    selectChange(0);
+  } else {
+    onNavigate(index, merge.chunks.length);
+  }
   return {
     merge,
     navigate(direction) {
       if(!merge.chunks.length)return;
-      index=index<0?(direction>0?0:merge.chunks.length-1):(index+direction+merge.chunks.length)%merge.chunks.length;
-      const chunk=merge.chunks[index];
-      for(const [view,from]of [[merge.a,chunk.fromA],[merge.b,chunk.fromB]]){
-        const position=Math.min(from,view.state.doc.length);
-        view.dispatch({selection:{anchor:position},effects:EditorView.scrollIntoView(position,{y:'center'})});
-      }
-      onNavigate(index,merge.chunks.length);
+      selectChange(index<0?(direction>0?0:merge.chunks.length-1):(index+direction+merge.chunks.length)%merge.chunks.length);
+    },
+    setCollapsed(collapsed) {
+      merge.reconfigure({collapseUnchanged: collapsed ? unchangedContext : false});
+      if (index >= 0) selectChange(index);
     },
     destroy() {
-      cancelAnimationFrame(frame);
-      merge.a.scrollDOM.removeEventListener('scroll', onA);
-      merge.b.scrollDOM.removeEventListener('scroll', onB);
       merge.destroy();
       parent.replaceChildren();
     },

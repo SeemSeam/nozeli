@@ -1,5 +1,6 @@
 import './settings-panel.css';
 import './management-presentation.css';
+import {settingsGroups,isSettingsSection} from '../domain/settings-sections.mjs';
 import {setActionButton} from './ui-actions.mjs';
 import {mountProviderSettings} from './provider-settings.mjs';
 import {mountAppearanceSettings} from './settings-appearance.mjs';
@@ -7,62 +8,156 @@ import {mountAgentSettings} from './settings-agents.mjs';
 import {mountProjectSettings} from './settings-project.mjs';
 import './settings-appearance.css';
 
-// Application preferences have one home; project/session controls remain explicit.
-export function mountSettingsPanel({invoke,onInitialize,getProjectId=()=>null}) {
+export function mountSettingsPanel({invoke,configuration,getProjectId=()=>null,isDemo=()=>false}) {
   const $=id=>document.getElementById(id);
-  const dialog=$('settings-dialog'),trigger=$('open-settings');
+  const dialog=$('settings-dialog'),trigger=$('open-settings'),error=$('settings-error');
+  const content=dialog.querySelector('.settings-content'),subnav=dialog.querySelector('.settings-subnav');
   setActionButton(trigger,'settings');
   setActionButton($('settings-close'),'close-view',{label:'关闭设置'});
   const zenButton=$('settings-zen');
   function refreshZen(){const active=$('app').classList.contains('focus-mode');zenButton.textContent=active?'退出 Zen 专注模式':'进入 Zen 专注模式';zenButton.setAttribute('aria-pressed',String(active));}
   zenButton.addEventListener('click',()=>{dialog.close();$('toggle-focus').click();});
   document.addEventListener('zen:change',refreshZen);
-  let returnFocus=trigger;
+  let returnFocus=trigger,selected='settings-appearance';
   const appearance=mountAppearanceSettings({container:$('settings-appearance')});
-  const agents=mountAgentSettings({invoke,container:$('settings-agents'),getProjectId});
+  const agents=mountAgentSettings({invoke,container:$('settings-agents'),getProjectId,openFrontdesk:()=>select('settings-project-agents',{role:'frontdesk'})});
   const provider=mountProviderSettings({invoke,providers:$('settings-provider'),models:$('settings-models')});
   const projectSettings=mountProjectSettings({invoke,getProjectId});
-  let selected='settings-appearance';
   const display=$('settings-reading-display');display.innerHTML='<h3>阅读显示</h3><label><input type="checkbox" data-authorship-visible>显示修改者</label><p>影响支持来源标记的文本与 Word，不改变文档内容。</p><p role="status"></p>';
   const authorship=display.querySelector('input'),displayStatus=display.querySelector('[role="status"]');
-  let authorshipRequest=0;authorship.disabled=true;
-  authorship.onchange=async()=>{const request=++authorshipRequest;authorship.disabled=true;displayStatus.textContent='正在保存…';try{const result=await invoke('view.authorship',{visible:authorship.checked});if(request!==authorshipRequest)return;displayStatus.textContent=result.ok?'已保存，所有窗口生效。':result.error.message;}catch(error){if(request===authorshipRequest)displayStatus.textContent=error.message;}finally{if(request===authorshipRequest)authorship.disabled=false;}};
-  window.nozeli.subscribe('workspace.control',event=>{if(event.type==='authorship-visibility')authorship.checked=event.visible;});
+  let authorshipRequest=0,savingDisplay=false;
+  authorship.disabled=true;
+  async function syncDisplay(save=false){
+    if(savingDisplay)return;
+    const request=++authorshipRequest;
+    savingDisplay=save;authorship.disabled=true;
+    displayStatus.textContent=save?'正在保存…':'正在读取…';
+    try{
+      const result=await invoke('view.authorship',save?{visible:authorship.checked}:{});
+      if(request!==authorshipRequest)return;
+      if(!result.ok)throw Error(result.error.message);
+      authorship.checked=result.value.visible;authorship.disabled=false;
+      displayStatus.textContent=save?'已保存，所有窗口生效。':'';
+    }catch(error){
+      if(request!==authorshipRequest)return;
+      if(save){authorship.checked=!authorship.checked;authorship.disabled=false;}
+      displayStatus.textContent=error.message;
+    }finally{if(save)savingDisplay=false;}
+  }
+  authorship.onchange=()=>syncDisplay(true);
+  window.nozeli.subscribe('workspace.control',event=>{
+    if(event.type!=='authorship-visibility')return;
+    authorship.checked=event.visible;
+    if(!savingDisplay){authorshipRequest++;authorship.disabled=false;displayStatus.textContent='';}
+  });
   function identity(){const source=$('project-name');$('settings-project-name').textContent=getProjectId()?source.textContent:'未打开项目';$('settings-project-path').textContent=getProjectId()?source.title:'';$('settings-copy-project-path').disabled=!getProjectId();}
   $('settings-copy-project-path').onclick=()=>void invoke('document.clipboard',{action:'write',text:$('settings-project-path').textContent});
-  function leave(action){dialog.close();void action?.();}
-  function select(id){
-    if(!Array.from(dialog.querySelectorAll('[data-settings-section]')).some(button=>button.dataset.settingsSection===id))id='settings-appearance';
-    for(const button of dialog.querySelectorAll('[data-settings-section]')){
-      const active=button.dataset.settingsSection===id;
-      button.setAttribute('aria-current',active?'page':'false');
-      $(button.dataset.settingsSection).hidden=!active;
+
+  // Both the manual install button and the host's idle/exit checks query this
+  // synchronously. Closing the dialog never commits or clears a hidden editor.
+  dialog.dirtySection=()=>provider.dirtySection()||agents.dirtySection()||projectSettings.dirtySection()||(savingDisplay?'settings-reading-display':null);
+  dialog.otherDraftProject=projectSettings.otherProject;
+  dialog.settingsVisit=0;
+  const lastInput=new Map();
+  dialog.discardProject=id=>{
+    if(!id)return;
+    projectSettings.discardProject(id);
+    agents.discardProject(id);
+    for(const [section,entry] of lastInput)if(entry.owner===id)lastInput.delete(section);
+    // The reset handler clears related projects and the store in the same turn.
+    queueMicrotask(()=>dialog.dispatchEvent(new Event('settings-dirty-change')));
+  };
+  content.addEventListener('focusin',event=>{
+    if(!event.target.matches('input,select,textarea')||!$(selected).contains(event.target))return;
+    const scoped=selected.startsWith('settings-project-')||selected==='settings-agents';
+    lastInput.set(selected,{control:event.target,owner:scoped?getProjectId():null});
+  });
+  const groups=dialog.querySelectorAll('.settings-nav [data-settings-section]');
+  const subpages=new Map();
+  for(const group of settingsGroups){
+    if(group.length===1)continue;
+    for(const id of group){
+      const button=document.createElement('button');button.type='button';button.hidden=true;
+      button.textContent=$(id).getAttribute('aria-label').replace(/^当前项目/,'');
+      button.setAttribute('aria-controls',id);
+      if(id!==group[0])button.dataset.settingsSection=id;
+      button.onclick=()=>select(id,{focus:false});subnav.append(button);subpages.set(id,button);
     }
-    dialog.querySelector('.settings-content').scrollTop=0;
-    selected=id;identity();void projectSettings.refresh(id);
-    if(id==='settings-reading-display'){const request=++authorshipRequest;authorship.disabled=true;void invoke('view.authorship').then(result=>{if(request!==authorshipRequest)return;if(result.ok){authorship.checked=result.value.visible;displayStatus.textContent='';authorship.disabled=false;}else displayStatus.textContent=result.error.message;}).catch(error=>{if(request===authorshipRequest)displayStatus.textContent=error.message;});}
+  }
+  for(const button of groups)button.onclick=()=>select(button.dataset.settingsSection,{focus:false});
+  for(const button of dialog.querySelectorAll('[data-settings-jump]'))button.onclick=()=>select(button.dataset.settingsJump);
+  function select(id,{focus=true,role}={}){
+    const group=settingsGroups.find(items=>items.includes(id));
+    selected=id;identity();error.textContent='';
+    for(const button of groups){
+      const landing=button.dataset.settingsSection;
+      button.setAttribute('aria-current',landing===id?'page':landing===group[0]?'location':'false');
+    }
+    subnav.hidden=group.length===1;
+    for(const [page,button] of subpages){
+      button.hidden=!group.includes(page);button.setAttribute('aria-current',page===id?'page':'false');
+    }
+    for(const section of content.querySelectorAll(':scope > section'))section.hidden=section.id!==id;
+    content.scrollTop=0;
+    const page=$(id);
+    const demoLocked=isDemo()&&['settings-provider','settings-models','settings-agents','settings-initialization','settings-update'].includes(id);
+    page.inert=demoLocked;
+    if(demoLocked)error.textContent='演示期间只供查看。结束演示后可更改真实配置。';
+    if(id.startsWith('settings-project-')&&projectSettings.dirtySection()===id){
+      const owner=projectSettings.otherProject();
+      if(owner)error.textContent=`项目「${owner}」有未完成的更改。请切回原项目处理。`;
+    }
+    if(id==='settings-appearance')appearance.refresh();
+    if(id==='settings-reading-display')void syncDisplay();
+    if(id==='settings-initialization'&&!demoLocked)void configuration.refresh();
     if(id==='settings-agents')void agents.refresh();
     if(id==='settings-models')void provider.refresh();
     if(id==='settings-provider')void provider.refreshProviders();
+    if(id.startsWith('settings-project-'))void projectSettings.refresh(id,role);
+    page.dispatchEvent(new Event('settings-selected'));
+    if(focus){
+      const previous=lastInput.get(id)?.control;
+      if(previous?.isConnected&&!role)previous.focus();
+      if(document.activeElement!==previous||role){page.tabIndex=-1;page.focus({preventScroll:true});}
+    }
   }
-  async function open(section=selected){
+  function admin(){if(dialog.open)dialog.close();window.dispatchEvent(new Event('nozeli-open-admin'));}
+  async function open(section=selected,projectId){
+    if(!isSettingsSection(section))section='settings-appearance';
     const scope=window.__workspaceScope;
-    if(scope&&scope.role!=='shell'){const result=await invoke('workspace.control',{type:'open-settings',projectId:scope.projectId,section});if(!result.ok)throw Error(result.error?.message||'主窗口设置暂不可用');return;}
+    if(scope&&scope.role!=='shell'){
+      const result=await invoke('workspace.control',{type:'open-settings',projectId:scope.projectId,section});
+      if(!result.ok)throw Error(result.error?.message||'主窗口设置暂不可用');
+      return;
+    }
+    if(section==='settings-admin')return admin();
     if(!dialog.open){returnFocus=document.activeElement;dialog.showModal();}
-    select(section);appearance.refresh();
     refreshZen();
-    $('settings-error').textContent='';
+    if(projectId&&projectId!==getProjectId()&&(section.startsWith('settings-project-')||section==='settings-agents')){
+      select('settings-appearance');error.textContent='项目已切换，请先回到原项目再打开设置。';return;
+    }
+    dialog.settingsVisit++;
+    select(section);
   }
   trigger.addEventListener('click',()=>void open());
   $('settings-close').addEventListener('click',()=>dialog.close());
-  dialog.addEventListener('close',()=>{if(returnFocus?.isConnected&&!returnFocus.closest('[inert]'))returnFocus.focus();});
+  let composing=false;
+  dialog.addEventListener('compositionstart',()=>{composing=true;});
+  dialog.addEventListener('compositionend',()=>{composing=false;});
+  dialog.addEventListener('keydown',event=>{if(event.key==='Escape'&&(composing||event.isComposing||event.keyCode===229))event.preventDefault();});
+  dialog.addEventListener('cancel',event=>{if(composing)event.preventDefault();});
+  dialog.addEventListener('close',()=>{
+    composing=false;
+    if(dialog.open||document.querySelector('dialog[open]'))return;
+    if(returnFocus?.isConnected&&!returnFocus.closest('[inert]'))returnFocus.focus({preventScroll:true});
+  });
   dialog.addEventListener('click',event=>{if(event.target===dialog){const r=dialog.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)dialog.close();}});
-  for(const button of dialog.querySelectorAll('[data-settings-section]'))button.addEventListener('click',()=>select(button.dataset.settingsSection));
-  $('settings-initialize').addEventListener('click',()=>leave(onInitialize));
-  const adminEntry=$('settings-open-admin');
-  adminEntry.disabled=Boolean(window.__workspaceScope&&window.__workspaceScope.role!=='shell');
-  adminEntry.addEventListener('click',()=>{dialog.close();window.dispatchEvent(new Event('nozeli-open-admin'));});
-  $('settings-demo-help').addEventListener('click',()=>leave(()=>window.dispatchEvent(new Event('nozeli-demo-start'))));
-  window.addEventListener('nozeli-open-settings',event=>void open(typeof event.detail==='string'?event.detail:undefined));
-  return {open,projectChanged(){identity();if(dialog.open){if(selected.startsWith('settings-project-'))void projectSettings.refresh(selected);if(selected==='settings-agents')void agents.projectChanged();}}};
+  $('settings-initialize').onclick=()=>{if(!configuration.initialized&&!isDemo()){dialog.close();configuration.open();}};
+  $('settings-open-admin').onclick=admin;
+  $('settings-demo-help').onclick=()=>{dialog.close();window.dispatchEvent(new Event('nozeli-demo-start'));};
+  window.addEventListener('nozeli-open-settings',event=>{
+    const detail=event.detail;
+    void open(typeof detail==='string'?detail:detail?.section,detail?.projectId);
+  });
+  return {open,projectChanged(){identity();if(dialog.open)select(selected,{focus:false});}};
 }

@@ -4,34 +4,113 @@
 #beside-dialog select{font-size:12px;max-width:100%;text-overflow:ellipsis}
 #beside-more{font-size:11px}
 .document-diff{flex-direction:column;z-index:5!important}
-.document-diff-head{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);flex:none;min-height:40px;border-bottom:1px solid var(--line);background:var(--paper)}
+.document-diff-head{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);flex:none}
+.document-diff-head:not(.workspace-pane-header){min-height:40px;border-bottom:1px solid var(--line);background:var(--paper)}
 .document-diff-head>header{min-width:0;display:flex;align-items:center;gap:5px;padding:5px 8px;font-size:11px}
 .document-diff-head>header:first-child{border-right:1px solid var(--line)}
-.document-diff-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink)}
-.document-diff-head #secondary-path{flex:1;max-width:none;color:var(--ink);font-size:11px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.document-diff-head button{flex:none;font-size:var(--chrome-font-size,13px);min-height:28px;padding:3px 8px}
-.diff-navigation{display:flex;align-items:center;flex-wrap:wrap;gap:6px;flex:none}
-.diff-navigation span{font-size:max(12px,calc(var(--chrome-font-size,13px) - 1px));color:var(--muted);white-space:normal}
+.document-diff-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:inherit}
+.document-diff-head #secondary-path{flex:1;min-width:0;max-width:none;color:inherit;font:inherit;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.document-diff-head button{flex:none;font-size:var(--chrome-font-size,13px);min-height:var(--ui-hit-size);padding:3px 8px}
+.diff-navigation{display:flex;align-items:center;flex-wrap:nowrap;gap:6px;flex:none}
+.diff-navigation span{font-size:max(12px,calc(var(--chrome-font-size,13px) - 1px));color:var(--muted);white-space:nowrap;max-width:8ch;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 .document-diff-body{display:flex;flex:1;min-height:0;min-width:0;overflow:hidden}
 .document-diff .cm-editor{font-size:var(--reader-font,14px)}
-.document-diff-body .cm-mergeView .cm-mergeViewEditor{overflow:hidden}
-/* MergeView defaults to an outer shared scroller. This surface uses each
-   EditorView's scroller so content mapping, navigation and wheel input agree. */
-.document-diff-body .cm-mergeView .cm-editor{height:100%!important;min-height:0;overflow:hidden!important}
-.document-diff-body .cm-mergeView .cm-scroller{height:100%!important;overflow:auto!important}
+.document-diff-body > .cm-mergeView {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden auto;
+  overscroll-behavior-y: contain;
+  scrollbar-gutter: stable;
+}
+.document-diff-body > .cm-mergeView::-webkit-scrollbar { width: 12px; }
+.document-diff-body > .cm-mergeView::-webkit-scrollbar-track { background: var(--surface); }
+.document-diff-body > .cm-mergeView::-webkit-scrollbar-thumb {
+  background: var(--muted);
+  border: 2px solid var(--surface);
+  border-radius: 8px;
+}
+.document-diff-body .cm-mergeViewEditor { min-width: 0; }
+.document-diff-body .cm-mergeViewEditor + .cm-mergeViewEditor { border-inline-start: 1px solid var(--line); }
+.document-diff-body .cm-mergeView .cm-lineNumbers { min-width: 5ch; }
+.document-diff-body .cm-mergeView .cm-content { min-width: 0; overflow-wrap: anywhere; }
 .documents.diff-mode #primary-pane,.documents.diff-mode #secondary-pane,.documents.diff-mode #pane-divider{visibility:hidden}
 .documents.diff-mode .document-diff{inset:0}
 .documents .comparison-change{font-size:11px;padding:2px 5px;min-height:24px}
 .change-history-compare{font-size:11px;min-height:24px;padding:2px 7px;margin-left:auto}
-@media(max-width:640px){.document-diff-head>header{flex-wrap:wrap;gap:6px;padding:6px}.document-diff-head .document-diff-title,.document-diff-head #secondary-path{flex:1 0 100%}.document-diff-head .compare-switch button{font-size:var(--chrome-font-size,13px);padding:3px 8px}}
-.frozen-change-reader .document-diff-head{display:flex;flex-wrap:wrap;gap:0;max-height:50%;overflow:auto;font-family:var(--chrome-font-family,system-ui,sans-serif);font-size:var(--chrome-font-size,13px)}
-.frozen-change-reader .document-diff-head>header{display:grid;grid-template-columns:auto minmax(0,1fr);box-sizing:border-box;flex:1 1 26rem;align-content:start;gap:8px;padding:8px;border-right:0;font-size:inherit}
-.frozen-change-reader .document-diff-head>header:last-of-type{grid-template-columns:minmax(0,1fr)}
-.frozen-change-reader .document-diff-title{font-size:inherit}
-.frozen-change-path{grid-column:1 / -1;min-width:0;font-size:max(12px,calc(var(--chrome-font-size,13px) - 1px))}
-.frozen-change-path summary{width:fit-content;cursor:pointer;min-height:28px;display:list-item;align-content:center}
-.frozen-change-path p{margin:4px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}
-.frozen-change-versions{display:flex;flex-direction:column;gap:4px;min-width:0;word-break:normal;overflow-wrap:normal;font-size:max(12px,calc(var(--chrome-font-size,13px) - 1px));color:var(--muted)}
+/* Keep each side on one line. observePanelWidth follows the actual pane,
+   including a narrow preview inside a wide window. */
+html[data-workspace-kind=document] #secondary-pane>.reader-bar{container:secondary-bar / inline-size}
+html[data-workspace-kind=document] #reader #secondary-pane.tex-stale>.reader-bar{border-bottom-color:var(--amber)}
+/* Exiting Diff appends the label after the preview tools. Keep it leading. */
+html[data-workspace-kind=document] #secondary-pane>.reader-bar>#secondary-path{order:-1}
+html[data-workspace-kind=document] #reader #secondary-tools{flex-wrap:nowrap}
+html[data-workspace-kind=document] #secondary-tools #secondary-page{max-width:9ch;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+html[data-workspace-kind=document] #secondary-pane>.reader-bar:has(#secondary-tools:not([hidden])) .compare-switch{display:none}
+html[data-workspace-kind=document] #secondary-pane>.reader-bar.panel-tiny #secondary-tools{display:none}
+html[data-workspace-kind=document] #secondary-pane>.reader-bar.panel-narrow .compare-switch button[aria-pressed=true]{display:none}
+html[data-workspace-kind=document] #secondary-pane>.reader-bar.panel-narrow .compare-switch:has(#diff-mode:disabled){display:none}
+@container secondary-bar (max-width:170px){
+  #secondary-path>.file-type-icon{display:none}
+  .compare-switch button{padding-inline:3px}
+}
+@container secondary-bar (max-width:120px){
+  #secondary-close,#secondary-more{--ui-hit-size:24px}
+  .compare-switch button{padding-inline:1px}
+}
+.frozen-change-reader{container-type:inline-size}
+.frozen-change-reader .document-diff-head{display:flex;flex-wrap:nowrap;gap:4px;padding-inline:6px;font-family:var(--chrome-font-family,system-ui,sans-serif);font-size:var(--chrome-font-size,13px)}
+.frozen-change-reader .document-diff-head>header{flex:1 1 auto;flex-wrap:nowrap;box-sizing:border-box;gap:6px;padding:2px 0;border:0;font-size:inherit}
+.frozen-change-reader .document-diff-head>header:last-of-type{flex:0 0 auto;margin-inline-start:auto}
+.frozen-change-reader .document-diff-head .document-diff-title{font-size:inherit;flex:1 1 auto;-webkit-app-region:no-drag}
+.frozen-change-reader .document-diff-head button{margin:0;white-space:nowrap;font-size:inherit}
+.frozen-diff-baseline{min-width:0;max-width:min(45%,10rem);font:inherit;color:inherit;background:var(--paper);border:1px solid var(--line);border-radius:5px;text-overflow:ellipsis;-webkit-app-region:no-drag}
+.frozen-change-reader .document-diff-head :is(.diff-navigation,.frozen-change-pdf-controls button)[hidden]{display:none}
+.frozen-change-reader .document-diff-head .frozen-change-mode{display:none}
+.frozen-change-feedback{order:-1;flex-shrink:0}
+.frozen-change-reader .document-diff-head{order:-2}
+.frozen-change-feedback>.frozen-change-pdf-status{padding:4px 8px;max-height:6rem;overflow:auto}
+/* Both comparison menus already expose actions without a rendered button. */
+@container (max-width:540px){.frozen-change-reader .document-diff-head .frozen-change-pdf-controls{display:none}}
+@container (max-width:340px){.frozen-change-reader .document-diff-head .diff-navigation span{display:none}}
+@container (max-width:240px){.frozen-change-reader .document-diff-head .diff-navigation{display:none}}
+.document-diff-head.workspace-pane-header .ui-icon-button{width:var(--ui-hit-size);min-width:var(--ui-hit-size);padding:5px}
+.document-comparison-header.workspace-pane-header{display:grid;align-items:stretch;gap:0;padding:0}
+.document-comparison-header.workspace-pane-header>header{gap:2px;padding:0 4px;flex-wrap:nowrap;font:inherit;container:comparison-side / inline-size}
+.document-comparison-header #secondary-path{-webkit-app-region:no-drag}
+.document-comparison-header .compare-switch{flex:none}
+.document-comparison-header .frozen-change-pdf-controls{flex:none}
+.document-comparison-header #secondary-path{order:-1}
+.document-comparison-header .panel-compact .frozen-change-pdf-controls,
+.document-comparison-header .panel-narrow :is(.diff-navigation,#diff-mode){display:none}
+@container comparison-side (max-width:220px){
+  #secondary-path>.file-type-icon{display:none}
+  #compare-mode{padding-inline:3px}
+}
+@container comparison-side (max-width:140px){
+  .document-comparison-header.workspace-pane-header .ui-icon-button{width:22px;min-width:22px;flex-basis:22px;padding:2px}
+  #compare-mode{padding-inline:1px;font-size:11px}
+}
+.document-diff>.document-diff-body[hidden]{display:none}
+.frozen-change-reader .cm-collapsedLines{color:var(--ink);background:var(--surface);border-block:1px solid var(--line);cursor:pointer;text-align:center}
+.frozen-change-reader .cm-merge-a .cm-changedText{text-decoration:underline solid var(--red);text-decoration-thickness:2px;text-underline-offset:3px}
+.frozen-change-reader .cm-merge-b .cm-changedText{text-decoration:underline solid var(--success);text-decoration-thickness:2px;text-underline-offset:3px}
+.frozen-change-reader .cm-merge-a .cm-changedLine{box-shadow:inset 2px 0 var(--red)}
+.frozen-change-reader .cm-merge-b .cm-changedLine{box-shadow:inset 2px 0 var(--success)}
 .frozen-change-exit-status{flex:1 0 100%;box-sizing:border-box;margin:0;padding:8px;color:var(--red);overflow-wrap:anywhere}
 .frozen-change-reader :is(button,summary):focus-visible{outline:2px solid var(--green);outline-offset:2px}
-.frozen-change-reader .diff-navigation{display:flex;flex-wrap:wrap;justify-content:space-between;gap:8px;min-width:0;width:100%}
+.frozen-change-reader .diff-navigation{gap:4px;min-width:0}
+.frozen-change-pdf-controls{display:flex;flex-wrap:nowrap;align-items:center;gap:4px;min-width:0}
+.frozen-change-pdf.document-diff-body{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr)}
+.frozen-change-pdf-side{display:flex;flex-direction:column;min-width:0;min-height:0}
+.frozen-change-pdf-side + .frozen-change-pdf-side{border-inline-start:1px solid var(--line)}
+.frozen-change-pdf-side>header{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;max-height:50%;overflow:auto;padding:4px 8px;border-bottom:1px solid var(--line);font-family:var(--chrome-font-family,system-ui,sans-serif);font-size:var(--chrome-font-size,13px)}
+.frozen-change-pdf-side strong{min-width:0;overflow-wrap:anywhere}
+.frozen-change-pdf-root{flex:1 1 5rem;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+.frozen-change-pdf-navigation{display:flex;flex-wrap:wrap;align-items:center;gap:4px;font-variant-numeric:tabular-nums}
+.frozen-change-pdf-navigation button{min-height:28px;padding:3px 8px}
+.frozen-change-pdf-scroll{flex:1;min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;overflow-anchor:none}
+.frozen-change-pdf-scroll:focus-visible{outline:2px solid var(--green);outline-offset:-2px}
+.frozen-change-pdf-stage{display:flex;flex-direction:column;align-items:center;padding:clamp(4px,1vw,12px)}
+.frozen-change-pdf-status{min-width:0;margin:0;color:var(--muted);white-space:pre-wrap;overflow-wrap:anywhere}
+.frozen-change-pdf-scroll>.frozen-change-pdf-status{padding:8px}

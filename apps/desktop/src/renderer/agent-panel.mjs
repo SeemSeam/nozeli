@@ -135,11 +135,7 @@ export function mountAgent({ invoke, toast, attachment, getProjectId, openManage
     if (scope) { scope.draftOnly = false; scope.viewState = {...scope.viewState, draftOnly:false}; }
     void loadProjectSettings(projectId, generation);
   });
-  const settingsPanel=mountSettingsPanel({invoke,getProjectId,onInitialize:async()=>{
-    await configuration.ready;
-    if(!configuration.initialized)return configuration.open();
-    toast('Nozeli 独立配置已初始化，无需重复导入。');
-  }});
+  const settingsPanel=mountSettingsPanel({invoke,getProjectId,configuration,isDemo:()=>demo.active});
   window.__setProjectView = view => { if (view !== 'reading') window.dispatchEvent(new CustomEvent('project-view-change',{detail:'reading'})); };
   $('quit-stay').addEventListener('click', async () => {
     $('quit-choice').close();
@@ -219,7 +215,7 @@ export function mountAgent({ invoke, toast, attachment, getProjectId, openManage
     const prompt = annotationRef
       ? action==='explain'?'请解释这处选区。':comment
       : action==='explain'?`请解释：\n${excerpt}`:`${comment}\n\n选区：\n${excerpt}`;
-    const context = annotationRef ? { tags: [annotationRef], preserveDraft:true, ...(background ? { background: true } : {}) } : { relPath, materialText, preserveDraft:true, ...(background ? { background: true } : {}) };
+    const context = annotationRef ? { tags: [annotationRef], preserveDraft:true, surface:'discussion', ...(background ? { background: true } : {}) } : { relPath, materialText, preserveDraft:true, surface:'discussion', ...(background ? { background: true } : {}) };
     const result = await (demo.active?demo.send(prompt,context):managed.send(prompt, context)).then(value => ({ ok: true, value }), error => ({ ok: false, error }));
     if (!result.ok) { toast(result.error.message); return false; }
     return { ...result.value, requestId: result.value.requestId ?? result.value.jobId };
@@ -228,14 +224,15 @@ export function mountAgent({ invoke, toast, attachment, getProjectId, openManage
   let composerSending=false;
   window.__agentSend = async ({background=false,lane='next'}={}) => {
     if(!ownsConversation||composerSending)return false;
-    delete $('compose-status').dataset.draftSaving;
     const id = projectId;
     const materialsApi = window.__composerMaterials;
     const rawText = $('composer').value;
     const reject = reason => { lastSubmissionNotice='发送未发出：'+reason+'；草稿与材料仍保留';$('compose-status').textContent=lastSubmissionNotice;toast(lastSubmissionNotice);return false; };
     if (!id) return reject('尚未打开项目');
     if (!managed.active&&!demo.active) return reject('Agent 尚未启用或连接，请完成配置并重试连接');
-    if ($('send-message').disabled) return reject(getUiHint($('send-message'))||'Agent 尚未就绪或当前内容只读');
+    const sendButton=$('send-message');
+    const canQueue=sendButton.dataset.canQueue;
+    if ((!demo.active&&!background&&lane==='normal'&&canQueue!==undefined)?canQueue!=='true':sendButton.disabled) return reject(getUiHint(sendButton)||'Agent 尚未就绪或当前内容只读');
     if (materialsApi?.blocked()) return reject('有材料未就绪（失败/读取中），请先移除或重新添加再发送');
     const snap = materialsApi?.snapshot();
     const text = rawText;
@@ -267,10 +264,12 @@ export function mountAgent({ invoke, toast, attachment, getProjectId, openManage
     const importedSkill=!demo.active&&picker?.selection(id);
     composerSending=true;
     const result = await send(input,{relPath,materialText,background,composerText:rawText,...(importedSkill?{importedSkill}:{}),...(!background&&!demo.active?{lane}:{}),...(textMaterials.length?{textMaterials}:{}),imageAttachments:images.map(a=>({digest:a.digest,mime:a.mime,source:a.source,storage:a.storage,projectId:a.projectId,instanceId:a.instanceId,deliveryId:a.deliveryId})),fileAttachments:files.map(a=>({digest:a.digest,mime:a.mime,source:a.source,storage:a.storage,projectId:a.projectId,instanceId:a.instanceId}))}).then(value=>({ok:true,value}),error=>({ok:false,error})).finally(()=>{composerSending=false;});
+    if (projectId!==id) return false;
     if (!result.ok) return reject(result.error.message);
+    if (result.value===false) return false;
     picker?.accepted(id,importedSkill);
     if(demo.active&&projectId===id&&$('composer').value===rawText){$('composer').value='';$('composer').dispatchEvent(new Event('input',{bubbles:true}));}
     return result.value;
   };
-  return {flushDrafts:()=>managed.flushDrafts()};
+  return {flushDrafts:()=>managed.flushDrafts(),sentHistory:()=>managed.sentHistory()};
 }

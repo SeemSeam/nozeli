@@ -86,6 +86,7 @@ jobs:
           /usr/bin/ditto -x -k --sequesterRsrc "$ZIP" "$SMOKE_ROOT"
           NOZELI_PACKAGED_APP="$SMOKE_ROOT/Nozeli.app/Contents/Resources/app" node --test tests/package-native-runtime.test.mjs
           NOZELI_TEST_BINARY="$SMOKE_ROOT/Nozeli.app/Contents/MacOS/Nozeli" node tests/desktop-ci-smoke.mjs
+          TMPDIR="$PWD/.test-output/ci" NOZELI_TEST_BINARY="$SMOKE_ROOT/Nozeli.app/Contents/MacOS/Nozeli" node tests/desktop-reading-current.test.mjs
           TMPDIR="$PWD/.test-output/ci" NOZELI_TEST_BINARY="$SMOKE_ROOT/Nozeli.app/Contents/MacOS/Nozeli" node tests/desktop-task-workspace-live.mjs
           TMPDIR="$PWD/.test-output/ci" NOZELI_TEST_BINARY="$SMOKE_ROOT/Nozeli.app/Contents/MacOS/Nozeli" node tests/desktop-office-journey-live.mjs
           TMPDIR="$PWD/.test-output/ci" NOZELI_TEST_BINARY="$SMOKE_ROOT/Nozeli.app/Contents/MacOS/Nozeli" node tests/desktop-platform-chrome-live.mjs

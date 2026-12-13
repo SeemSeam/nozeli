@@ -37,6 +37,20 @@ test('reopening updates persistent recency without replacing registered source i
  }finally{await reopened?.storage.db.close();await fx.cleanup();}
 });
 
+test('a directory choice alone cannot replace the last bound project',async()=>{
+  const fx=await scratch();
+  try{
+    const first=(await fx.host.pick(fx.root)).project;
+    const other=path.join(fx.userData,'second');await mkdir(other);
+    const pending=(await fx.host.pick(other,{deferVisit:true})).project;
+    assert.equal(pending.lastOpenedAt,'');
+    assert.equal((await fx.host.recent()).projects[0].id,first.id);
+    await fx.host.open(pending.id);
+    await fx.host.pick(fx.root,{deferVisit:true});
+    assert.equal((await fx.host.recent()).projects[0].id,pending.id);
+  }finally{await fx.cleanup();}
+});
+
 test('chinese space path, stable identity, list skips hidden links', async t => {
   const fx = await scratch();
   try {

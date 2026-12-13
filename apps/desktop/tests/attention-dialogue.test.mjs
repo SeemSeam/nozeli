@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mountAttentionDialogue} from '../src/renderer/attention-dialogue.mjs';
+import {mountAttentionDialogue,mountMergeConsentDialogue} from '../src/renderer/attention-dialogue.mjs';
 // Minimal DOM double: only the structural surface the dialogue consumes.
 // Selector support is limited to tag, [data-attr] and [data-attr="value"].
 const datasetKey=name=>name.replace(/^data-/,'').replace(/-([a-z])/g,(_,c)=>c.toUpperCase());
 class Node{
  constructor(tag){this.tagName=tag;this.children=[];this.dataset={};this.attributes={};this.value='';this.checked=false;this.type='';}
  append(...children){this.children.push(...children);}
+ replaceChildren(...children){this.children=children;}
  setAttribute(name,value=''){this.attributes[name]=String(value);}
  matches(selector){return selector.split(/(?=\[)/).every(part=>{if(part.startsWith('[')){const match=part.match(/^\[([^\]=]+)(?:="(.*)")?\]$/);if(!match)return false;const value=this.dataset[datasetKey(match[1])]??this.attributes[match[1]];return match[2]===undefined?value!==undefined:value===match[2];}return this.tagName===part;});}
  querySelectorAll(selector){return this.children.flatMap(child=>typeof child==='object'&&child!==null?[...(child.matches(selector)?[child]:[]),...child.querySelectorAll(selector)]:[]);}
@@ -44,8 +45,10 @@ test('selecting a choice card marks it and never answers by itself',async()=>{
  assert.equal(restored.query('[data-attention-option="Review logs"]').dataset.attentionSelected,'true','a restored draft keeps the card marked');
 });
 test('optional fields stay collapsed until a retained draft reopens them',async()=>{
- const calls=[],drafts=new Map(),identity=JSON.stringify(['project','todo',undefined,'owner',undefined,'interaction']);
- drafts.set(identity,{'custom:1':'kept custom answer'});
+ const calls=[],drafts=new Map(),initial=fixture(askDialog,async(...args)=>{calls.push(args);},{drafts});
+ const answer=initial.query('[data-attention-input="custom:1"]');
+ answer.value='kept custom answer';answer.oninput();
+ const [identity]=drafts.keys();assert.equal(calls.length,0);
  const f=fixture(askDialog,async(...args)=>{calls.push(args);return {ok:true,value:{}};},{drafts});
  assert.equal(f.query('[data-attention-extra="custom:1"]').open,true,'nonempty draft reopens its collapsed field');
  assert.equal(f.query('[data-attention-extra="note:1"]').open,undefined,'empty optional fields remain collapsed');
@@ -197,3 +200,54 @@ test('unlabeled native grant or plan options cannot turn an empty selection into
  }
 });
 
+function consentFixture(){
+ const todo={id:'consent',kind:'merge-consent',status:'open',workId:'w',revision:2};
+ const binding={workId:'w',revision:2,objectId:'report',candidateCommit:'candidate',reviewVersion:'review',repo:'repo',targetRef:'refs/heads/main',targetHead:'base'};
+ const request={id:'request',version:1,effectHash:'a'.repeat(64),pending:true};
+ const disposition=(change={},different={})=>({binding:{...binding,...change},mergeConsent:{status:'pending',required:true,request:{...request,...different},binding:{...binding,...change}}});
+ const document={createElement:tag=>new Node(tag)},container=new Node('div'),calls=[],drafts=new Map();
+ const fixture={todo,disposition,calls,read:async()=>disposition(),live:true,reply:async()=>({ok:true,value:{workId:'w',action:'approve',status:'approved'}}),query:selector=>container.querySelector(selector),nodes:tag=>container.querySelectorAll(tag)};
+ fixture.mount=()=>{
+  const ui=mountMergeConsentDialogue(container,{document,todo,projectId:'p',drafts,current:()=>fixture.live,invoke:(...args)=>{calls.push(args);return fixture.reply();},onRefresh:()=>ui.update(todo),readDisposition:()=>fixture.read()});
+  fixture.ui=ui;return ui.update(todo);
+ };
+ fixture.choose=()=>{const selected=fixture.query('[data-attention-merge-consent-action="approve"]');selected.checked=true;selected.onchange();return selected;};
+ return fixture;
+}
+test('approval reads the disposition again, preserving an exact match but rejecting any replaced candidate or request',async()=>{
+ for(const [binding,request] of [[{targetHead:'changed'}],[{candidateCommit:'new'}],[{reviewVersion:'v2'}],[{objectId:'other'}],[{repo:'other'}],[{targetRef:'other'}],[{},{id:'other'}],[{},{version:2}],[{},{effectHash:'b'.repeat(64)}]]){
+  const f=consentFixture();await f.mount();const choice=f.choose();
+  await f.ui.update(f.todo);assert.equal(choice.checked,true);assert.equal(f.query('[data-attention-submit]').disabled,false);
+  f.read=async()=>f.disposition(binding,request);await f.ui.update(f.todo);
+  assert.equal(f.query('[data-attention-submit]').disabled,true);await submit(f);assert.deepEqual(f.calls,[]);
+  await f.mount();assert.ok(f.nodes('input').every(n=>!n.checked));assert.deepEqual(f.calls,[]);
+ }
+});
+test('a reused approval page re-reads on explicit recheck and starts the replacement blank',async()=>{
+ const f=consentFixture();await f.mount();f.choose();const old=f.query('form');
+ f.read=async()=>f.disposition({candidateCommit:'intermediate'},{version:2});
+ await f.ui.update(f.todo);await f.ui.update(f.todo);await submit(f);assert.deepEqual(f.calls,[]);
+ f.read=async()=>f.disposition({candidateCommit:'final'},{version:3});
+ await click(f.query('[data-attention-recheck]'));
+ assert.ok(f.nodes('input').every(input=>!input.checked));await submit(f);assert.deepEqual(f.calls,[]);
+ old.onsubmit({preventDefault(){}});await settle();assert.deepEqual(f.calls,[]);
+ f.choose();await submit(f);assert.equal(f.calls.length,1);assert.equal(f.calls[0][1].expectedVersion,3);assert.equal(f.calls[0][1].binding.candidateCommit,'final');
+});
+test('failed and racing approval reads never revive stale authority; a matching retry and double submit deliver one decision',async()=>{
+ const f=consentFixture();await f.mount();f.choose();
+ let release;f.read=()=>new Promise(resolve=>{release=resolve;});const old=f.ui.update(f.todo);
+ await submit(f);assert.deepEqual(f.calls,[]);
+ f.read=async()=>{throw Error('offline');};await f.ui.update(f.todo);
+ release(f.disposition());await old;await submit(f);assert.deepEqual(f.calls,[]);
+ assert.equal(f.query('[data-attention-submit]').disabled,true);
+ f.read=async()=>f.disposition();await click(f.query('[data-attention-refresh]'));
+ assert.equal(f.query('[data-attention-submit]').disabled,false);
+ f.reply=()=>new Promise(resolve=>{release=resolve;});await submit(f);await submit(f);
+ assert.equal(f.calls.length,1);const [op,args]=f.calls[0];assert.equal(op,'managed.merge.consent');assert.equal(args.decision,'approve');assert.deepEqual(args.binding,f.disposition().mergeConsent.binding);
+ release({ok:true,value:{workId:'w',action:'approve',status:'approved'}});await settle();await submit(f);assert.equal(f.calls.length,1);
+});
+test('approval cannot mount on unverifiable or inactive requests; project switch prevents submission',async()=>{
+ const f=consentFixture();f.read=async()=>f.disposition({},{pending:false});await f.mount();assert.equal(f.query('form'),null);
+ f.read=async()=>f.disposition({targetHead:null});await f.ui.update(f.todo);assert.equal(f.query('form'),null);
+ f.read=async()=>f.disposition();await f.ui.update(f.todo);f.choose();f.live=false;await submit(f);assert.deepEqual(f.calls,[]);
+});

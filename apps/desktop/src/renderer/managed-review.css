@@ -1,36 +1,31 @@
 .managed-review{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin:0;padding:8px 0;border-top:1px solid var(--line);background:var(--surface,var(--paper));min-width:0;color:var(--ink);font-family:var(--chrome-font-family,system-ui,sans-serif);font-size:13px;line-height:1.55;container-type:inline-size}
  .managed-review-heading{grid-column:1/-1;display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 12px;min-width:0}
+ .managed-review-heading[hidden]{display:none}
  .managed-review h3{margin:0;font-size:15px;font-weight:650}
  .managed-review-status{flex:1 1 140px;margin:0;color:var(--ink);font-size:12px;overflow-wrap:anywhere}
- .managed-review-version{color:var(--muted);font-size:13px}
  .managed-review[data-review-state=merged] .managed-review-status{color:var(--green)}
  .managed-review[data-review-state=blocked] .managed-review-status{color:var(--red)}
  .managed-review-warning{grid-column:1/-1;margin:0;padding:6px 9px;border-left:3px solid var(--amber);border-radius:0 4px 4px 0;background:var(--surface,var(--paper));font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
  .managed-review-warning:empty{display:none}
 .managed-review-file-section{grid-column:1/-1;min-width:0}
  .managed-review-files{min-width:0}
- .managed-review-file{min-width:0;border-bottom:1px solid color-mix(in srgb,var(--line) 65%,transparent)}
- .managed-review-file:last-child{border-bottom:0}
-.managed-review-file-header{display:grid;grid-template-columns:minmax(0,1fr) auto auto auto;gap:8px;align-items:center;min-height:34px}
+ .managed-review-file{min-width:0}
+.managed-review-file-header{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;min-height:34px}
  .managed-review button{box-sizing:border-box;width:auto;min-height:32px;white-space:normal;overflow-wrap:anywhere;font-family:inherit}
  .managed-review :is(button,summary,textarea,.managed-review-files):focus-visible{outline:2px solid var(--ui-control-focus,var(--green));outline-offset:2px}
  .managed-review-file-header>button{min-width:0;margin:0;padding:4px 6px;border:0;border-radius:5px;background:transparent;text-align:left;color:inherit}
  .managed-review-file-header>button:hover{background:var(--green-soft)}
- .managed-review-file-name{display:flex;align-items:center;gap:8px;max-width:100%}
- .managed-review-file-path{display:flex;align-items:baseline;gap:7px;min-width:0;flex:1}
- .managed-review-file-path strong{min-width:0;overflow:hidden;font-size:13px;font-weight:600;text-overflow:ellipsis;white-space:nowrap}
- .managed-review-directory{min-width:0;overflow:hidden;color:var(--muted);font-size:11px;text-overflow:ellipsis;white-space:nowrap}
- .managed-review-file-meta{padding:1px 7px;border:1px solid var(--line);border-radius:999px;color:var(--muted);font-size:10px;white-space:nowrap}
+ .managed-review-file-name{display:flex;align-items:center;gap:8px;max-width:100%;flex:1 1 15em}
+ .managed-review-file-path{display:grid;min-width:0;flex:1;white-space:pre-wrap;overflow-wrap:anywhere}
+ .managed-review-file-path strong{min-width:0;font-size:13px;font-weight:600}
+ .managed-review-directory{min-width:0;color:var(--muted);font-size:12px}
+ .managed-review-file-meta{padding:1px 7px;border:1px solid var(--line);border-radius:8px;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
  .managed-review-file-meta[data-human-draft=true]{border-color:var(--amber);color:var(--ink)}
- .managed-review-file-meta[data-human-draft=true]::after{content:' · 人工稿'}
- .managed-review-file-counts{display:flex;gap:6px;padding:0 4px;font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap;color:var(--muted)}
+ .managed-review-file-counts{display:flex;flex-wrap:wrap;gap:4px;font-size:12px;font-variant-numeric:tabular-nums;color:var(--muted);overflow-wrap:anywhere}
  .review-added{color:var(--green)}.review-count-separator{color:var(--muted)}.review-deleted{color:var(--red)}
-.managed-review-file-counts::before{content:'Diff';font-weight:600;color:var(--ink)}
-.managed-frozen-artifacts .managed-review-file-counts::before{content:none}
 .managed-review-diff-unavailable{margin:0 0 6px 30px;color:var(--muted);font-size:11px;overflow-wrap:anywhere}
-.managed-review-file-header>.managed-review-material{font-size:11px;color:var(--green);text-align:right}
-.managed-frozen-artifacts .managed-review-file-header{grid-template-columns:minmax(0,1fr) auto auto}
-@container(max-width:520px){.managed-review-file-header>.managed-review-material{grid-column:2;grid-row:2}.managed-review-file-header>.managed-review-file-counts{grid-column:1;grid-row:2;padding-left:30px}}
+.managed-review-file-header>.managed-review-material{width:auto;font-size:13px;color:var(--accent);text-decoration:underline;text-underline-offset:3px;white-space:normal;overflow-wrap:anywhere}
+@container(max-width:520px){.managed-review-file-header>.managed-review-file-name{flex-basis:100%}.managed-review-file-header>.managed-review-material{margin-inline-start:auto}}
  .managed-review-actions{display:grid;grid-template-columns:minmax(9rem,1fr) minmax(0,auto);align-items:start;gap:8px 16px;min-width:0;margin-top:6px}
  .managed-review-decision{text-align:end;min-width:0}
  .managed-review-discussion-actions{min-width:0}
@@ -38,7 +33,7 @@
  .managed-review-decision p,.managed-review-opening-status{margin:4px 0;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
  .managed-review-decision .managed-review-decision-status,.managed-review-opening-status{color:var(--status-danger-ink,var(--red))}
  .managed-review [hidden]{display:none!important}
- @container(max-width:520px){.managed-review-heading{gap:2px 8px}.managed-review-status{flex-basis:calc(100% - 90px)}.managed-review-file-header{grid-template-columns:minmax(0,1fr) auto;gap:5px;min-height:40px}.managed-review-file-header>button{min-height:40px}.managed-review-file-counts{grid-column:1/-1;padding:0 0 5px 30px}.managed-review-file-path{display:block;line-height:1.3}.managed-review-file-path strong,.managed-review-directory{display:block}}
+ @container(max-width:520px){.managed-review-heading{gap:2px 8px}.managed-review-status{flex-basis:calc(100% - 90px)}.managed-review-file-header>button{min-height:40px}}
  @media(pointer:coarse){.managed-review button,.managed-review summary{min-height:44px}}
  @media(max-width:360px){.managed-review{padding:12px}}
 .managed-frozen-artifacts{grid-column:1/-1;margin:4px 0;min-width:0;container-type:inline-size;color:var(--ink);font-family:var(--chrome-font-family,system-ui,sans-serif);font-size:12px;}
@@ -47,6 +42,7 @@
 .managed-frozen-artifacts button:focus-visible{outline:2px solid var(--ui-control-focus,var(--green));outline-offset:-2px;}
 .managed-frozen-artifacts p{margin:6px 0;font-size:12px;color:var(--muted);overflow-wrap:anywhere;}
 @container(max-width:480px){.managed-frozen-artifacts button{min-height:44px;}}
+#managed-doc>.managed-review{box-sizing:border-box;max-height:55%;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere}
 .managed-review-detail{box-sizing:border-box;width:min(48rem,calc(100vw - 24px));max-height:calc(100dvh - 24px);overflow:auto;padding:16px;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink);font:13px/1.55 var(--chrome-font-family,system-ui,sans-serif)}
 .managed-review-detail::backdrop{background:#0006}
 .managed-review-detail>h3{margin:0 0 12px}
@@ -89,11 +85,20 @@
 @container(max-width:440px){.managed-review-actions{grid-template-columns:minmax(0,1fr);align-items:start}.managed-review-decision{text-align:start}.managed-review-decision-buttons{justify-content:flex-start}}
 @container(max-width:280px){.managed-review-decision-buttons{display:grid;grid-template-columns:minmax(0,1fr)}}
 .local-window[data-review-discussion]:not(.is-collapsed) .tag-window-title{font-size:15px;font-weight:600;white-space:nowrap;text-overflow:ellipsis;line-height:1.3}
-.managed-review-discussion .discussion-composer:has(.collaboration-single-agent:not([hidden]))>.discussion-composer-actions{grid-column:1/-1;justify-self:stretch}
-.managed-review-discussion .collaboration-single-agent{flex:1 1 auto;width:auto;margin:0;padding:0;overflow-wrap:anywhere}
-.managed-review-discussion .discussion-composer-actions>.tag-send{flex:none;margin-inline-start:auto}
+/* One footer contract for the Worker window and tag discussions: the status
+   line and the action row each own a full row; the single-Agent model entry
+   stays left and the primary action right. */
+:is(.managed-review-discussion,.tag-chat-window) .discussion-composer > :is(.discussion-composer-actions,.discussion-composer-status,[data-review-action=verify-effects]){grid-column:1/-1}
+.managed-review-discussion .discussion-composer-actions{justify-self:stretch;justify-content:flex-end}
+:is(.managed-review-discussion,.tag-chat-window) .collaboration-single-agent{flex:none;width:auto;margin:0 auto 0 0;padding:0}
+:is(.managed-review-discussion,.tag-chat-window) .collaboration-single-agent button{min-height:32px;white-space:nowrap}
+.managed-review-discussion .discussion-composer-actions>button{flex:none;white-space:nowrap}
+:is(.managed-review-discussion,.tag-chat-window) .discussion-composer-status{font-size:12px;line-height:1.5;color:var(--muted)}
+:is(.managed-review-discussion,.tag-chat-window) .discussion-composer-status>:is(.tag-delivery,.tag-execute-status){font-size:inherit}
+.managed-review-discussion .discussion-composer>[data-review-action=verify-effects]{justify-self:start}
+.managed-review-instruction-status[hidden]{display:none}
 .managed-review-discussion-meta{order:0;flex:none;margin:0;padding:6px 12px;font-size:12px;color:var(--muted)}
-.local-window .managed-review-discussion>.tag-delivery{order:1;align-self:flex-start;margin:0 12px 4px;padding:3px 8px;border:1px solid var(--status-review-border);border-radius:4px;background:var(--status-review-bg);color:var(--status-review-ink);font-size:13px}
+.local-window .managed-review-discussion>.tag-delivery{order:2;align-self:flex-start;max-width:calc(100% - 24px);box-sizing:border-box;margin:4px 12px;padding:3px 8px;border:1px solid var(--status-review-border);border-radius:4px;background:var(--status-review-bg);color:var(--status-review-ink);font-size:13px}
 .managed-review-discussion>.tag-delivery[data-severity=running]{border-color:var(--status-running-border);background:var(--status-running-bg);color:var(--status-running-ink)}
 .managed-review-discussion>.tag-delivery[data-severity=queued]{border-color:var(--status-queued-border);background:var(--status-queued-bg);color:var(--status-queued-ink)}
 .managed-review-discussion>.tag-delivery[data-severity=unknown]{border-color:var(--status-unknown-border);border-style:dashed;background:var(--status-unknown-bg);color:var(--status-unknown-ink)}
@@ -113,7 +118,6 @@
 .managed-review-sources>p{white-space:pre-wrap;overflow-wrap:anywhere;margin:4px 0}
 .managed-review-discussion>[data-review-action=reading-result]{order:0;flex:none;align-self:flex-start;margin:0 12px 4px;min-height:36px}
 .managed-review-discussion:has([data-task-body]:not([hidden]) [data-pinned-result])>[data-review-action=reading-result]{display:none}
-.managed-review-discussion>[data-review-action=new-content]{order:1;flex:none;align-self:flex-start;margin:4px 12px}
 .managed-review-history .session-task-card>header{align-items:center;gap:4px 8px}
 .managed-review-history .session-task-card [data-task-inline-process]{padding-top:12px}
 .managed-review-history .session-task-card .session-task-history-note{margin-top:8px}

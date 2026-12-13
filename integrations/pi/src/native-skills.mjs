@@ -60,12 +60,16 @@ export async function trustedRoleResources(role,catalog,rolePackageRoot,roleSkil
 }
 export function restrictedPolicy(mode,{maxTurns,maxToolCalls}={}){
  if(mode==null)return null;
- const defaults=['frontdesk-memory','work-handoff','handoff-worker'].includes(mode)?[48,48]:mode==='project-initialization'||mode==='admin'?[12,24]:mode==='project-diagnosis'?[6,12]:mode==='handoff-dispatch'?[6,6]:null;
+ const defaults=['frontdesk-memory','work-handoff','handoff-worker'].includes(mode)?[48,48]:['project-initialization','admin','worker-discussion'].includes(mode)?[12,24]:mode==='project-diagnosis'?[6,12]:mode==='handoff-dispatch'?[6,6]:null;
  if(!defaults)throw Object.assign(Error('Unknown restricted mode'),{code:'PI_INVALID_PARAMS'});
  const limit=(value,max)=>value===undefined?max:Number.isSafeInteger(value)&&value>0&&value<=max?value:(()=>{throw Object.assign(Error('Invalid restricted budget'),{code:'PI_INVALID_PARAMS'});})();
  return {mode,maxTurns:limit(maxTurns,defaults[0]),maxToolCalls:limit(maxToolCalls,defaults[1]),turns:0,toolCalls:0};
 }
 export function validateRestrictedTools(policy,tools){
+ if(policy.mode==='worker-discussion'){
+  if(tools.length)throw Object.assign(Error('Worker discussion cannot supply host tools'),{code:'PI_INVALID_PARAMS'});
+  return tools;
+ }
  const handoff=policy.mode==='handoff-dispatch'?['nozeli_handoff_dispatch']:policy.mode==='handoff-worker'?['nozeli_frontdesk_work_memory','nozeli_publish']:null;
  if(handoff){
   if(tools.length!==handoff.length||handoff.some(name=>!tools.some(tool=>tool.name===name)))throw Object.assign(Error('Invalid handoff tool catalog'),{code:'PI_INVALID_PARAMS'});

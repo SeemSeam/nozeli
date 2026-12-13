@@ -287,6 +287,7 @@ const domShim=()=>{
   node.append=(...kids)=>{for(const kid of kids){kid.parent=node;node.children.push(kid);}};
   node.replaceChildren=(...kids)=>{for(const kid of node.children)kid.parent=null;node.children=[...kids];for(const kid of kids)kid.parent=node;};
   node.setAttribute=(key,value)=>{node.attributes[key]=String(value);};
+  node.getAttribute=key=>node.attributes[key]??null;
   node.classList={add(...names){node.className=[node.className,...names].filter(Boolean).join(' ');},remove(...names){node.className=String(node.className).split(/\s+/).filter(token=>token&&!names.includes(token)).join(' ');}};
   node.addEventListener=(type,handler)=>{node.listeners[type]=handler;};
   node.click=()=>node.listeners.click?.(node);
@@ -325,4 +326,38 @@ test('mountWorkProgress guards races and close() unmounts and silences refresh',
  assert.equal(root.children.length,0,'close removes the mounted node');
  await view.refresh();                   // 关闭后为 no-op
  assert.equal(root.children.length,0);
+});
+
+test('retained report actions use the exact publication, not the bounded file sample',()=>{
+ const document=domShim(),root=document.createElement('div'),dto=sampleDto(),opened=[];
+ const current=dto.publications.items[0];
+ current.files={...current.files,total:13,omitted:1,items:Array.from({length:12},(_,i)=>({relPath:`file-${i}.txt`}))};
+ const older={...current,current:false,objectId:'older',open:{op:'history.read',args:{objectId:'older'}},reviewOpen:null};
+ dto.publications.items.push(older);
+ const view=mountWorkProgress({root,document,loadProgress:async()=>dto,onOpenReport:pub=>opened.push(pub)});
+ return view.refresh().then(()=>{
+  const all=node=>[node,...node.children.flatMap(all)];
+  const buttons=all(root).filter(n=>n.attributes['data-progress-open-report']);
+  for(const button of buttons){assert.match(button.textContent,/全部文件（13）/);button.click();}
+  assert.deepEqual(opened,[current,older]);assert.doesNotMatch(root.textContent,/file-0.txt|返回阅读/);
+  view.close();
+ });
+});
+
+test('without a publication, failed reload keeps prior diagnostics and copied supplement until a successful retry',async()=>{
+ const document=domShim(),root=document.createElement('div'),dto=sampleDto(),copies=[];
+ dto.publications.items=[];
+ const all=node=>[node,...node.children.flatMap(all)];
+ let fail=false;
+ const view=mountWorkProgress({root,document,loadProgress:async()=>{if(fail)throw Error('offline');return dto;},onCopyText:text=>copies.push(text)});
+ await view.refresh();
+ const reload=all(root).find(node=>node.dataset.progressReload==='');
+ fail=true;await reload.click();
+ assert.match(root.textContent,/offline/);assert.match(root.textContent,/READ_REF_EXPIRED/);
+ all(root).find(node=>node.attributes['data-progress-copy']==='supplement:j-sup').click();
+ assert.deepEqual(copies,['补充原文']);
+ fail=false;dto.request.text='重新读取的请求';await reload.click();
+ assert.equal(all(root).some(node=>node.attributes['data-progress-open-report']),false);
+ assert.match(root.textContent,/重新读取的请求/);
+ view.close();
 });

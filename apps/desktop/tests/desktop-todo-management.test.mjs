@@ -28,9 +28,14 @@ const realEntries=realRoot?(await fs.readdir(realRoot)).sort():[];
 const samplePaper=hash(await fs.readFile(path.join(sample,'paper.md'),'utf8'));
 async function seed(root,label){
  const project=(await host.pick(root)).project;ids[label]=project.id;
+ // Historical reminders belong to an existing project; opening it must not run inventory.
+ const registered=await host.storage.requireRegistered(project.id);
+ registered.semanticInitializationEligible=false;
+ await host.storage.db.request(host.storage.catalog,'put',{collection:'instances',id:project.id,value:registered});
  const store=await Workspace.open(await managedRuntime(host.storage,project.id),root,{storage:host.storage,projectId:project.id});
  const receipts=[],works=[],todos=[];
  const variants=[['discard',1,'cancelled'],['accept',2,'resolved'],['reopened',3,'open'],['current',4,'open'],['missing',5,'cancelled']];
+ if(label==='sample')for(let i=0;i<47;i++)variants.push(['historical-'+i,6+i,'resolved']);
  for(const [name,revision,status] of variants){
   const workId=randomUUID(),objectId=name==='missing'?null:randomUUID(),todoId=label+'-'+name;
   const title=label==='real'?'Nozeli 真实项目目录核对与阅读界面可读性说明':'论文参考文献核对与引用来源补充';
@@ -51,7 +56,7 @@ async function invoke(op,p={}){const r=await shell.evaluate(({op,p})=>window.noz
 async function state(id){return (await invoke('managed.status',{projectId:id})).state;}
 async function launch(){
  const server=net.createServer();await new Promise(r=>server.listen(0,'127.0.0.1',r));const port=server.address().port;await new Promise(r=>server.close(r));
- const env={...process.env};for(const k of Object.keys(env))if(/^(NOZELI_|CCB_|OMP_|PI_|CODEX_)/.test(k)||/AUTH|TOKEN|SECRET|PASSWORD|CREDENTIAL|API_?KEY/i.test(k)||k==='ELECTRON_RUN_AS_NODE')delete env[k];
+ const env={...process.env};for(const k of Object.keys(env))if(k!=='XAUTHORITY'&&(/^(NOZELI_|CCB_|OMP_|PI_|CODEX_)/.test(k)||/AUTH|TOKEN|SECRET|PASSWORD|CREDENTIAL|API_?KEY/i.test(k)||k==='ELECTRON_RUN_AS_NODE'))delete env[k];
  Object.assign(env,{HOME:home,NOZELI_CONFIG_ROOT:path.join(out,'config'),NOZELI_USER_DATA:profile,NOZELI_TEST_INSTANCE:'1',NOZELI_DEBUG_PORT:String(port),NOZELI_HIDDEN:'0'});
  child=spawn(require('electron'),[path.join(app,'src/main/main.cjs'),'--ozone-platform='+ (process.env.NOZELI_OZONE||'wayland')],{cwd:app,env,stdio:['ignore','pipe','pipe']});exit=new Promise(r=>child.once('exit',(code,signal)=>r({code,signal})));for(const stream of [child.stdout,child.stderr])stream.on('data',v=>log+=v);
  browser=await until(()=>puppeteer.connect({browserURL:'http://127.0.0.1:'+port,defaultViewport:null}).catch(()=>null),'CDP');
@@ -81,6 +86,14 @@ try{
  report.checks.push('Explicit mark-read and reminder acknowledgement retain the authoritative pending obligation without numeric or unread sidebar UI');
  for(const view of ['completed','closed','all','open']){await filter(view);assert.equal(await shell.$$eval('[data-todo-row]',ns=>ns.some(n=>n.innerText.includes('连接与恢复')||n.dataset.todoRow.includes('internal'))),false);}
  report.checks.push('All user filters exclude internal connection/recovery/system/queue records; only current review obligation is pending');
+ await filter('completed');
+ assert.equal(await shell.$$eval('[data-todo-row]',rows=>rows.length),50);
+ await shell.click('#managed-todo-more');
+ const item51=await shell.$eval('[data-todo-row]:nth-child(51) [data-managed-todo]',node=>{if(document.activeElement!==node)throw Error('focus did not advance to item 51');return node.dataset.managedTodo;});
+ await reportBody(item51,'冻结报告 '+item51);
+ await filter('open');await filter('completed');
+ assert.equal(await shell.evaluate(()=>document.activeElement.dataset.managedTodo),item51);
+ report.checks.push('Item 51 opens its frozen publication and regains focus after a filter round trip');
  await filter('completed');assert(await shell.$('[data-todo-row="sample-reopened"]'));const versions=await shell.$$eval('.managed-todo-secondary',ns=>ns.map(n=>n.innerText));assert(versions.some(t=>t.includes('第 1 版')&&t.includes('已丢弃')));assert(versions.some(t=>t.includes('历史提醒已重开')));await shot(shell,'history-light');
  const page=await reportBody('sample-discard','冻结报告 sample-discard');assert.equal(await page.$$eval('[data-managed-end-result],[data-report-discuss]',ns=>ns.filter(n=>n.checkVisibility()).length),0);await shot(page,'historical-report');report.checks.push('Discarded history opens its exact frozen report, version and outcome read-only without routing through metadata-only record');
  await shell.click('#managed-todo-filters');await shell.focus('[data-todo-row="sample-discard"] [data-managed-todo]');await shell.keyboard.down('Shift');await shell.keyboard.press('F10');await shell.keyboard.up('Shift');await menuAction('remove');await shell.waitForSelector('#managed-todo-confirm[open]');assert(await shell.$eval('[data-todo-cancel]',n=>document.activeElement===n));await shell.click('[data-todo-cancel]');assert((await state(ids.sample)).todos.some(t=>t.id==='sample-discard'));

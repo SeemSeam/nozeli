@@ -17,6 +17,18 @@ test('opening, editing, composition, configuration and external changes never bu
  assert.match(f.message(),/设置已保存/);
 });
 
+test('composition without a text change does not mark TeX as modified',async t=>{
+ let text='Saved text';
+ const f=await fixture(t,{context:{project:{id:'project-a'},file:{kind:'text',relPath:'main.tex'},editor:{adapter:{getText:()=>text}},lastSavedText:text}});
+ await f.enter();
+ f.workspace.composing();f.workspace.changed();
+ assert.doesNotMatch(f.message(),/有修改待编译/);
+ text='Edited text';f.workspace.changed();
+ assert.match(f.message(),/有修改待编译/);
+ text='Saved text';f.workspace.changed();
+ assert.doesNotMatch(f.message(),/有修改待编译/);
+});
+
 test('preview reads the open source sibling even when a different root is configured',async t=>{
  const f=await fixture(t,{context:{project:{id:'project-a'},file:{kind:'text',relPath:'sections/chapter.tex'}}});
  await f.enter();
@@ -29,11 +41,11 @@ test('preview reads the open source sibling even when a different root is config
 
 test('explicit refresh failure retains the displayed PDF and never changes the editor',async t=>{
  const f=await fixture(t);await f.enter();f.preview();const pdf=f.beside.pdf;
- f.handlers.set(companion,()=>failure('NOT_FOUND','main.pdf 不存在'));
- f.node('tex-refresh').onclick();await settle();
- assert.equal(f.beside.pdf,pdf);assert.match(f.node('secondary-message').textContent,/保留原预览/);
- f.handlers.set(companion,()=>({ok:true,value:{kind:'text',text:'invalid PDF'}}));
- f.node('tex-refresh').onclick();await settle();
+  f.handlers.set(companion,()=>failure('NOT_FOUND','main.pdf 不存在'));
+  f.node('tex-preview').onclick();await settle();
+  assert.equal(f.beside.pdf,pdf);assert.match(f.node('secondary-message').textContent,/保留原预览/);
+  f.handlers.set(companion,()=>({ok:true,value:{kind:'text',text:'invalid PDF'}}));
+  f.node('tex-preview').onclick();await settle();
  assert.equal(f.beside.pdf,pdf);assert.match(f.message(),/不是有效 PDF/);
  assert.equal(f.calls.filter(x=>x.op===companion).length,2);
  assert.equal(f.calls.some(x=>/build|save|draft|write/.test(x.op)),false);

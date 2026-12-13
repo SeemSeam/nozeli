@@ -187,6 +187,18 @@ test('role defaults use explicit/native-default modes, migrate schema 1 and pres
   assert.equal((await settings.defaults()).orchestrator.model.mode,'native-default');
 });
 
+test('status and save expose the exact defaults revision; two editors cannot overwrite one another',async t=>{
+ const {settings}=await fixture(t);
+ const {defaults,defaultsVersion:expectedVersion}=await settings.status();
+ const edit=structuredClone(defaults);edit.worker.thinking={mode:'explicit',level:'high'};
+ const [first,second]=await Promise.allSettled([settings.saveDefaults(edit,{expectedVersion}),settings.saveDefaults(defaults,{expectedVersion})]);
+ assert.equal(first.status,'fulfilled');assert.equal(second.reason.code,'SETTINGS_CONFLICT');
+ const latest=await settings.status();assert.deepEqual(latest.defaults,edit);
+ assert.equal(latest.defaultsVersion,first.value.defaultsVersion);assert.notEqual(latest.defaultsVersion,expectedVersion);
+ await settings.saveDefaults(defaults,{expectedVersion:first.value.defaultsVersion});
+ assert.deepEqual((await settings.status()).defaults,defaults);
+});
+
 test('removal keeps reference protection and cleans revision/discovery records',async t=>{
   const {worker,settings}=await fixture(t);
   await settings.saveApi(createPayload);

@@ -787,6 +787,9 @@ async function main() {
         if(op==='workspace.project'){
           if(priorProject&&priorProject!==scope.projectId)projectWatcher?.unwatchProject(priorProject);
           const activatedProjectId=scope.projectId;
+          // Checking a candidate isn't a visit. Only the native binding receipt
+          // commits recency. A catalog failure cannot undo that binding.
+          if(!guidedDemo.isDemo(activatedProjectId))await host.open(activatedProjectId).catch(error=>workspaceNative.onError(error));
           if(!guidedDemo.isDemo(activatedProjectId))void managedAgents.setActiveProject(activatedProjectId).catch(error=>workspaceNative.broadcast('nozeli:agent',{projectId:activatedProjectId,kind:'managed-error',text:'Agent 资源状态未能更新，文件仍可打开：'+error.message},activatedProjectId));
           if(projectInitializationSupported()&&activatedProjectId&&!guidedDemo.isDemo(activatedProjectId))void managedAgents.initializeProject(activatedProjectId).catch(error=>workspaceNative.broadcast('nozeli:agent',{projectId:activatedProjectId,kind:'initialization-status',text:'项目资料尚未整理：'+error.message},activatedProjectId));
         }
@@ -795,7 +798,10 @@ async function main() {
       if(op.startsWith('isolated-preview.'))return {ok:true,value:await isolatedPreview.invoke(scope,op,payload??{})};
       if(op==='project.watch'){if(scope.role==='surface')throw new HostError('IPC_DENIED','Only project navigation can watch directories.');const project=await host.requireProject(scope.projectId);return {ok:true,value:await projectWatcher.watch(scope.projectId,project.root,payload.parentRelPath??'')};}
       if(op==='project.unwatch'){if(scope.role==='surface')throw new HostError('IPC_DENIED','Only project navigation can unwatch directories.');projectWatcher.unwatchProject(scope.projectId);return {ok:true,value:{unwatched:true}};}
-      if(op==='project.open'&&scope.role!=='shell')return {ok:true,value:{project:host.publicProject(await host.requireProject(scope.projectId))}};
+      if(op==='project.open'){
+        const id=scope.role==='shell'?payload.projectId:scope.projectId;
+        return {ok:true,value:{project:host.publicProject(await host.requireProject(id))}};
+      }
       if(op==='state.write'&&scope.role!=='shell')throw new HostError('IPC_DENIED','Surface state is owned by the workspace host.');
       if(op==='state.write'){
         const projectId=scope.projectId;
@@ -829,12 +835,16 @@ async function main() {
         try {
           let value;
           if(op==='settings.providers.status')value=await providerSettings.status();
+          else if(op==='settings.providers.refresh')value=await providerSettings.refreshOfficialCatalog();
           else if(op==='settings.providers.save')value=await providerSettings.saveApi(payload);
           else if(op==='settings.providers.remove')value=await providerSettings.remove(payload);
           else if(op==='settings.providers.discover')value=await providerSettings.discover(payload);
           else if(op==='settings.providers.nativeKeyProviders')value=await providerSettings.nativeKeyProviders();
           else if(op==='settings.providers.nativeKey')value=await providerSettings.saveNativeKey(payload);
-          else if(op==='settings.models.save')value=await providerSettings.saveDefaults(payload);
+          else if(op==='settings.models.save'){
+            const {expectedVersion,...roles}=payload;
+            value=await providerSettings.saveDefaults(roles,{expectedVersion});
+          }
           else if(op==='settings.login.providers')value=await providerSettings.loginProviders();
           else if(op==='settings.login.start')value=await providerSettings.startLogin(payload);
           else if(op==='settings.login.status')value=providerSettings.loginStatus();
@@ -843,7 +853,7 @@ async function main() {
           else throw new HostError('UNKNOWN_OPERATION','未知设置操作。');
           return {ok:true,value};
         } catch(error){
-          if(error.code==='SETTINGS_INVALID')throw error;
+          if(error.code==='SETTINGS_INVALID'||error.code==='SETTINGS_CONFLICT')throw error;
           throw new HostError('SETTINGS_FAILED','Pi设置操作未完成；原有会话保持不变。请检查私有运行环境或源配置。');
         }
       }
@@ -905,7 +915,7 @@ async function main() {
       }
       if (op === 'project.pick') {
         const selected = await pickDirectory(scope.win, payload?.directory);
-        const value = await host.pick(selected,{confirmRecovery:async()=>{
+        const value = await host.pick(selected,{deferVisit:true,confirmRecovery:async()=>{
           const answer=await dialog.showMessageBox(scope.win,{type:'warning',title:'重新登记已移除的项目',message:'此目录的 Nozeli 身份已被另一实例替换。是否在当前位置建立新的项目身份？',detail:'旧本机实例、草稿与恢复记录及当前项目元数据副本会保留，不合并旧待处理工作。请先正常退出使用此目录的其他 Nozeli 实例。本机核验仅限同用户 Linux 实例，不能排除其他用户或不合作进程；取消不会改动项目。',buttons:['取消','建立新身份并打开'],defaultId:0,cancelId:0,noLink:true});
           return answer.response===1;
         }});
@@ -1004,6 +1014,16 @@ async function main() {
         // Exclusive creation avoids overwriting another document or a raced symlink.
         await fs.writeFile(choice.filePath,bytes,{flag:'wx'});return {ok:true,value:{path:choice.filePath}};
       }
+      if (op === 'tree.permissions') {
+        const generation=scope.generation;
+        const assertScope=()=>{
+          if(scope.dead||scope.role!=='shell'||scope.generation!==generation||scope.projectId!==payload.projectId)throw new HostError('PROJECT_SCOPE_DENIED','只能修改当前项目中的文件权限。');
+        };
+        assertScope();
+        const value=await fileTreeOps.permissions(payload,assertScope);
+        if(payload.ownerWritable!==undefined)workspaceNative.broadcast('nozeli:workspace-control',{type:'file-permissions-changed',projectId:payload.projectId,relPath:payload.relPath,sourceReadOnly:value.sourceReadOnly},payload.projectId);
+        return {ok:true,value};
+      }
       if (op === 'tree.menu' || op === 'tree.path') {
         const project = await host.requireProject(payload?.projectId);
         const rel = payload?.relPath ?? '';
@@ -1032,6 +1052,25 @@ async function main() {
       if (op === 'lsp.request') return { ok: true, value: await (/\.(tex|bib|sty|cls)$/i.test(payload?.relPath) ? texLanguage : lspManager).request(payload ?? {}) };
       if (op === 'lsp.status') return { ok: true, value: lspManager.status() };
       if (op === 'lsp.stop') { await texLanguage.stopAll(); await lspManager.stopAll(); return { ok: true, value: { stopped: true } }; }
+      if (op === 'tex.frozenCompare' || op === 'managed.changes.compare') {
+        const {projectId,changeSetId,fileId,baseline}=businessPayload;
+        const target=workspaceNative.layouts.get(scope.projectId)?.views[scope.viewId]?.viewState?.target;
+        if(scope.role!=='surface'||scope.kind!=='diff'||projectId!==scope.projectId||target?.changeSetId!==changeSetId||target?.fileId!==fileId||baseline!==undefined&&typeof baseline!=='string'||Object.keys(businessPayload).some(key=>!['projectId','changeSetId','fileId','baseline'].includes(key)))throw new HostError('IPC_DENIED','仅对应冻结 Diff 可以读取对比版本。');
+        const pair={changeSetId,fileId,baseline};
+        return {ok:true,value:op==='tex.frozenCompare'
+          ? await texManager.frozenCompare(projectId,()=>managedAgents.frozenTexInputs(projectId,pair))
+          : await managedAgents.frozenComparisonText(projectId,pair,baseline)};
+      }
+      if (op === 'tex.compare') {
+        const {projectId,before,after}=businessPayload;
+        const documentSurface=scope.role==='surface'&&scope.kind==='document';
+        if (!projectId || projectId!==scope.projectId || !(scope.role==='shell'||documentSurface) || Object.keys(businessPayload).some(key=>!['projectId','before','after'].includes(key))) throw new HostError('IPC_DENIED','仅项目文档的 Diff 可以编译对比版本。');
+        return {ok:true,value:await texManager.compare({projectId,before,after},{
+          scope:documentSurface ? {relPath:scope.relPath,documentSource:scope.documentSource} : null,
+          readReview: target=>managedAgents.invoke('managed.review.read',target),
+          readArchive: (id,target)=>managedAgents.frozenTexInputs(id,target),
+        })};
+      }
       if (op.startsWith('tex.')) {
         const method = { 'tex.inspect':'inspect', 'tex.view':'view', 'tex.configure':'configure', 'tex.build':'request', 'tex.status':'status', 'tex.cancel':'cancel', 'tex.artifact':'artifact', 'tex.sync':'sync' }[op];
         if (!method) throw new HostError('UNKNOWN_OP', 'Unknown TeX operation.');
@@ -1081,8 +1120,8 @@ async function main() {
         if(op==='managed.initialization.retry'){await host.requireRegisteredProject(payload.projectId);requireProjectInitializationSupport();}
         const historyOnly=['managed.chat.read','managed.work.chat.read','managed.initialization.status','managed.initialization.read','managed.initialization.cancel','managed.collaboration.status','managed.model.options','managed.status','managed.maintenance.status','managed.fault.status','managed.fault.results','managed.work.control.status','managed.work.progress.read','managed.history.list','managed.history.read','managed.artifact.read','managed.artifact.list','managed.timeline.page','managed.timeline.read','managed.timeline.request','managed.timeline.locate','managed.changes.list','managed.changes.read','managed.worker.history','managed.resident.history','managed.draft','managed.disposition','managed.terminal.screen','managed.review.read','managed.review.instruction.read','managed.review.discussion.read'].includes(op);
         // Local disposition still passes sender/project/mutation authorization above.
-        const localDisposition=['managed.chat.retract','managed.work.chat.retract','managed.end','managed.retry','managed.merge.consent','managed.merge.constraint','managed.deviation.resolve','managed.problem.resolve','managed.effect.response','managed.todo.manage','managed.attention.ack','managed.attention.respond','managed.attention.draft.read','managed.attention.draft.write','managed.review.save','managed.review.accept','managed.review.instruction.save'].includes(op);
-        const needsRuntime=!historyOnly&&!localDisposition&&!intakeRead&&!intakeWithdraw;
+        const localDisposition=['managed.work.control','managed.chat.retract','managed.work.chat.retract','managed.end','managed.retry','managed.merge.consent','managed.merge.constraint','managed.deviation.resolve','managed.problem.resolve','managed.effect.response','managed.todo.manage','managed.attention.ack','managed.attention.respond','managed.attention.draft.read','managed.attention.draft.write','managed.review.save','managed.review.accept','managed.review.instruction.save'].includes(op);
+        const needsRuntime=!historyOnly&&!localDisposition&&!intakeRead&&!intakeWithdraw&&op!=='managed.recovery.resolve';
         let blocked=needsRuntime?piRuntimeError:null;
         if(!blocked&&needsRuntime&&(await readNozeliConfiguration(nozeliPaths)).choiceRequired)blocked=new HostError('CONFIG_SETUP_REQUIRED','请先完成Nozeli独立配置初始化；本地阅读不受影响。');
         if(blocked){if(payload.projectId){await host.requireRegisteredProject(payload.projectId);await managedAgents.reportConnectionError(payload.projectId,blocked);}throw blocked;}
@@ -1094,7 +1133,7 @@ async function main() {
         if(op==='managed.skill.options'&&scope.role==='surface'&&!['frontdesk','orchestrator'].includes(businessPayload.target))throw new HostError('IPC_DENIED','工作助手的技能只从所属讨论窗读取。');
         if(op==='managed.skill.options')return {ok:true,value:await managedAgents.invoke(op,businessPayload)};
         if(op==='managed.review.discussion.send')return {ok:true,value:await runReviewDecision({workspace:workspaceNative,managed:managedAgents,host,payload:{...businessPayload,action:'discuss'}})};
-        const options=op==='managed.model.set'&&scope.role==='review-discussion'?{assertModelScope:()=>trusted(event,op,payload)}:undefined;
+        const options=scope.role==='review-discussion'?{assertModelScope:op==='managed.model.set'?()=>trusted(event,op,payload):undefined,assertControlScope:op==='managed.work.control'?()=>trusted(event,op,payload):undefined}:undefined;
         const value=await managedAgents.invoke(op,businessPayload,null,options);workspaceNative.reviewDiscussions?.capture(scope,op,value);return {ok:true,value};
       }
       if (Object.hasOwn(agentHandlers, op)) return { ok: true, value: await agentHandlers[op](businessPayload) };
@@ -1103,6 +1142,15 @@ async function main() {
       if(op==='project.remove'){await finishDrawing({projectId:payload.projectId});return {ok:true,value:await projectLifecycle.removeProject(payload.projectId,{operationId:payload.operationId})};}
       const retainedAnnotations=op==='annotation.list'&&scope.role==='surface'&&scope.kind==='document'?[...(scope.treeRecoveryHolds?.values()??[])].findLast(hold=>Array.isArray(hold.coldCapsule?.annotations?.annotations))?.coldCapsule.annotations:undefined;
       const value = retainedAnnotations!==undefined?structuredClone(retainedAnnotations):op==='file.read'&&scope.role==='surface'&&scope.kind==='document'?await workspaceNative.readDocument(scope,businessPayload):await handler(host, businessPayload);
+      if (['file.save','word.save','sheet.save'].includes(op) && (!businessPayload.documentSource || businessPayload.documentSource.type === 'project')) {
+        const shell = workspaceNative.shell;
+        const {projectId, relPath} = businessPayload;
+        // A workspace closing after a successful write cannot invalidate its receipt.
+        if (shell && !shell.dead && shell.projectId === projectId && !shell.wc.isDestroyed()) {
+          try { shell.wc.send('nozeli:workspace-control', {type:'search-write', projectId, relPath}); }
+          catch (error) { workspaceNative.onError(error); }
+        }
+      }
       if(['file.save','word.save','sheet.save'].includes(op)&&guidedDemo.isDemo(payload.projectId))await guidedDemo.recordTutorialSave(scope,op,payload,value);
       return { ok: true, value };
       };

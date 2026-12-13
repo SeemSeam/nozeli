@@ -1,6 +1,26 @@
 # 发布说明与发行边界
 
-当前版本基线：**`0.1.0-beta.10`**（Linux x64、macOS arm64 与 Windows x64 预发行候选）。SuperDoc/PPTist、Git 和 OMP 对应源码、Electron/Chromium 通告、PPTist 传递依赖及 Pi 运行时闭包六项仍未签核，`--public` 继续阻断。Beta.9 的公开例外不适用于 Beta.10。
+当前版本基线：**`0.1.0-beta.11`**（R3，Linux x64、macOS arm64、Windows x64 预发行候选）。基于 [Beta.10](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.10)（`2e85d6035166a556fd5ac529746e82668c8a6aa7`）。本版新增文本续读、冻结文件对比基准切换与选段讨论、TeX 章节对比、输入历史和常用 XLSX 图表编辑，详见[更新记录](../CHANGELOG.md)。公开状态以[目标发行页](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.11)为准。
+
+## R3 授权与发行条件
+
+**分发审计状态：未完成。** SuperDoc/PPTist 对应源码、Git 对应源码及通告、私有 OMP 对应源码及 Bun 通告、Electron/Chromium 通告、PPTist 传递依赖、Pi 运行时来源与依赖闭包共六项均未签收（[清单](../apps/desktop/compliance-inventory.json)中仍为 `pending`）。`node tools/check-repository.mjs --public` 仍阻断。2026-12-13 用户获知六项缺口后，明确授权**仅 `v0.1.0-beta.11` 的上述三平台公开 Beta 预发行例外**。不沿用前版授权，不构成人工签收、合规认证、稳定版或 latest，也不授权其他版本。
+
+本版涉及工作区恢复、模型与草稿、文件写回和更新重启，须按风险专项验收。发布前须核对同一最终提交的必需 CI、三平台原生构建、实际解压程序启动／保存／正常退出／冷恢复，以及适用安装上的更新、启动失败回退、中断恢复与未保存输入保护。每个包的 `RELEASE.json` 须与版本、平台和 tag 提交一致，统一校验清单须覆盖三平台包、源码、Node 调试符号和各平台说明。草稿与公开附件须分别核验，旧包和历史结果不能替代。
+
+## R3 升级路径
+
+更新能力由**当前运行的版本与安装布局**决定，新包不能补装旧客户端缺少的更新器。Beta 客户端可选择预发行，稳定通道不接收本版。源码运行只检查，不替换源码。手动升级先保存并正常退出，按本版平台说明操作。
+
+| 平台与说明 | 自动更新条件 | 手动路径与限制 |
+| --- | --- | --- |
+| Linux x64 · `USAGE.zh-CN.md` | 已有更新器和有效安装标记；用户级安装的 `current` 必须指向运行版本，便携包须有可执行的 `AppRun`。安装及相关父目录须符合用户归属和安全写入要求。 | 无更新器或权限不符时，将 `.tar.gz` 完整解压到新的私有目录，保留旧目录。不会自动放宽权限或更改宿主沙箱。 |
+| macOS arm64 · `USAGE-macos.zh-CN.md` | Beta.8 引入更新器；仅适用本人拥有、可安全写入并同卷交换的本地 `Nozeli.app`，例如 `~/Applications`。不支持只读卷、`/Volumes` 或 App Translocation。 | Beta.7 及更早版本须手动安装完整 `.app`；旧更新器失败也请手动安装。仅 ad-hoc 签名，无 Developer ID、未经公证，Gatekeeper 可能阻止运行。 |
+| Windows x64 · `USAGE-windows.zh-CN.md` | 仅支持带 `native-windows-health-v1` 的原生独立安装，须能核验安装目录、配置目录及当前活动版本。直接运行 ZIP 解压目录的 `Nozeli.exe` 不算登记安装。 | **Beta.10 为手动更新包，只能检查，不能自动升到 Beta.11**。用包内 `install-windows.mjs` 对已登记安装执行 `upgrade`，或在新专用目录执行 `install`，再从安装入口启动，方可接收后续自动更新。未做 Authenticode 签名，SmartScreen 可能阻止运行。 |
+
+启用自动更新后，从 GitHub Releases 获取匹配平台的归档，核验 SHA-256、精确标签提交及包内版本。下载不等于安装。“安装并重启”只跳过空闲等待；未保存编辑、输入法组合、设置或资源商店草稿、在途或排队任务、未决操作和驻留网页仍会阻止重启。新版本启动健康确认失败时只回退程序，不回退项目、会话或配置。校验和不等于发行者签名，不要求绕过系统安全检查。
+
+以下保留各阶段的原始事实与当时的授权范围；旧版的“当前”“未实现”或验证结果不描述 R3。
 
 ## Beta.9 候选回归记录
 
@@ -53,7 +73,7 @@ The Windows development branch starts from `95d14e594169fd9799b46f3ce12a1cc1562e
 - **Acceptance:** fresh source-bound native packages and extracted GUI journeys must prove healthy upgrade, startup-failure rollback, interrupted switch/restart, parent-exit-during-identity-check, foreign winner and unsaved draft refusal, failed-version quarantine and tampered/wrong-platform refusal. Synthetic test versions must identify real source commits and real manifests, not renamed baseline packages. Linux/macOS affected contract regressions remain required; signing, SmartScreen, physical IME/multiscreen and power-loss durability are separate gates.
 
 
-## 版本状态
+## 历史版本状态（Beta.8 及以前）
 
 - **beta.8当前授权与门槛（2026-11-16）**：用户在六项待签收分发义务披露后明确授权beta.8公开Beta预发行例外，覆盖Linux x64＋macOS arm64；不沿用旧版授权，不构成合规认证、稳定版/latest或日常安装授权。六项义务仍pending，`--public`仍阻断。最终单一提交须完整CI成功，两平台最终解压包须真实启动、编辑保存、正常退出及冷恢复，并覆盖更新成功、失败回退／中断恢复及父退出竞态；最终包的RELEASE.json与附件校验和须绑定最终交付SHA，不用旧证据替代。Mac仍仅ad-hoc签名、无Developer ID和公证。旧Beta7及更早tag与附件保持不变。
 - **beta.8升级路径**：Linux仅规范化发行副本特殊权限，保留执行位，不改宿主sandbox或放宽旧extractor安全拒绝；旧Linux版可更新到beta.8。Mac按平台选择arm64 ZIP，校验签名与bundle后同卷暂存，由独立捆绑helper在父进程正常退出后复核并原子交换.app，保留previous，以新renderer回执确认健康，失败回退并恢复中断。旧Mac没有此更新器，首次须手动安装beta.8，此后才支持未来自动升级；不得把“新版本支持”写成“旧Mac可自动升至beta.8”。
@@ -134,11 +154,11 @@ CI生成的`sbom.cdx.json`来自`npm sbom --package-lock-only --sbom-format cycl
 
 [nozeli-github](../dev_tools/skills/nozeli-github/SKILL.md) 保存本项目的提交、受保护PR合并、版本/tag/默认分支一致性、便携包实测、GitHub附件发布及中断恢复流程。安装到用户级系统OMP的 `~/.omp/agent/skills/nozeli-github` 后可跨会话使用；这是开发维护技能，不是产品运行依赖，不发布npm包。
 
-只读检查器：`python3 dev_tools/skills/nozeli-github/scripts/check_release_state.py --phase prepare`；提交推送后用 `--phase dev`，未公开草稿用 `--phase draft --assets-dir <双平台附件目录>`，发布后用 `--phase published --assets-dir <发行物目录>`。安装副本支持 `--root <仓库目录>`。检查器不提交、不推送、不发布、不重跑CI，也不将待审计状态当作已签收。
+只读检查器：`python3 dev_tools/skills/nozeli-github/scripts/check_release_state.py --phase prepare`；提交推送后用 `--phase dev`，未公开草稿用 `--phase draft --assets-dir <发行物目录>`，发布后用 `--phase published --assets-dir <发行物目录>`。安装副本支持 `--root <仓库目录>`。检查器不提交、不推送、不发布、不重跑CI，也不将待审计状态当作已签收。
 
 公开附件沿用 `USAGE.zh-CN.md`：打包器生成的 `使用说明.md` 保留在包内，外部发布前复制为ASCII文件名并将SHA256SUMS对应条目绑定到该文件名。GitHub会把纯中文上传文件名规范化成 `default.md`；应核对实际远端名称，不能仅凭上传命令成功认定一致。维护技能／烟测工具在tag后单独修补时，不移动产品tag，不重写原便携包的提交绑定。
 
-### 双平台草稿构建
+### 双平台草稿构建（历史流程，不能替代 R3 三平台验收）
 
 - 在各自原生平台、同一干净提交准备锁定 npm／Pi 依赖与 PPTist／Pi 构建；Linux x64 用 `node tools/package-portable.mjs <绝对新目录>`，macOS arm64 用 `node tools/package-macos-release.mjs <绝对新目录>`（均从 `apps/desktop` 执行）。输出目录须独占新建，不覆盖旧候选。
 - mac 打包器重建原生模块与 renderer，将版本／提交／平台及 ad-hoc 未公证事实写入签名密封的 `Nozeli.app/Contents/Resources/RELEASE.json`，再制作 zip；解压后检查签名、架构、包内 Node／Git 与 plist。Gatekeeper 的本机评估如实记录，不要求禁用系统安全检查。
@@ -146,7 +166,7 @@ CI生成的`sbom.cdx.json`来自`npm sbom --package-lock-only --sbom-format cycl
 - 汇总时核对两平台同提交源码 tar 字节一致，保留 Linux `USAGE.zh-CN.md` 与 mac `USAGE-macos.zh-CN.md`，重算一个覆盖两包、同提交源码及两份说明的 SHA256SUMS。`release.platformsTargeted` 和 `platformsExercised` 的并集决定检查器必需附件；target 不是已通过声明，最终资格以各平台精确提交 CI／解压运行报告为准。
 - `--phase draft` 要求草稿仍未公开、预发行标记正确、tag提交一致、该提交CI通过、两平台资产完整且校验和及包内提交绑定正确；公开审计门独立保留失败。未经本轮明确授权，不执行发布草稿、公开附件或标为 latest。
 
-## 自动更新发布物契约（开发源码）
+## 自动更新发布物契约（早期 Linux 开发源码）
 
 Linux x64 更新源固定为本仓库 GitHub Releases，使用 `Nozeli-<version>-linux-x64.tar.gz` 与 `SHA256SUMS.txt`；暂存包的 `RELEASE.json` 版本／平台／架构／提交须与精确 tag 一致，安装标记须 validated，包内须带真实二进制、renderer、更新帮助进程与解包worker。普通更新不调用系统 Node/npm/OMP、Bash、tar 命令或提权组件；归档依赖 `tar@7.5.22` 随程序分发。Pi 分支须同时保留随包 Node／Pi runtime 的完整闭包，不能以原 OMP 运行时替换。旧版缺少更新运行时的包不作不完整安装。
 

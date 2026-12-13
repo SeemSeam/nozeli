@@ -2,13 +2,14 @@ import './management-presentation.css';
 import {setActionButton} from './ui-actions.mjs';
 import {setUiHint,getUiHint} from './ui-tooltip.mjs';
 import { appendDrawingMaterial } from '../domain/drawing-delivery.mjs';
-import {createSessionStore,sessionMessages} from './session-store.mjs';
+import {createSessionStore,sessionMessages,visibleSessionEntries} from './session-store.mjs';
 import {createIdentityHydration,createProjectFiles,bindComposerDrafts} from './surface-identity-state.mjs';
 import {resolveConversationInput,conversationTargetReason} from './conversation-input-state.mjs';
 import {mountArchivePages as renderArchivePages} from './archive-pages.mjs';
 import {mountSessionTimeline} from './session-timeline.mjs';
 import {renderConfigurationNotice} from './configuration-notice.mjs';
-import {deviationHeld} from '../domain/work-deviation.mjs';
+import {deviationHeld,deviationPresentation} from '../domain/work-deviation.mjs';
+import {renderDeviationGate} from './work-deviation.mjs';
 import {mountFrontdeskRoutes,frontdeskRouteText} from './frontdesk-routes.mjs';
 import {mountSessionRuntimeControls} from './session-model-controls.mjs';
 import {renderTagMarkdown} from './tag-markdown.mjs';
@@ -19,10 +20,13 @@ import {renderMergeConstraintCard} from './merge-constraint.mjs';
 import {managedProgress} from './managed-progress.mjs';
 import {readFileAvailability,availabilityCaption} from './file-availability.mjs';
 import {mountManagedTodos} from './managed-todos.mjs';
-import {menuShortcut,mountContextMenu} from './context-menu.mjs';
-import {mountAttentionDialogue} from './attention-dialogue.mjs';
+import {mountContextMenu} from './context-menu.mjs';
+import {composerShortcutHint} from './conversation-composer-keys.mjs';
+import {mountAttentionDialogue,mountMergeConsentDialogue} from './attention-dialogue.mjs';
+import {sidebarScroller} from './sidebar-layout.mjs';
+import {submissionReceipt,mountSubmissionReceipt} from './managed-submission.mjs';
 import {mountManagedReview,flushManagedReviews,mountReviewDetail} from './managed-review.mjs';
-import {appendReviewFileIdentity,reviewDiffUnavailable} from './managed-review-files.mjs';
+import {mountReviewFiles} from './managed-review-files.mjs';
 import {reviewInlineAvailable} from './managed-review-availability.mjs';
 import './managed-agent-panel.css';
 import {mountProblemDecision} from './problem-decision.mjs';
@@ -135,7 +139,7 @@ export function mountManagedAgent({invoke,toast,openManaged,onMessages=()=>{},op
  let pendingConversation=null;
  let inputIdentityReason='正在核对输入归属…',inputEpoch=0;
  if(!scope||scope.role==='shell'||scope.role==='surface'&&scope.kind==='report')window.__workspaceOpenTodo=async id=>{await refresh();return openTodo(id);};
- if(scope?.role==='surface'&&scope.kind==='history')window.__workspaceOpenHistory=report=>report.artifactPath?openArtifact({objectId:report.objectId,relPath:report.artifactPath,sourceProject:report.projectId}):report.workerArchive?openWorkerArchive(report.workerArchive.work,report.workerArchive.archive):openHistory({objectId:report.objectId,revision:report.revision,workName:report.workName||report.title,kind:report.kind},report.version);
+ if(scope?.role==='surface'&&scope.kind==='history')window.__workspaceOpenHistory=report=>report.artifactPath?openArtifact({objectId:report.objectId,relPath:report.artifactPath,sourceProject:report.projectId}):report.workerArchive?openWorkerArchive(report.workerArchive.work,report.workerArchive.archive):openHistory({objectId:report.objectId,workId:report.workId,publicationNumber:report.publicationNumber,revision:report.revision,workName:report.workName||report.title,kind:report.kind},report.version);
  const sessionStore=createSessionStore();let historyPage=false,pageError='',timelineContext=null,contextKey='',pageRequest=0;
  let applyingTimeline=false;
  function applyTimeline(frame){applyingTimeline=true;try{sessionStore.apply(projectId,frame,{replace:true});}finally{applyingTimeline=false;}}
@@ -205,7 +209,7 @@ export function mountManagedAgent({invoke,toast,openManaged,onMessages=()=>{},op
  const requestInfo=document.createElement('section');requestInfo.id='managed-current-request';requestInfo.hidden=true;agentDetailsBody.append(requestInfo);
  const requestRecovery=document.createElement('section');requestRecovery.hidden=true;requestRecovery.setAttribute('aria-label','原请求核对');agentDetailsBody.append(requestRecovery);
  let recoverySelection=null;
- agentDetails.addEventListener('close',()=>{if(!agentDetails.open){recoverySelection=null;requestRecovery.hidden=true;requestRecovery.replaceChildren();}});
+ agentDetails.addEventListener('close',()=>{if(!agentDetails.open){closeRetainedProgress();recoverySelection=null;requestRecovery.hidden=true;requestRecovery.replaceChildren();}});
  const routeBox=document.createElement('section');routeBox.id='managed-frontdesk-routes';routeBox.hidden=true;routeBox.setAttribute('aria-label','前台去向决定');$('conversation-panel').insertBefore(routeBox,$('conversation'));
  const routeUI=mountFrontdeskRoutes({document,container:routeBox,invoke,refresh});
  let projectFilePaths=new Set(),fileAvailability=new Map(),availabilityKey=null,availabilityRequest=0;
@@ -215,22 +219,41 @@ export function mountManagedAgent({invoke,toast,openManaged,onMessages=()=>{},op
  const attentionDrafts=new Map();let attentionView=null;
  const problemDrafts=new Map();
 const mergePending=new Set(),mergeKeys=new Map(),mergeErrors=new Map();
-const constraintVersion=todo=>todo?.constraintVersion;
+function closureDecision(work,kind){
+ if(!work||work.closure?.phase==='complete')return null;
+ const todo=kind==='merge-constraint'?openMergeConstraintTodo(state,work.id):state.todos.find(t=>t.kind===kind&&t.workId===work.id&&t.status==='open');
+ if(!todo||todo.userActionable===false)return null;
+ // A strategy can be recorded before worker activation (revision 0); it is
+ // versioned independently of the task. A consent is for one exact revision.
+ if(kind==='merge-constraint'){
+  const constraint=work.mergeConstraint;
+  if(!Number.isSafeInteger(todo.constraintVersion)||todo.constraintVersion<1)return null;
+  if(constraint?constraint.mode!=='unresolved'||constraint.version!==todo.constraintVersion:todo.revision!==work.revision)return null;
+ }else if(todo.revision!==work.revision)return null;
+ return todo;
+}
+const mergeKey=(work,todo)=>JSON.stringify([projectId,generation,work.id,work.revision,todo.id,todo.constraintVersion]);
 function paintMergeConstraint(box,work,todo){
- renderMergeConstraintCard(box,{document,work,todo,pending:mergePending.has(projectId+':'+work.id),error:mergeErrors.get(projectId+':'+work.id)||'',choose:choice=>resolveMergeConstraint(work,todo,choice),...(workResultPublication(work)?{inspectReport:()=>openWorkReport(work.id)}:{})});
+ const key=mergeKey(work,todo);
+ renderMergeConstraintCard(box,{document,work,todo,pending:mergePending.has(key),error:mergeErrors.get(key)||'',choose:choice=>{
+  if(!agentDetails.open||!workInfo.contains(box)||workInfo.hidden||key!==mergeKey(work,todo))return;
+  return resolveMergeConstraint(work,todo,choice);
+ },...(workResultPublication(work)?{inspectReport:()=>openWorkReport(work.id)}:{})});
 }
 async function resolveMergeConstraint(work,todo,choice){
- const id=projectId,gen=generation,key=id+':'+work.id;
- if(!projectId||mergePending.has(key)||!Number.isSafeInteger(constraintVersion(todo)))return;
+ const id=projectId,gen=generation,key=mergeKey(work,todo);
+ const live=state.works.find(row=>row.id===work.id),decision=closureDecision(live,'merge-constraint');
+ if(!id||mergePending.has(key)||!decision||mergeKey(live,decision)!==key)return;
  if(choice==='never-commit'&&!window.confirm('确认禁止合入并保留此工作的原候选？\n以后合入需另行一次性批准。原报告、草稿与历史保留，不重开工作、不重放任务。'))return;
- const identity=JSON.stringify([id,work.id,todo.id,constraintVersion(todo),choice]),requestKey=mergeKeys.get(identity)||crypto.randomUUID();mergeKeys.set(identity,requestKey);
+ const identity=JSON.stringify([id,work.id,work.revision,todo.id,todo.constraintVersion,choice]),requestKey=mergeKeys.get(identity)||crypto.randomUUID();mergeKeys.set(identity,requestKey);
  mergePending.add(key);mergeErrors.delete(key);render();
  try{
-  const result=await call('merge.constraint',{workId:work.id,expectedVersion:constraintVersion(todo),decision:choice,requestKey},id);
+  const result=await call('merge.constraint',{workId:work.id,expectedVersion:todo.constraintVersion,decision:choice,requestKey},id);
+  if(id!==projectId||gen!==generation)return;
   if(result.workId!==work.id||result.status!==choice||!Number.isSafeInteger(result.version))throw Error('宿主未返回匹配的策略决定回执；请刷新核对原候选与收尾状态。');
   mergeKeys.delete(identity);await refresh();
  }catch(error){if(id===projectId&&gen===generation){mergeErrors.set(key,(error.code?error.code+'：':'')+error.message);try{await refresh();}catch{}}}
- finally{mergePending.delete(key);if(id===projectId&&gen===generation){render();for(const box of document.querySelectorAll('[data-merge-constraint-gate]')){const w=state.works.find(x=>x.id===box.dataset.mergeConstraintGate),t=w&&openMergeConstraintTodo(state,w.id);if(w&&t)paintMergeConstraint(box,w,t);else{box.replaceChildren();box.removeAttribute('data-merge-constraint-gate');const note=document.createElement('p');note.setAttribute('role','status');note.textContent='策略决定已记录；当前技术收尾：'+(w?.closure?.phase==='complete'?'已完成':w?.closure?.error||w?.closure?.phase||'请刷新查看');box.append(note);}}}}
+ finally{mergePending.delete(key);if(id===projectId&&gen===generation)render();}
 }
 function workResultPublication(work){
  if(!work)return null;
@@ -249,13 +272,37 @@ async function openWorkReport(workId){
  return openHistory({objectId:publication.objectId,workId:work.id,workName:work.name||'工作',revision:publication.revision??work.revision??1,kind:'result'});
 }
  function paintDeviation(box,work){
-  box.replaceChildren(Object.assign(document.createElement('p'),{textContent:work?.readOnly?'历史工作只读；原会话、报告和草稿保留。':'后台正在核对任务范围；原工作、来源输入、已有进展和草稿保留，不会自动扩大范围或重放。'}));
+  const decision=deviationPresentation(work),deviation=work?.deviation;
+  const signature=JSON.stringify([work?.id,deviation?.id,deviation?.version,work?.status,work?.readOnly]);
+  if(box.dataset.deviationSignature===signature)return;
+  box.dataset.deviationSignature=signature;
+  if(!decision?.held){renderDeviationGate(box,{document,work});return;}
+  const id=projectId,gen=generation;
+  const current=()=>id===projectId&&gen===generation&&box.isConnected&&state?.works.some(row=>row.id===work.id&&row.status==='paused'&&!row.readOnly&&row.revision===work.revision&&row.deviation?.id===deviation.id&&row.deviation.version===deviation.version);
+  const paint=(pending=false,error='')=>renderDeviationGate(box,{document,work,pending:pending||Boolean(work.readOnly)||work.status!=='paused',error,resolve});
+  const resolve=async action=>{
+   if(!current())return;
+   paint(true);
+   let errorMessage='';
+   try{
+    if(!await confirmDecision(action==='continue'?decision.sourceText:'将此输入交给主控重新规划？',action==='continue'?decision.continueLabel:'交给主控重新规划')||!current())return;
+    await call('deviation.resolve',{workId:work.id,deviationId:deviation.id,expectedRevision:work.revision,expectedVersion:deviation.version,action,requestKey:crypto.randomUUID()},id);
+    if(id===projectId&&gen===generation){await refresh();if(box.isConnected)paintDeviation(box,state?.works.find(row=>row.id===work.id));}
+   }catch(error){errorMessage=error.message;}
+   finally{if(current())paint(false,errorMessage);}
+  };
+  paint();
  }
  const toolbar=document.createElement('div');toolbar.id='managed-todo-context';toolbar.setAttribute('role','status');toolbar.hidden=true;agentDetailsBody.append(toolbar);
  const configurationNotice=document.createElement('p');configurationNotice.id='managed-configuration-notice';configurationNotice.setAttribute('role','status');configurationNotice.hidden=true;agentDetailsBody.prepend(configurationNotice);
  const button=(text,fn)=>{const b=document.createElement('button');b.type='button';b.textContent=text;b.onclick=()=>Promise.resolve(fn()).catch(e=>toast(e.message));return b;};
+ const sendReceipt=mountSubmissionReceipt({status:$('compose-status'),button,
+  snapshot:()=>({jobs:state?.jobs,entries:sessionStore.getSnapshot().entries}),
+  reload:async()=>{const source=projectId,gen=generation;await refresh();if(source===projectId&&gen===generation)await readTimeline();}
+ });
+ sessionStore.subscribe(sendReceipt.update);
  let backgroundSubmitting=false;
- const backgroundSubmit=button('后台任务',async()=>{
+ const backgroundSubmit=button('提交任务',async()=>{
   if(backgroundSubmitting||!ownsConversation||$('send-message').disabled)return;
   backgroundSubmitting=true;updateBackgroundSubmit();
   try{await window.__agentSend({background:true});}
@@ -264,37 +311,149 @@ async function openWorkReport(workId){
  backgroundSubmit.id='submit-background';backgroundSubmit.hidden=!ownsConversation;backgroundSubmit.disabled=true;
  $('send-message').before(backgroundSubmit);
  const waiting=document.createElement('section');waiting.className='managed-chat-waiting';waiting.hidden=true;waiting.setAttribute('aria-label','前台待发队列');
- const waitingError=document.createElement('p');waitingError.setAttribute('role','status');waitingError.hidden=true;if(ownsConversation)$('compose-form').before(waitingError);
+ const clarification=document.createElement('section');clarification.className='managed-frontdesk-clarification';clarification.hidden=true;
  if(ownsConversation){
+  $('conversation').insertBefore(clarification,$('reading-inbox'));
   $('compose-form').before(waiting);
-  const enter=menuShortcut('CmdOrCtrl')==='⌘'?'Return':'Enter';
-  $('composer').placeholder=`${enter} 发送 · Shift + ${enter} 换行 · Tab 排队 · Esc 后按 Tab 移焦`;
+  $('composer').placeholder=composerShortcutHint(true,true);
  }
- let waitingRead=0,waitingSignature='',waitingProject=null,waitingBusy=false;
- async function refreshWaiting(){
-  if(!ownsConversation)return;const source=projectId,ticket=++waitingRead;
-  if(waitingProject!==source){waitingProject=source;waitingSignature='';waiting.replaceChildren();waiting.hidden=true;}
-  if(!source||!active||fixtureMode||target!=='frontdesk'||viewed?.history){waiting.hidden=true;waitingError.hidden=true;return;}
-  let snapshot;try{snapshot=await call('chat.read',{},source);}catch(error){if(ticket===waitingRead&&source===projectId&&!waiting.hidden){waitingError.textContent='待发队列暂不可刷新；下方为上次读取。';waitingError.hidden=false;}return;}
-  if(ticket!==waitingRead||projectId!==source)return;
-  waitingError.hidden=true;
-  const items=snapshot.queueItems||[],total=snapshot.queued??items.length,signature=JSON.stringify([items,total,snapshot.canDispatch]);waiting.hidden=!items.length;if(signature===waitingSignature)return;waitingSignature=signature;
-  const focused=waiting.contains(document.activeElement),focusId=document.activeElement?.dataset.queueId;
-  waiting.replaceChildren();if(!items.length){if(focused)$('composer').focus({preventScroll:true});return;}
-  const act=async(method,args)=>{if(waitingBusy||projectId!==source||target!=='frontdesk'||viewed?.history)return;waitingBusy=true;try{await call('chat.'+method,args,source);await refreshWaiting();}finally{waitingBusy=false;}};
-  const heading=document.createElement('strong'),list=document.createElement('ol');heading.textContent='待发队列 · '+total+(total>items.length?'（显示前 '+items.length+' 条）':'');
-  for(const item of items){const row=document.createElement('li'),retract=button('撤回',()=>act('retract',{queueId:item.id}));retract.dataset.queueId=item.id;retract.setAttribute('aria-label','撤回：'+item.text);row.append((item.lane==='normal'?'普通':'下一回合')+'：'+item.text,retract);list.append(row);}
-  waiting.append(heading,list);if(snapshot.canDispatch===true)waiting.append(button('开始处理队列',()=>act('dispatch',{})));
-  if(focused)([...waiting.querySelectorAll('button')].find(b=>b.dataset.queueId===focusId)??waiting.querySelector('button')??$('composer')).focus({preventScroll:true});
+ const chatReasons={
+  CHAT_EFFECT_UNKNOWN:'上一回合的执行结果待核对。',CHAT_FAULT_PAUSED:'上一回合未送达，可发送新指令接续。',
+  PROJECT_STOPPING:'项目正在关闭。',PROJECT_OFFLINE:'项目离线。',FRONTDESK_CONTEXT_CLEAR_BUSY:'前台上下文正在清理。',
+  PI_HANDOFF_CONFIRMATION_REQUIRED:'会话接手等待确认。',STORAGE_RESULT_UNKNOWN:'宿主保存结果待核对。',
+  NATIVE_DRAFT_PENDING:'原生会话有未处理的草稿。',WORK_CONTROL_HELD:'原生会话正在被占用。',SERVICE_FAULT_HELD:'服务故障阻止前台继续。',
+ };
+ let frontdeskView=null,clarificationView=null,waitingSignature='';
+ const frontdeskVisible=()=>ownsConversation&&Boolean(projectId)&&active&&!fixtureMode&&target==='frontdesk'&&!viewed?.readOnly;
+ function clearFrontdeskUI(){
+  frontdeskView?.abort.abort();frontdeskView=null;clarificationView=null;waitingSignature='';
+  clarification.hidden=true;clarification.replaceChildren();waiting.hidden=true;waiting.replaceChildren();
+  if(ownsConversation)delete $('send-message').dataset.canQueue;
+ }
+ function liveFrontdeskAsk(requestedId){
+  const agent=state?.agents?.find(a=>a.target==='frontdesk'&&!a.closed&&!a.starting&&!a.restarting&&a.ownerId);
+  if(!agent)return null;
+  const asks=(agent.interactions||[]).filter(ask=>ask.id&&(ask.question??ask).method==='askDialog'&&ask.capability?.respond===true);
+  if(!asks.length)return null;
+  return state.todos?.find(todo=>{
+   const d=todo.destination;
+   return (!requestedId||todo.id===requestedId)&&todo.status==='open'&&!todo.interrupted&&d?.kind==='conversation'&&d.target==='frontdesk'&&d.ownerId===agent.ownerId&&d.threadId===agent.threadId&&d.question?.method==='askDialog'&&asks.some(ask=>ask.id===d.interactionId);
+  })??null;
+ }
+ function paintFrontdesk(requestedId){
+  if(!frontdeskVisible()){if(frontdeskView)clearFrontdeskUI();return;}
+  if(!frontdeskView)frontdeskView={abort:new AbortController(),skipped:null,skipping:false,busy:false};
+  const view=frontdeskView,id=projectId,gen=generation;
+  const current=()=>frontdeskView===view&&frontdeskVisible()&&id===projectId&&gen===generation;
+  const todo=liveFrontdeskAsk(requestedId||view.questionId)||liveFrontdeskAsk();
+  view.questionId=todo?.id;
+  const signature=todo?JSON.stringify([todo.id,todo.destination]):null;
+  if((clarificationView?.signature??null)!==signature){
+   clarificationView=null;clarification.replaceChildren();clarification.hidden=!todo;
+   if(todo){
+    const {ownerId,interactionId}=todo.destination;
+    const entry={signature,ui:null};clarificationView=entry;
+    const linked=()=>{const live=liveFrontdeskAsk(todo.id);return current()&&clarificationView===entry&&live?.id===todo.id&&live.destination.ownerId===ownerId&&live.destination.interactionId===interactionId;};
+    entry.ui=mountAttentionDialogue(clarification,{document,projectId:id,todo,invoke,current:linked,onRefresh:refresh,drafts:attentionDrafts,meta:{sourceName:'前台'},skipClarification:async()=>{
+     if(!await confirmDecision('跳过后，前台会解除对这个问题的等待。输入框中的草稿和材料会保留。','跳过前台提问',{confirmLabel:'跳过问题',signal:view.abort.signal}))return false;
+     if(!linked())throw Error('原问题或前台会话已变化，请刷新核对。');
+     view.skipping=true;
+     try{
+      const receipt=await call('chat.clarification',{ownerId,interactionId},id);
+      if(receipt?.accepted!==true)throw Error('宿主未确认跳过此问题。');
+      if(current()){view.skipped=interactionId;paintFrontdesk();}
+     }finally{view.skipping=false;}
+     return true;
+    }});
+   }
+  }else if(todo)clarificationView?.ui.update(todo);
+
+  const chat=state?.frontdeskChat;
+  const items=chat?.queueItems||[],total=chat?.queued??items.length,recovery=chat?.recovery;
+  const reasons=[...new Set([...(chat?.reasons||[]),...(chat?.fault?[chat.fault]:[])])];
+  const delivery=chat?.activeStatus==='delivered'?'当前输入已送达前台。':chat?.activeStatus==='dispatching'?'当前输入正在送达前台。':'';
+  const status=[todo?'前台正在等待回答。':'',...reasons.map(code=>chatReasons[code]||'宿主暂缓处理（'+code+'）。'),delivery].filter(Boolean).join(' ');
+  const nextSignature=JSON.stringify([items,total,chat?.canDispatch,chat?.canQueue,chat?.canSend,status,recovery?.jobId,view.skipped,view.busy]);
+  const focused=waiting.contains(document.activeElement),focusId=document.activeElement?.dataset.queueId,actionId=document.activeElement?.id;
+  waiting.hidden=!total&&!status&&!recovery?.jobId&&!view.skipped;
+  if(nextSignature===waitingSignature)return;
+  waitingSignature=nextSignature;waiting.replaceChildren();
+  const act=async(method,args={})=>{
+   if(!current()||view.busy)return;
+   view.busy=true;paintFrontdesk();
+   try{await call('chat.'+method,args,id);}
+   finally{
+    if(current())await refresh().catch(error=>toast('前台状态刷新失败：'+error.message));
+    view.busy=false;if(current())paintFrontdesk();
+   }
+  };
+  if(status||view.skipped||total){
+   const note=document.createElement('p');note.setAttribute('role','status');
+   note.textContent=[status,chat?.canQueue&&!chat.canSend?'可按 Tab 登记到队列。':'',view.skipped?'已跳过前台提问。发送当前草稿时会再次确认。':'',total?'待发队列 · '+total+(total>items.length?'（显示前 '+items.length+' 条）':''):''].filter(Boolean).join(' ');
+   waiting.append(note);
+  }
+  if(recovery?.jobId){
+   const recover=button('确认并恢复前台队列',async()=>{
+    if(!current()||view.busy||state?.frontdeskChat?.recovery?.jobId!==recovery.jobId)return;
+    if(!await confirmDecision('上一回合的结果未知。确认后保留原回合与记录，恢复处理尚未送达的队列。','恢复前台队列',{confirmLabel:'确认恢复',signal:view.abort.signal}))return;
+    if(current()&&state?.frontdeskChat?.recovery?.jobId===recovery.jobId)await act('recover',{jobId:recovery.jobId});
+   });
+   recover.id='frontdesk-recover';recover.disabled=view.busy;waiting.append(recover);
+  }
+  if(items.length){
+   const list=document.createElement('ol');
+   for(const item of items){
+    const row=document.createElement('li');
+    row.textContent=(item.lane==='normal'?'普通：':item.lane==='next'?'下一回合：':'')+item.text;
+    if(item.retractable!==false){
+     const retract=button('撤回',()=>act('retract',{queueId:item.id}));
+     retract.disabled=view.busy;retract.dataset.queueId=item.id;retract.setAttribute('aria-label','撤回：'+item.text);row.append(retract);
+    }
+    list.append(row);
+   }
+   waiting.append(list);
+  }
+  if(chat?.canDispatch===true){const dispatch=button('开始处理队列',()=>act('dispatch'));dispatch.disabled=view.busy;waiting.append(dispatch);}
+  if(focused)([...waiting.querySelectorAll('button:not(:disabled)')].find(b=>focusId?b.dataset.queueId===focusId:actionId&&b.id===actionId)??waiting.querySelector('button:not(:disabled)')??$('composer')).focus({preventScroll:true});
  }
  function updateBackgroundSubmit(){
   backgroundSubmit.disabled=!ownsConversation||backgroundSubmitting||$('send-message').disabled;
-  backgroundSubmit.textContent=backgroundSubmitting?'正在提交…':'后台任务';
-  backgroundSubmit.title=backgroundSubmitting?'正在等待宿主接收；草稿与材料尚未清除。':$('send-message').disabled?getUiHint($('send-message')):'将当前要求和材料直接交给主控创建后台任务，不先发送给前台。';
+  backgroundSubmit.textContent=backgroundSubmitting?'正在提交…':'提交任务';
+  backgroundSubmit.title=backgroundSubmitting?'正在等待接收。':$('send-message').disabled?getUiHint($('send-message')):'直接交后台执行，不先发送给前台。';
  }
  const collaboration=mountCollaborationStatus({root:$('conversation-panel')??$('conversation'),after:$('compose-form'),call,current:()=>ownsConversation&&active&&!fixtureMode&&!viewed?.history?{projectId,target}:null,onSelect:select,toast});
  const controlContext=()=>({projectId,generation});
- const workControl=mountWorkControl({call,current:controlContext,toast});
+ const workControl=mountWorkControl({call,current:controlContext,toast,onInspect:inspectControlOutcome});
+ async function inspectControlOutcome(selection,result){
+  const source=projectId,gen=generation;
+  await refresh();if(source!==projectId||gen!==generation)return;
+  const {workId,jobId}=selection,{reason,kind}=result.executionDisposition;
+  const record=managedWorkRecords(state).find(row=>workId?row.workId===workId:row.jobIds?.includes(jobId));
+  const work=state.works.find(w=>w.id===workId);
+  if(workId&&work?.revision!==result.workRevision)throw Error('任务版本已变化，请重新核对。');
+  if(reason==='service-fault-held'){
+   if(!record)throw Error('原任务已变化，请重新核对故障范围。');
+   await serviceFaults.refresh();if(source===projectId&&gen===generation)serviceFaults.open({record});
+   return;
+  }
+  if(!workId){if(!record)throw Error('原请求已变化，请重新核对。');return record.workId?inspectWork(record.workId):inspectRequest(record);}
+  if(kind==='review'&&work.status==='review'&&workResultPublication(work))return openWorkReport(workId);
+  if(reason==='deviation'&&deviationHeld(work))return showOriginalTask(workId);
+  if(reason==='open-decision'){
+   const pending=state.todos.filter(t=>t.status==='open'&&t.workId===workId&&['permission','problem','merge-constraint','merge-consent'].includes(t.kind));
+   const duties=managedReviewTodos(state);
+   const item=pending.find(t=>currentProblem(t)||['merge-constraint','merge-consent'].includes(t.kind)||duties.some(row=>row.id===t.id));
+   if(item)return openTodo(item.id);
+   return showOriginalTask(workId);
+  }
+  if(kind==='needs-reconciliation')return inspectRetainedProgress(workId);
+  inspectWork(workId);
+ }
+ async function showOriginalTask(workId){
+  const opened=await invoke('workspace.reviewDiscussion.workShow',{projectId,workId});
+  if(!opened.ok||!opened.value?.shown)throw Error(opened.error?.message||'任务对话未打开，请重试。');
+  return opened;
+ }
  const serviceFaults=mountServiceFaults({root:document.querySelector('.topbar'),invoke,current:()=>!scope||scope.role==='shell'?controlContext():null,onChange:()=>{if(active&&state)render();}});
  // 单层导航：从连接页进入故障页先关闭本模态；返回时恢复连接页与原入口焦点，不再叠两层管理模态。
  const faultDetails=button('服务故障与记录',()=>{const fromConnection=agentDetails.open,id=projectId;if(fromConnection)agentDetails.close();serviceFaults.open({onClosed:fromConnection?()=>{if(id===projectId&&!agentDetails.open){agentDetails.showModal();faultDetails.focus();}}:null});});agentDetailsBody.append(faultDetails);
@@ -475,9 +634,22 @@ let coldRecoveryContext=null;
    for(const archive of work.threadArchive||[]){const read=button('查看原会话来源档案（只读）',()=>openWorkerArchive(work,archive));read.dataset.workerHistory=archive.id;workerRecovery.append(read);}
   }
  }
+ function validateRecoveryReceipt(result,todo,requestKey){
+  if(typeof result?.accepted!=='boolean'||todo.kind==='recovery'&&(result.requestKey!==requestKey||result.todoId!==todo.id||result.workId!==todo.workId||result.revision!==todo.revision||result.sourceJob!==todo.sourceJobId||result.accepted&&(result.status!=='inspection-required'||result.automaticReplay!==false)))throw Error('本次核查结果待核对，未自动重试。');
+ }
  const todoUI=mountManagedTodos({document,invoke,toast,openTodo,refresh,
   viewWork:id=>inspectWork(id),
-  recover:async(todo,id)=>{const gen=generation;if(id!==projectId)return;const w=state.works.find(w=>w.id===todo.workId),reason=recoveryReason(todo,w);if(reason)throw Error(reason);const result=await call(todo.kind==='git'?'git.retry':'recovery.resolve',{todoId:todo.id,workId:w.id,revision:todo.revision,sourceJob:todo.sourceJobId,requestKey:crypto.randomUUID()},id);if(!result.accepted)throw Error(result.error?.message||'恢复未受理');if(id!==projectId||gen!==generation)return;await refresh();if(id!==projectId||gen!==generation)return;if(todo.kind==='recovery'){inspectWork(w.id);toast('已打开任务概览核查，未接入Worker对话、未重放执行。');}}
+  recover:async(todo,id)=>{
+   const gen=generation;if(id!==projectId)return;
+   const w=state.works.find(w=>w.id===todo.workId),reason=recoveryReason(todo,w);if(reason)throw Error(reason);
+   const requestKey=crypto.randomUUID();
+   const result=await call(todo.kind==='git'?'git.retry':'recovery.resolve',{todoId:todo.id,workId:w.id,revision:todo.revision,sourceJob:todo.sourceJobId,requestKey},id);
+   if(id!==projectId||gen!==generation)return;
+   validateRecoveryReceipt(result,todo,requestKey);
+   if(!result.accepted)throw Error(result.error?.message||'核查未受理');
+   await refresh();if(id!==projectId||gen!==generation)return;
+   if(todo.kind==='recovery')inspectRetainedProgress(w.id);
+  }
  });
  document.addEventListener('nozeli-attention-read-change',event=>{if(event.detail?.projectId===projectId&&active&&state)render();});
  const relayedPresentations=new Set();
@@ -621,13 +793,11 @@ let coldRecoveryContext=null;
    const files=new Map((result.files||[]).map(file=>[file.relPath,file]));for(const file of metadata?.files||[])files.set(file.relPath,{...files.get(file.relPath),...file});
    if(metadata?.metadataState!=='verified'||metadata.metadataError)note('文件修改类型或人工稿状态未完全核实'+(metadata?.metadataError?'：'+metadata.metadataError:'；不会以当前项目文件替代。'));
    if(!files.size)note('本报告没有单独交付成果文件。');
-   for(const file of files.values()){
-    const row=document.createElement('div');row.className='managed-review-file-header';const name=document.createElement('strong');name.textContent=file.relPath;row.append(name);
-    const detail=document.createElement('span');detail.textContent=[{added:'新增',modified:'修改',removed:'删除',renamed:'重命名',copied:'复制','type-changed':'类型变化',unchanged:'未修改',unknown:'修改类型未核实'}[file.change]||'修改类型未核实',file.draftRevision>0&&file.draftDigest?'有已保存人工稿（不含在冻结交付 Diff 中）':''].filter(Boolean).join(' · ');row.append(detail);
-    const contentLink=(label,action)=>{const a=document.createElement('a');a.href='#report-artifact';a.textContent=label;a.onclick=event=>{event.preventDefault();if(current())void reportEndAction(doc,{action,relPath:file.relPath}).catch(error=>reportFailure(error.message));};return a;};
-    row.append(contentLink('查看成果','file'),contentLink(file.binary?'冻结版本信息':'冻结交付 Diff','diff'));section.append(row);
-    if(file.baselineUnavailable)note('冻结基线不可用，不以当前项目文件或空文本替代。');if(file.binary)note('二进制文件不支持文本比较，可查看冻结版本信息。');if(file.availability&&file.availability!=='available')note('预览不可用：'+(file.reason||file.availability));
-   }
+   if(files.size)mountReviewFiles(section,{
+    openMaterial:file=>current()&&reportEndAction(doc,{action:'file',relPath:file.relPath}),
+    openFile:file=>current()&&reportEndAction(doc,{action:'diff',relPath:file.relPath}),
+    onError:error=>{if(current())reportFailure(error.message);}
+   }).update([...files.values()]);
    note('相关方法：未单独提供已分类的方法材料；以报告原文及冻结引用为准。');note('相关数据：未单独提供已分类的数据材料；以报告原文及冻结引用为准。');note('冻结交付 Diff 为冻结输入 → 本次发布候选，不包含人工改稿。');
    if(metadata?.references?.length){const label=document.createElement('h4');label.textContent='报告已有冻结引用（未分类）';section.append(label);for(const ref of metadata.references)note(ref.href||ref.relPath||ref.url||ref.id);}
    const details=document.createElement('a');details.href='#report-details';details.textContent='版本与技术详情';details.onclick=event=>{event.preventDefault();if(current())void reportEndAction(doc,{action:'details'}).catch(error=>reportFailure(error.message));};section.append(details);
@@ -640,7 +810,7 @@ let coldRecoveryContext=null;
  const categoryIds=['active','ended',...extraCategories.map(item=>item.id)];
  const categoryKey=()=> 'nozeli:work-category:'+projectId;
  function currentCategory(){let saved=categoryByProject.get(projectId);if(!saved){try{saved=localStorage.getItem(categoryKey());}catch{}saved??=scope?.viewState?.workCategory;}return categoryIds.includes(saved)?saved:'active';}
- function setCategory(category){if(!projectId||!categoryIds.includes(category))return;categoryScroll.set(projectId+':'+currentCategory(),$('work-items').scrollTop);categoryByProject.set(projectId,category);try{localStorage.setItem(categoryKey(),category);}catch{}if(scope)scope.viewState={...scope.viewState,workCategory:category};render();$('work-items').scrollTop=categoryScroll.get(projectId+':'+category)||0;}
+ function setCategory(category){if(!projectId||!categoryIds.includes(category))return;const scroller=sidebarScroller($('work-items'));categoryScroll.set(projectId+':'+currentCategory(),scroller.scrollTop);categoryByProject.set(projectId,category);try{localStorage.setItem(categoryKey(),category);}catch{}if(scope)scope.viewState={...scope.viewState,workCategory:category};render();scroller.scrollTop=categoryScroll.get(projectId+':'+category)||0;}
  for(const filter of document.querySelectorAll('[data-managed-category]'))filter.addEventListener('click',()=>setCategory(filter.dataset.managedCategory));
  const categoryMore=$('managed-work-category-more'),categoryMenu=mountContextMenu({id:'managed-work-filter-menu',label:'更多工作分类',onOpen:()=>categoryMore.setAttribute('aria-expanded','true'),onClose:()=>categoryMore.setAttribute('aria-expanded','false')});
  categoryMore.onclick=()=>{if(!projectId)return;const source=projectId,gen=generation;categoryMenu.open([...extraCategories.map(item=>({id:'filter-'+item.id,label:item.label,checked:currentCategory()===item.id})),{separator:true},{notice:workQuotaText},{notice:'待审、暂停或结束处理未完成的任务仍可能占用名额。'}],{anchor:categoryMore.getBoundingClientRect(),focus:categoryMore,run:id=>{if(source===projectId&&gen===generation)setCategory(id.slice('filter-'.length));}});};
@@ -709,23 +879,47 @@ let coldRecoveryContext=null;
    onResult(result);toast(result.effectUnknown?'请求已撤销；执行效果仍未知。':'请求已撤销。');await refresh();
   }finally{withdrawingRequest=false;}
  }
- let retainedDialog=null,retainedView=null;
- function closeRetainedProgress(){retainedView?.close();retainedView=null;if(retainedDialog){const old=retainedDialog;retainedDialog=null;if(old.open)old.close();old.remove();}}
- function inspectRetainedProgress(workId){
-  const work=state?.works.find(work=>work.id===workId);if(!work)return;
-  closeRetainedProgress();if(agentDetails.open)agentDetails.close();
-  const source=projectId,gen=generation,dialog=document.createElement('dialog'),body=document.createElement('section'),title=document.createElement('h2');
-  dialog.className='managed-report-dialog';dialog.dataset.retainedProgressDialog=workId;dialog.setAttribute('aria-label',(work.name||'任务')+' · 保留进展');title.textContent=(work.name||'任务')+' · 保留进展';
- const close=button('关闭',()=>closeRetainedProgress());setActionButton(close,'close-view',{label:'关闭'});dialog.append(title,body,close);document.body.append(dialog);retainedDialog=dialog;
-  const current=()=>source===projectId&&gen===generation&&retainedDialog===dialog;
-  const route=async action=>{if(!current())return;closeRetainedProgress();try{await action();}catch(error){toast('保留内容未改变：'+error.message);}};
-  retainedView=mountWorkProgress({root:body,document,loadProgress:async()=>{const value=await call('work.progress.read',{workId},source);if(!current())throw Error('项目已变化，请重新进入原任务');return value;},
-   onReturnReading:()=>{if(current())closeRetainedProgress();},
-   onOpenReport:pub=>route(async()=>{const todo=state?.todos.find(todo=>todo.workId===workId&&todo.objectId===pub.objectId);if(todo)return openTodo(todo.id);const opened=await openManaged({id:pub.objectId,objectId:pub.objectId,workId,projectId:source,title:(work.name||'任务')+' · 保留报告',text:'',isCurrent:()=>source===projectId});if(opened?.ok===false)throw Error(opened.error?.message||'报告未打开');}),
-   onOpenFile:(pub,file)=>route(()=>openArtifact({objectId:pub.objectId,relPath:file.relPath,sourceProject:source})),
-   onCopyText:async text=>{if(!current())throw Error('项目已变化，未复制其他任务内容');const result=await invoke('document.clipboard',{action:'write',text});if(!result.ok)throw Error(result.error?.message||'复制失败');}
+ let retainedView=null;
+ function closeRetainedProgress(){
+  retainedView?.close();retainedView=null;
+  const section=workInfo.querySelector('[data-work-progress-section]');if(section)section.open=false;
+ }
+ function progressDetails(work,expanded){
+  const source=projectId,gen=generation,workId=work.id,section=document.createElement('details'),summary=document.createElement('summary');
+  section.dataset.workProgressSection=workId;summary.dataset.workRetainedProgress=workId;summary.textContent='查看保留进展';section.append(summary);
+  const current=()=>source===projectId&&gen===generation&&agentDetails.open&&agentDetails.dataset.mode==='work'&&workInfo.dataset.workId===workId&&workInfo.contains(section)&&section.open;
+  section.addEventListener('toggle',()=>{
+   if(!workInfo.contains(section))return;
+   if(!current()){closeRetainedProgress();return;}
+   if(retainedView)return;
+   retainedView=mountWorkProgress({root:section,document,
+    loadProgress:async()=>{
+     const value=await call('work.progress.read',{workId},source);
+     if(!current()||value.projectId!==source||value.workId!==workId||value.work.revision!==work.revision)throw Error('任务版本已变化，请重新打开概览。');
+     return value;
+    },
+    onOpenReport:async pub=>{
+     if(!current())return;
+     const todo=state.todos.findLast(t=>t.workId===workId&&t.objectId===pub.objectId&&t.kind===pub.kind&&t.revision===pub.revision);
+     agentDetails.close();
+     try{
+      if(todo&&pub.kind==='result'&&managedInboxTodos(state).some(row=>row.id===todo.id))return await openTodo(todo.id);
+      if(todo&&currentProblem(todo))return await openTodo(todo.id);
+      await openHistory({objectId:pub.objectId,workId,workName:work.name||'任务',revision:pub.revision,kind:pub.kind,publicationNumber:pub.publicationNumber});
+     }catch(error){if(source===projectId&&gen===generation)toast('保留内容未改变：'+error.message);}
+    },
+    onCopyText:async text=>{if(!current())throw Error('任务已变化，未复制');const result=await invoke('document.clipboard',{action:'write',text});if(!result.ok)throw Error(result.error?.message||'复制失败');}
+   });
   });
-  dialog.addEventListener('cancel',event=>{event.preventDefault();closeRetainedProgress();});dialog.showModal();close.focus();
+  section.open=expanded;return section;
+ }
+ function currentProblem(todo){
+  return todo.kind==='problem'&&todo.status==='open'&&state.works.some(work=>work.id===todo.workId&&work.status==='paused'&&work.problem?.objectId===todo.objectId&&work.revision===todo.revision);
+ }
+ function inspectRetainedProgress(workId){
+  inspectWork(workId);
+  const section=workInfo.querySelector('[data-work-progress-section]');if(section?.dataset.workProgressSection!==workId)return;
+  section.open=true;section.querySelector('summary').focus();
  }
  window.addEventListener('nozeli-project-change',closeRetainedProgress);window.addEventListener('pagehide',closeRetainedProgress);
  async function openWorkMenu(row,event){
@@ -752,7 +946,7 @@ let coldRecoveryContext=null;
   if(work)items.push({id:'progress',label:'查看保留进展'});
   if(job)items.push({id:'reconcile',label:'核对原请求'});
   if(unconfirmed)items.push({notice:'控制能力未确认'});
-  for(const [action,key,label] of [['pause','pause','暂停后续调度…'],['stop-current','stopCurrent','停止当前执行…'],['resume','resume','恢复调度…']]){
+  for(const [action,key,label] of [['pause','pause','暂停后续调度…'],['stop-current','stopCurrent','停止当前回合…'],['resume','resume','恢复调度…']]){
    if(capability?.[key]?.allowed===true)items.push({id:'control-'+action,label});
   }
   if(withdrawal?.canWithdraw)items.push({separator:true},{id:'withdraw',label:'撤销请求…'});
@@ -797,11 +991,13 @@ let coldRecoveryContext=null;
  function lockHistory(){
   const locked=Boolean(viewed?.history);document.body.dataset.managedHistory=String(locked);$('compose-form').inert=locked;
   if(locked)frontdeskSkills?.hide();
+  if(locked)clearFrontdeskUI();
   if(locked){$('composer').disabled=true;$('send-message').disabled=true;setUiHint($('send-message'),'当前历史内容只读，请返回原对话后发送。');toolbar.hidden=false;toolbar.replaceChildren();toolbar.textContent=viewed.historyLabel+' · 只读，不发送或处理任务';toolbar.append(button('返回原对话',leaveHistory));}
   updateBackgroundSubmit();
  }
  async function openHistory(item,version){
-  const saved=await flushManagedReviews();if(!saved.ok){toast(saved.error.message);return;}
+  const source=projectId,epoch=generation;
+  const saved=await flushManagedReviews();if(source!==projectId||epoch!==generation)return;if(!saved.ok){toast(saved.error.message);return;}
   // A list refresh invalidates a selected history version, not an unrelated todo.
   const id=projectId,gen=generation,request=++reportRequest,listRequest=historySelectionRequest,current=()=>id===projectId&&gen===generation&&request===reportRequest&&listRequest===historySelectionRequest;
   const result=await invoke('managed.history.read',{projectId:id,objectId:item.objectId,version}).catch(error=>({ok:false,error:{message:error.message}}));if(!current())return;
@@ -809,7 +1005,7 @@ let coldRecoveryContext=null;
   if(result.ok&&(result.value.projectId!==id||result.value.objectId!==item.objectId||version!==undefined&&result.value.version!==version))return;
   const resolvedVersion=result.ok?result.value.version:version;
   const title=item.workName+' · '+(item.publicationNumber?'报告 V'+item.publicationNumber:'工作修订 '+item.revision)+(item.kind==='problem'?' · 问题':'')+'（历史）';
-  const opened=await openManaged({id:'history:'+item.objectId,projectId:id,objectId:item.objectId,title,text:result.ok&&result.value.report.format==='html-static'?'静态 HTML 报告':text,revision:item.revision,publicationNumber:item.publicationNumber,workName:item.workName,kind:item.kind,version:resolvedVersion,report:result.ok?result.value.report:null,history:true,historyMode:result.ok?result.value.mode:historyMode,historyError:!result.ok,isCurrent:current});if(opened?.ok===false||!current()||scope?.kind!=='history')return;
+  const opened=await openManaged({id:'history:'+item.objectId,projectId:id,workId:item.workId,objectId:item.objectId,title,text:result.ok&&result.value.report.format==='html-static'?'静态 HTML 报告':text,revision:item.revision,publicationNumber:item.publicationNumber,workName:item.workName,kind:item.kind,version:resolvedVersion,report:result.ok?result.value.report:null,history:true,historyMode:result.ok?result.value.mode:historyMode,historyError:!result.ok,isCurrent:current});if(opened?.ok===false||!current()||scope?.kind!=='history')return;
  if(agentDetails.open)agentDetails.close();viewed={history:true,readOnly:true,historyLabel:title};lockHistory();$('managed-doc').replaceChildren();
   let artifactFiles=[];if(result.ok){try{const listed=await call('artifact.list',{objectId:item.objectId},id);if(!current())return;artifactFiles=listed.files;}catch(error){toast('成果快照列表不可用：'+error.message);}}
   reportDocument={projectId:id,objectId:item.objectId,title,revision:item.revision,publicationNumber:item.publicationNumber,workId:item.workId,version:resolvedVersion,report:result.value?.report,verified:result.ok,historical:true,kind:item.kind,error:result.error?.message};disposition=null;
@@ -818,6 +1014,7 @@ let coldRecoveryContext=null;
  else renderTagMarkdown(body,text,{filePaths:new Set(artifactFiles.map(f=>f.relPath)),onFile:t=>openArtifact({objectId:item.objectId,...t,sourceProject:id}),onExternal:url=>openExternal?.(url)});
   if(reportDocument.view){await reportDocument.view.ready;if(!current())return;}
   if(result.ok&&!reportDocument.view)await appendFrozenArtifacts(body,item.objectId,id,current);
+  if(!current())return;
   if(result.ok&&item.kind==='result')await appendReview($('managed-doc'),reportDocument);
  if(!reportDocument.review){const footer=document.createElement('div');footer.id='managed-result-actions';const status=document.createElement('p');status.dataset.reportState='';status.textContent='历史版本 · '+(item.publicationNumber?'报告 V'+item.publicationNumber:'工作修订 '+item.revision);footer.append(status);$('managed-doc').append(footer);}
   if(item.kind==='result'){const notice=document.createElement('p');notice.className='managed-report-state';notice.dataset.reportState='';notice.textContent='历史阅读 · '+(item.publicationNumber?'报告 V'+item.publicationNumber:'工作修订 '+item.revision);appendLatestReview(notice,reportDocument,current);$('managed-doc').prepend(notice);}
@@ -830,13 +1027,13 @@ let coldRecoveryContext=null;
  const sourceSubmit=button('提交此引用到后台',async()=>{if(!sourceMessage)return;const id=projectId,source=sourceMessage,key=sourceBox.dataset.requestKey;sourceSubmit.disabled=true;try{const receipt=await call('message.task',{messageId:source,text:sourceGoal.value,requestKey:key},id);if(id===projectId&&source===sourceMessage){await refresh();if(id===projectId&&source===sourceMessage){sourceMessage=null;sourceBox.hidden=true;sourceGoal.value='';$('compose-status').textContent=receipt.transferring?'转交已接收，等待前台停稳；原输入草稿仍保留':'引用已交后台，原输入草稿仍保留';document.dispatchEvent(new CustomEvent('nozeli-reveal-work-sidebar'));}}}finally{sourceSubmit.disabled=false;}});
  sourceBox.append(sourceLabel,sourceGoal,sourceSubmit,button('移除引用',()=>{sourceMessage=null;sourceBox.hidden=true;sourceGoal.value='';}));$('compose-form').before(sourceBox);
  const name=t=>labels[t]||state?.works.find(w=>w.id===t)?.name||'工作 Agent';
-function show(activeValue){active=activeValue;toolbar.hidden=true;if(!active){permissionView=null;if(permissionSlot){permissionSlot.hidden=true;permissionSlot.replaceChildren();delete permissionSlot.dataset.conversationPermission;}identityNotice.hidden=true;identityNotice.replaceChildren();sessionRecoveryError='';residentStatus=null;coldRecoveryState=null;residentRecovery.hidden=true;residentRecovery.replaceChildren();workerRecovery.hidden=true;workerRecovery.replaceChildren();workerRecoverySignature=null;progressBox.hidden=true;closureBox.hidden=true;closureBox.replaceChildren();closureSignature=null;}document.body.dataset.managedAgents=String(active);}
+  function show(activeValue){active=activeValue;toolbar.hidden=true;if(!active){clearFrontdeskUI();permissionView=null;if(permissionSlot){permissionSlot.hidden=true;permissionSlot.replaceChildren();delete permissionSlot.dataset.conversationPermission;}identityNotice.hidden=true;identityNotice.replaceChildren();sessionRecoveryError='';residentStatus=null;coldRecoveryState=null;residentRecovery.hidden=true;residentRecovery.replaceChildren();workerRecovery.hidden=true;workerRecovery.replaceChildren();workerRecoverySignature=null;progressBox.hidden=true;closureBox.hidden=true;closureBox.replaceChildren();closureSignature=null;}document.body.dataset.managedAgents=String(active);}
  function remember(){if(ownsConversation&&projectId)captureInput();}
  function select(t){if(t&&t!=='frontdesk'){if(state?.works.some(work=>work.id===t))return inspectWork(t);window.dispatchEvent(new Event('nozeli-agent-details'));return;}if(!ownsConversation)return invoke('workspace.control',{type:'conversation-action',projectId,action:'select',target:'frontdesk'});remember();inputEpoch++;inputIdentityReason='';sessionRecoveryError='';target='frontdesk';if(scope)scope.viewState={...scope.viewState,conversationInput:{projectId,target:'frontdesk'}};viewed=null;$('composer').value=drafts.get(projectId+':frontdesk')??state?.drafts?.frontdesk??'';window.__composerMaterials?.restore(scope?.viewState?.conversationMaterials?.frontdesk,{projectId,target:'frontdesk'});captureInput();lockHistory();render();const detail={projectId};document.dispatchEvent(new CustomEvent('nozeli-conversation-input-change',{detail}));void detail.persist?.catch(error=>toast('输入归属保存失败：'+error.message));}
  function render(){
   frontdeskSkills?.refresh();
   if(fixtureMode){if(state)todoUI.render(state,projectId);updateReviewActions();return;}
-  if(!active||!state)return;
+  if(!active||!state){clearFrontdeskUI();return;}
   if(ownsConversation)collaboration.update({model:true});
   clearFrontdeskContext.disabled=clearingFrontdesk||!ready||target!=='frontdesk'||Boolean(viewed?.history)||state.busyTargets?.includes('frontdesk');
   renderConfigurationNotice(configurationNotice,state.agents||[]);
@@ -861,15 +1058,28 @@ function show(activeValue){active=activeValue;toolbar.hidden=true;if(!active){pe
   const lifecycle=selectedSession();
   runtimeControls.update({active,ownsConversation,projectId,history:Boolean(viewed?.history)});
   $('ai-status').textContent=`${name(target)} · ${lifecycle.reason||progress.requests[0]?.text||'已就绪'} · ${progress.summary}`;$('ai-status').dataset.state=lifecycle.state;
-  const canSend=lifecycle.canSend||lifecycle.state==='ready';$('selection-explain').disabled=!canSend;
-  $('composer').disabled=Boolean(viewed?.readOnly);$('send-message').disabled=!canSend;setUiHint($('send-message'),canSend?'发送（Enter）':lifecycle.reason);
+  const lifecycleReady=Boolean(lifecycle.canSend||lifecycle.state==='ready'),chat=state.frontdeskChat;
+  const canSend=lifecycleReady&&chat?.canSend!==false,canQueue=lifecycleReady&&chat?.canQueue!==false;
+  $('selection-explain').disabled=!canSend;
+  $('composer').disabled=Boolean(viewed?.readOnly);$('send-message').disabled=!canSend;
+  if(ownsConversation)$('send-message').dataset.canQueue=String(canQueue);
+  const hold=(chat?.reasons||[]).map(code=>chatReasons[code]||code).join(' ');
+  setUiHint($('send-message'),canSend?'发送（Enter）':lifecycleReady?hold||'宿主暂缓发送。':lifecycle.reason);
   updateBackgroundSubmit();
-  void refreshWaiting();
+  paintFrontdesk();
   if(viewed?.readOnly){const back=button('回到前台讨论',()=>{select('frontdesk');$('composer').disabled=false;});toolbar.append(back);}
   updateReviewActions();
   lockHistory();
- const closing=state.works.filter(w=>w.status==='closing'&&(target==='frontdesk'||target==='orchestrator'||target===w.id)),closureKey=JSON.stringify(closing.map(w=>[w.id,w.outcome,w.closure]));
- if(closureKey!==closureSignature){closureSignature=closureKey;closureBox.replaceChildren();for(const w of closing){const title=document.createElement('h3');title.textContent=w.name||'工作收尾';closureBox.append(title);renderClosureStatus(closureBox,w);const constraint=openMergeConstraintTodo(state,w.id);if(constraint){const choose=button('处理合入策略决定',()=>openTodo(constraint.id));closureBox.append(choose);}}}
+ if(ownsConversation)sendReceipt.update();
+ const closing=state.works.filter(w=>w.status==='closing'&&(target==='frontdesk'||target==='orchestrator'||target===w.id)),closureKey=JSON.stringify(closing.map(w=>[w.id,w.revision,w.outcome,w.closure,closureDecision(w,'merge-constraint'),closureDecision(w,'merge-consent')]));
+ if(closureKey!==closureSignature){
+  closureSignature=closureKey;closureBox.replaceChildren();
+  for(const work of closing){
+   const title=document.createElement('h3');title.textContent=work.name||'工作收尾';closureBox.append(title);renderClosureStatus(closureBox,work);
+   const decision=closureDecision(work,'merge-constraint')||closureDecision(work,'merge-consent');
+   if(decision)closureBox.append(button(decision.kind==='merge-constraint'?'选择合并策略':'查看合入批准',()=>openTodo(decision.id)));
+  }
+ }
   closureBox.hidden=!closing.length;
   const reportStatus=$('managed-report-closure');if(reportStatus){const w=state.works.find(w=>w.id===viewed?.workId),key=JSON.stringify(w?.closure)+w?.status+w?.curated;if(reportStatus.dataset.signature!==key){reportStatus.dataset.signature=key;reportStatus.replaceChildren();renderClosureStatus(reportStatus,w);}}
   if(ownsConversation)paintTimeline();
@@ -916,10 +1126,14 @@ function show(activeValue){active=activeValue;toolbar.hidden=true;if(!active){pe
   }
   requestRecovery.hidden=!recoverySelection;
   const selectedWork=state.works.find(w=>w.id===workInfo.dataset.workId),showWork=agentDetails.dataset.mode==='work';workInfo.hidden=!showWork||!selectedWork;
+ if(!agentDetails.open||workInfo.hidden)closeRetainedProgress();
  if(agentDetails.open&&showWork&&selectedWork){
-  const constraintTodo=openMergeConstraintTodo(state,selectedWork.id),publication=workResultPublication(selectedWork),lineage=records.find(r=>r.workId===selectedWork.id),signature=JSON.stringify([projectId,selectedWork.id,selectedWork.status,selectedWork.revision,selectedWork.request,selectedWork.deviation,selectedWork.manualControl,selectedWork.closure,selectedWork.outcome,publication?.objectId,publication?.revision,constraintTodo?.id,constraintTodo?.status,constraintTodo?.constraintVersion,lineage?.phase,lineage?.waitingOn,state.drafts?.[selectedWork.id]]);
+  const constraintTodo=closureDecision(selectedWork,'merge-constraint'),consentTodo=closureDecision(selectedWork,'merge-consent'),decisionKey=constraintTodo&&mergeKey(selectedWork,constraintTodo);
+  const publication=workResultPublication(selectedWork),lineage=records.find(r=>r.workId===selectedWork.id),signature=JSON.stringify([projectId,selectedWork.id,selectedWork.status,selectedWork.revision,selectedWork.request,selectedWork.deviation,selectedWork.manualControl,selectedWork.closure,selectedWork.outcome,publication?.objectId,publication?.revision,decisionKey,mergePending.has(decisionKey),mergeErrors.get(decisionKey),consentTodo?.id,lineage?.phase,lineage?.waitingOn,state.drafts?.[selectedWork.id]]);
   if(workInfo.dataset.signature!==signature){
    const previous=workInfo.querySelector('[data-work-overview]'),technicalOpen=previous?.dataset.workOverview===selectedWork.id&&previous.querySelector('[data-work-overview-technical]')?.open===true;
+   const progressOpen=previous?.dataset.workOverview===selectedWork.id&&previous.querySelector('[data-work-progress-section]')?.open===true;
+   closeRetainedProgress();
    workInfo.dataset.signature=signature;workInfo.replaceChildren();
    const versions=document.createElement('div');versions.className='managed-work-versions';
    const facts=document.createElement('section');facts.className='managed-work-closure';facts.dataset.managedWorkLifecycle=selectedWork.id;
@@ -931,8 +1145,9 @@ function show(activeValue){active=activeValue;toolbar.hidden=true;if(!active){pe
    const required=document.createElement('section');
    if(deviationHeld(selectedWork))paintDeviation(required,selectedWork);
    if(constraintTodo){const card=document.createElement('section');paintMergeConstraint(card,selectedWork,constraintTodo);required.append(card);}
+   if(consentTodo)required.append(button('查看一次性本地合入批准',()=>openTodo(consentTodo.id)));
    const activeWork=!['ended','closing'].includes(selectedWork.status)&&!selectedWork.readOnly;
- const overview=renderWorkOverview({document,work:selectedWork,publication,phase:lineage?.phase,waitingOn:lineage?.waitingOn,onInspectWork:inspectWork,onProgress:()=>inspectRetainedProgress(selectedWork.id),onReport:publication?()=>openWorkReport(selectedWork.id).catch(error=>toast(error.message)):undefined,onControl:activeWork?()=>workControl.open({workId:selectedWork.id,name:selectedWork.name||'任务'}):undefined,onEnd:activeWork?()=>disposeWork(selectedWork.id,'discard'):undefined,requiredSection:required.childNodes.length?required:undefined,technicalSections,technicalOpen,disabled:dispositionPending,unsentDraft:state.drafts?.[selectedWork.id]?{onOpen:()=>{const technical=workInfo.querySelector('[data-work-overview-technical]');if(technical){technical.open=true;technical.querySelector('textarea')?.focus();}}}:null});
+   const overview=renderWorkOverview({document,work:selectedWork,publication,phase:lineage?.phase,waitingOn:lineage?.waitingOn,onInspectWork:inspectWork,progressSection:progressDetails(selectedWork,progressOpen),onReport:publication?()=>openWorkReport(selectedWork.id).catch(error=>toast(error.message)):undefined,onControl:activeWork?()=>workControl.open({workId:selectedWork.id,name:selectedWork.name||'任务'}):undefined,onEnd:activeWork?()=>disposeWork(selectedWork.id,'discard'):undefined,requiredSection:required.childNodes.length?required:undefined,technicalSections,technicalOpen,disabled:dispositionPending,unsentDraft:state.drafts?.[selectedWork.id]?{onOpen:()=>{const technical=workInfo.querySelector('[data-work-overview-technical]');if(technical){technical.open=true;technical.querySelector('textarea')?.focus();}}}:null});
    workInfo.append(overview);
    const technical=overview.querySelector('[data-work-overview-technical]');technical?.addEventListener('toggle',()=>{if(technical.open)void renderWorkVersions({box:versions,record:{workId:selectedWork.id,status:selectedWork.status},projectId,call});});
   }
@@ -941,7 +1156,11 @@ function show(activeValue){active=activeValue;toolbar.hidden=true;if(!active){pe
  $('work-empty').hidden=orderedRecords.length>0;$('work-empty').textContent=records.length?'此分类下暂无任务。':'还没有开展的工作。';
  workQuotaText=Number.isSafeInteger(state.quotaUsed)&&Number.isSafeInteger(state.limit)?'处理名额：已占用 '+state.quotaUsed+' 项，上限 '+state.limit+' 项':'处理名额待核对';
   todoUI.render({...state,todos:[...state.todos].sort((a,b)=>Number(b.kind==='result')-Number(a.kind==='result'))},projectId);
- if(attentionView)attentionView.ui.update(state.todos.find(t=>t.id===attentionView.todoId));
+ if(attentionView&&attentionView.snapshot!==state){
+  attentionView.snapshot=state;
+  const next=state.todos.find(t=>t.id===attentionView.todoId);
+  void attentionView.ui.update(next?.kind==='merge-consent'?closureDecision(state.works.find(work=>work.id===next.workId),next.kind):next);
+ }
  if(permissionView)permissionView.ui.update(state.todos.find(t=>t.id===permissionView.todoId));
   for(const box of document.querySelectorAll('[data-deviation-gate]')){const work=state.works.find(w=>w.id===box.dataset.deviationGate);if(work)paintDeviation(box,work);}
   for(const el of document.querySelectorAll('.inbox-panel .filters'))el.hidden=true;
@@ -956,7 +1175,7 @@ function show(activeValue){active=activeValue;toolbar.hidden=true;if(!active){pe
    if(!openFrozenChange)throw Error('冻结差异入口不可用。');
    const target=review.changeSetId&&file.changeFileId?{projectId:sourceProject,changeSetId:review.changeSetId,fileId:file.changeFileId}:{projectId:sourceProject,workId:review.workId,objectId,relPath};
    const result=await openFrozenChange(target);if(result?.ok===false)throw Error(result.error?.message||'冻结差异未打开');
-  }catch(error){toast('冻结差异不可用：'+error.message+'；可点击成果文件名查看内容与效果。');}
+  }catch(error){toast('冻结差异不可用：'+error.message+'；可点「查看成果」打开文件。');}
  }
  async function openArtifact({objectId,relPath,sourceProject=projectId}){
   const saved=await flushManagedReviews();if(!saved.ok){toast(saved.error.message);return;}
@@ -990,7 +1209,7 @@ function show(activeValue){active=activeValue;toolbar.hidden=true;if(!active){pe
   }
  }
  window.addEventListener('nozeli-project-files-refreshed',event=>{if(event.detail?.projectId===projectId)void refreshArtifactAvailability(true);});
- function recoveryCaption(result){return result.status==='inspection-required'?'已交还原线程核查；未重放执行，需核对文件后显式补充。':result.status==='committed'?'宿主确认 Git 已提交：'+(result.git?.commit||'详见原检查点回执'):'宿主确认本次 Git 未提交：'+(result.git?.reason||result.status);}
+ function recoveryCaption(result){return result.status==='inspection-required'?'请核查原任务和交付文件；未确认执行效果，未重放。':result.status==='committed'?'宿主确认 Git 已提交：'+(result.git?.commit||'详见原检查点回执'):'宿主确认本次 Git 未提交：'+(result.git?.reason||result.status);}
  function updateGitReceipt(todo){
   const box=$('managed-recovery-receipt');if(!box)return;
   const result=todo?.resolution;box.textContent=result?.accepted?recoveryCaption(result):'';box.hidden=!result?.accepted;
@@ -1014,7 +1233,21 @@ function show(activeValue){active=activeValue;toolbar.hidden=true;if(!active){pe
  function reportDialog(title,fill){const trigger=document.activeElement,dialog=document.createElement('dialog');dialog.className='managed-report-dialog';const heading=document.createElement('h2'),content=document.createElement('section'),close=button('关闭',()=>dialog.close());setActionButton(close,'close-view',{label:'关闭'});heading.textContent=title;fill(content);dialog.append(heading,content,close);document.body.append(dialog);dialog.addEventListener('close',()=>{dialog.remove();if(trigger?.isConnected&&trigger!==document.body)trigger.focus({preventScroll:true});else restoreReportTitleFocus();},{once:true});dialog.showModal();close.focus();return dialog;}
  function todoDetails(id){reportDialog('待办详情',content=>{todoUI.details(content,id);const note=document.createElement('p');note.textContent='提醒管理不结束工作。静态 HTML 禁止脚本，冻结原件只读。';content.append(note);});}
  async function queryDisposition(){const source=projectId,gen=generation,doc=reportDocument,request=++dispositionRequest;if(!doc?.workId)return;disposition=null;dispositionError='';updateReviewActions();try{const value=await call('disposition',{workId:doc.workId},source);if(source!==projectId||gen!==generation||doc!==reportDocument||request!==dispositionRequest)return;disposition=value;}catch(error){if(source!==projectId||gen!==generation||doc!==reportDocument||request!==dispositionRequest)return;dispositionError=error.message;}updateReviewActions();}
- async function confirmDecision(message,title='确认成果决定',options=null){const labels=options||{},cancelLabel=labels.cancelLabel||'取消',confirmLabel=labels.confirmLabel||'确认';return new Promise(resolve=>{const trigger=document.activeElement,dialog=document.createElement('dialog');dialog.className='managed-report-dialog';dialog.dataset.confirmationDialog='';const heading=document.createElement('h2'),text=document.createElement('p'),cancel=button(cancelLabel,()=>finish(false)),confirm=button(confirmLabel,()=>finish(true));cancel.dataset.confirmationCancel='';confirm.dataset.confirmationConfirm='';heading.textContent=title;text.textContent=message;confirm.className='ui-action';cancel.className='ui-action';dialog.append(heading,text,cancel,confirm);document.body.append(dialog);function finish(value){dialog.close();dialog.remove();trigger?.focus?.({preventScroll:true});resolve(value);}dialog.oncancel=event=>{event.preventDefault();finish(false);};dialog.showModal();cancel.focus();});}
+ async function confirmDecision(message,title='确认成果决定',options={}){
+  const {cancelLabel='取消',confirmLabel='确认',signal}=options??{};
+  if(signal?.aborted)return false;
+  return new Promise(resolve=>{
+   const trigger=document.activeElement,dialog=document.createElement('dialog');
+   dialog.className='managed-report-dialog';dialog.dataset.confirmationDialog='';
+   const heading=document.createElement('h2'),text=document.createElement('p'),cancel=button(cancelLabel,()=>finish(false)),confirm=button(confirmLabel,()=>finish(true));
+   cancel.dataset.confirmationCancel='';confirm.dataset.confirmationConfirm='';heading.textContent=title;text.textContent=message;confirm.className='ui-action';cancel.className='ui-action';
+   dialog.append(heading,text,cancel,confirm);document.body.append(dialog);
+   const abort=()=>finish(false);
+   function finish(value){signal?.removeEventListener('abort',abort);dialog.close();dialog.remove();if(!signal?.aborted)trigger?.focus?.({preventScroll:true});resolve(value);}
+   signal?.addEventListener('abort',abort,{once:true});
+   dialog.oncancel=event=>{event.preventDefault();finish(false);};dialog.showModal();cancel.focus();
+  });
+ }
  async function disposeWork(workId,decision,documentIdentity=null){
   if(decision==='accept'&&documentIdentity?.review)return reportFailure('请在协作审核区接受确切审核版本。');
   if(dispositionPending)return;
@@ -1179,7 +1412,16 @@ function buildDemoFrozenDiff(todo,sourceProject){
  return section;
 }
  async function openTodo(id){
-  const permission=state?.todos.find(todo=>todo.id===id&&(['effect-permission','effect-grant'].includes(todo.destination?.kind)||todo.destination?.kind==='conversation'&&todo.destination.question?.method==='approve'));
+  const openedDuty=state?.todos.find(todo=>todo.id===id&&todo.status==='open');
+  const destination=openedDuty?.destination;
+  if(destination?.kind==='conversation'&&destination.target==='frontdesk'&&destination.question?.method==='askDialog'){
+   if(!ownsConversation){const result=await invoke('workspace.control',{type:'conversation-action',action:'todo',todoId:id,projectId,target:'frontdesk'});if(!result.ok)toast(result.error?.message||'原对话未能打开');return;}
+   if(!liveFrontdeskAsk(id)){toast('原提问目前不可回答，请刷新核对原对话。');return;}
+   paintFrontdesk(id);
+   if(!clarification.hidden)clarification.scrollIntoView({block:'nearest'});
+   return;
+  }
+  const permission=(['effect-permission','effect-grant'].includes(destination?.kind)||destination?.kind==='conversation'&&destination.question?.method==='approve')&&openedDuty;
   if(permission){
    if(!permissionSlot){const result=await invoke('workspace.control',{type:'conversation-action',action:'todo',todoId:id,projectId,target:'frontdesk'});if(result?.ok===false)toast(result.error?.message||'原对话未能打开');return;}
    const signature=JSON.stringify(permission.destination);
@@ -1191,12 +1433,34 @@ function buildDemoFrozenDiff(todo,sourceProject){
    view.ui=mountAttentionDialogue(permissionSlot,{document,projectId:sourceProject,todo:permission,invoke,current,onRefresh:refresh,drafts:attentionDrafts,confirm:confirmDecision,meta:{projectName:($('project-name')?.textContent||'').trim(),sourceName}});
    permissionSlot.scrollIntoView({block:'nearest'});return;
   }
-  const saved=await flushManagedReviews();if(!saved.ok){toast(saved.error.message);return;}
-  const preservedProblem=state?.todos.find(todo=>todo.id===id&&todo.kind==='problem'&&todo.status==='open'&&state.works.some(work=>work.id===todo.workId&&work.status==='paused'&&work.problem?.objectId===todo.objectId&&work.revision===todo.revision));
+  const project=projectId,epoch=generation;
+  const saved=await flushManagedReviews();if(project!==projectId||epoch!==generation)return;if(!saved.ok){toast(saved.error.message);return;}
+  // Closure duties are reached from the original work, not added to the inbox.
+  const gate=state?.todos.find(t=>t.id===id&&t.status==='open'&&['merge-constraint','merge-consent'].includes(t.kind));
+  if(gate){
+   const work=state.works.find(w=>w.id===gate.workId);
+   if(closureDecision(work,gate.kind)?.id!==id){toast('原任务或决定版本已变化，请重新核对。');return;}
+   if(gate.kind==='merge-constraint'){
+    inspectWork(work.id);
+    workInfo.querySelector('[data-merge-choice]:not([disabled])')?.focus();return;
+   }
+  }
+  // Explicit problem navigation is valid only while this exact paused
+  // publication is current. Historical problems remain frozen reports.
+  const preservedProblem=state?.todos.find(todo=>todo.id===id&&currentProblem(todo));
   // Explicit report navigation is not an inbox notification or an authorization.
-  const presented=managedInboxTodos(state??{}).find(t=>t.id===id)??preservedProblem;
+  const presented=gate??managedInboxTodos(state??{}).find(t=>t.id===id)??preservedProblem;
   if(!presented){toast('此记录属于后台运行诊断，不是用户待办。');return;}
-  const todo=managedReviewTodos(state??{}).find(t=>t.id===id)||(['result','problem'].includes(presented?.kind)?presented:null);
+  const todo=gate||managedReviewTodos(state??{}).find(t=>t.id===id)||(['result','problem'].includes(presented?.kind)?presented:null);
+  if(todo?.kind==='deviation'){
+   const work=state.works.find(row=>row.id===todo.workId);
+   const openDiscussion=()=>showOriginalTask(work.id);
+   if(scope?.role==='shell')return openDiscussion();
+   const result=await openManaged({id:todo.id,todoId:todo.id,projectId,title:'确认任务范围',text:''});
+   if(result?.ok===false)return result;
+   $('managed-doc').replaceChildren(button('在原任务对话中确认',openDiscussion));
+   return;
+  }
   const readOnlyResult=Boolean(todo?.kind==='result'&&!presented?.pending);
   if(!todo){
    const historical=state?.todos.find(t=>t.id===id);if(!historical)return;
@@ -1205,7 +1469,7 @@ function buildDemoFrozenDiff(todo,sourceProject){
    if(opened?.ok===false||!current()||scope?.kind!=='report')return;
    reportDocument=null;disposition=null;attentionView=null;todoUI.details($('managed-doc'),id);return;
   }
-  if(todo.origin==='instance-attention'||['frontdesk-route','cross-project-permission','effect-permission','effect-grant'].includes(todo.destination?.kind)){
+  if(todo.kind!=='merge-consent'&&(todo.origin==='instance-attention'||['frontdesk-route','cross-project-permission','effect-permission','effect-grant'].includes(todo.destination?.kind))){
    const sourceProject=projectId,gen=generation,request=++reportRequest;
    const current=()=>sourceProject===projectId&&gen===generation&&request===reportRequest;
    const opened=await openManaged({id:todo.id,todoId:todo.id,projectId:sourceProject,title:todo.title||'待办对话',text:todo.text||'',attention:true,isCurrent:current});
@@ -1227,37 +1491,17 @@ function buildDemoFrozenDiff(todo,sourceProject){
    attentionView={todoId:todo.id,ui};return;
   }
   if(todo.kind==='merge-consent'){
-   // One-time local-merge authorization card: the decision payload (request
-   // id/version + exact 8-field binding) is read from the host disposition,
-   // never fabricated client-side; duplicate clicks stay idempotent.
    const sourceProject=projectId,gen=generation,request=++reportRequest;
    const current=()=>sourceProject===projectId&&gen===generation&&request===reportRequest;
-   let consent=null;
-   try{consent=(await call('disposition',{workId:todo.workId},sourceProject))?.mergeConsent??null;}catch{}
-   const opened=await openManaged({id:todo.id,todoId:todo.id,projectId:sourceProject,title:todo.title||'合入批准',text:todo.text||'',attention:true,isCurrent:current});
+   if(agentDetails.open)agentDetails.close();
+   const opened=await openManaged({id,todoId:id,projectId:sourceProject,title:'一次性本地合入批准',text:todo.text||'',attention:true,isCurrent:current});
    if(opened?.ok===false||!current()||scope?.kind!=='report')return;
-   reportDocument=null;disposition=null;attentionView=null;
-   const content=$('managed-doc');content.replaceChildren();
-   const enriched={...todo,destination:{kind:'merge-consent',workId:todo.workId,requestId:consent?.request?.id??null,expectedVersion:consent?.request?.version??null,sourceJobId:null,question:{method:'merge-consent',title:'一次性本地合入批准（非提权执行）',effectHash:consent?.request?.effectHash??null,binding:consent?.binding??null,candidateCommit:consent?.binding?.candidateCommit??null,reviewVersion:consent?.binding?.reviewVersion??null,repo:consent?.binding?.repo??null,targetRef:consent?.binding?.targetRef??null,note:'仅授权把已审校候选提交到原仓库目标分支；不涉及 root/提权执行，不重放 Worker，不改写原请求。'}}};
-   const ui=mountAttentionDialogue(content,{document,projectId:sourceProject,todo:enriched,invoke,current,onRefresh:refresh,drafts:attentionDrafts,confirm:confirmDecision,meta:{...(($('project-name')?.textContent||'').trim()?{projectName:($('project-name')?.textContent||'').trim()}:{})},openSettings:()=>{},recover:async()=>{await refresh();}});
-   attentionView={todoId:todo.id,ui};return;
+   reportDocument=null;disposition=null;
+   const ui=mountMergeConsentDialogue($('managed-doc'),{document,projectId:sourceProject,todo,invoke,current,onRefresh:refresh,drafts:attentionDrafts,
+    meta:{projectName:($('project-name')?.textContent||'').trim()},readDisposition:()=>call('disposition',{workId:todo.workId},sourceProject)});
+   attentionView={todoId:id,ui,snapshot:state};
+   await ui.update(closureDecision(state.works.find(work=>work.id===todo.workId),todo.kind));return;
   }
- if(todo.kind==='merge-constraint'){
-  // Host-authored merge strategy gate: three explicit decisions bound to the
-  // todo's constraintVersion; no default, no reopen, no replay.
-  const sourceProject=projectId,gen=generation,request=++reportRequest;
-  const current=()=>sourceProject===projectId&&gen===generation&&request===reportRequest;
-  const opened=await openManaged({id:todo.id,todoId:todo.id,projectId:sourceProject,title:todo.title||'合并策略决定',text:todo.text||'',attention:true,isCurrent:current});
-  if(opened?.ok===false||!current()||scope?.kind!=='report')return;
-  reportDocument=null;disposition=null;attentionView=null;
-  if(agentDetails.open)agentDetails.close();
-  const content=$('managed-doc');content.replaceChildren();
-  const w=state.works.find(x=>x.id===todo.workId);
-  const intro=document.createElement('p');intro.textContent='宿主在技术收尾处等待明确的合并策略；本视图只读，不重开工作、不重放任务、不自动发送草稿。';content.append(intro);
-  if(w){const card=document.createElement('section');content.append(card);paintMergeConstraint(card,w,todo);const facts=document.createElement('section');content.append(facts);renderClosureStatus(facts,w);}
-  const management=document.createElement('section');management.className='managed-todo-detail-actions';content.append(management);todoUI.details(management,todo.id);
-  return;
- }
   if(scope?.kind!=='report'){
     return openManaged({id:todo.id,todoId:todo.id,projectId,title:todo.title||state.works.find(w=>w.id===todo.workId)?.name||'待办',text:todo.text||''});
   }
@@ -1276,7 +1520,7 @@ function buildDemoFrozenDiff(todo,sourceProject){
   const descriptor=source?.ok?source.value.report:receipt?.report;
   const text=source?.ok?(descriptor.format==='markdown'?source.value.body:undefined):todo.kind==='result'?'报告暂不可读取：'+(source?.error?.message||'此提醒未记录报告对象。')+'；原任务和提醒保留，未重新执行。':source?'报告读取失败：'+(source.error?.message||'未知错误')+'；原件保留。':todo.text||'当前没有正文。';
   const title=presented?.title||todo.title||(w?.name||'用户事项')+' · '+(presented?.publicationLabel||'工作修订 '+todo.revision);
-  const stillCurrent=()=>sourceProject===projectId&&gen===generation&&request===reportRequest&&state?.todos.some(t=>t.id===id&&(t.managementRevision||0)===(todo.managementRevision||0));
+  const stillCurrent=()=>sourceProject===projectId&&gen===generation&&request===reportRequest&&state?.todos.some(t=>t.id===id&&(t.managementRevision||0)===(todo.managementRevision||0)&&(!preservedProblem||t.workId===todo.workId&&t.objectId===todo.objectId&&t.revision===todo.revision&&currentProblem(t)));
   const result=await openManaged({id:todo.id,todoId:todo.id,projectId:sourceProject,objectId:todo.objectId,title,text:source?.ok&&descriptor?.format==='html-static'?'静态 HTML 报告':text,publicationNumber:presented?.publicationVersion,report:descriptor,writtenBack:null});
   if(result?.ok===false)return;
   if(!stillCurrent()){if(sourceProject===projectId&&gen===generation&&request===reportRequest){$('managed-doc').replaceChildren();$('managed-doc').textContent='待办已变化或移除，请从待办面板重新查看。';}return;}
@@ -1287,7 +1531,8 @@ function buildDemoFrozenDiff(todo,sourceProject){
    const current=document.createElement('p');current.id='managed-recovery-receipt';current.setAttribute('role','status');current.hidden=true;body.append(current);
    const original=document.createElement('details'),label=document.createElement('summary'),originalBody=document.createElement('div');original.id='managed-original-issue';label.textContent='原事项正文（历史记录，不代表当前处理结果）';original.open=!todo.resolution?.accepted;original.append(label,originalBody);body.append(original);body=originalBody;updateGitReceipt(todo);
   }
-  reportDocument={projectId:sourceProject,objectId:todo.objectId??null,title,revision:todo.revision,publicationNumber:source?.value?.publicationNumber??presented?.publicationVersion,workId:w?.id,todoId:todo.id,kind:todo.kind,report:descriptor,verified:Boolean(source?.ok),historical:readOnlyResult||!w||w.revision!==todo.revision,error:source?.error?.message};disposition=null;dispositionError='';
+  const pausedCurrent=readOnlyResult&&w?.status==='paused'&&!presented.historical&&w.revision===todo.revision&&w.result?.objectId===todo.objectId;
+  reportDocument={projectId:sourceProject,objectId:todo.objectId??null,title,revision:todo.revision,publicationNumber:source?.value?.publicationNumber??presented?.publicationVersion,workId:w?.id,todoId:todo.id,kind:todo.kind,report:descriptor,verified:Boolean(source?.ok),historical:readOnlyResult&&!pausedCurrent||!w||w.revision!==todo.revision,error:source?.error?.message};disposition=null;dispositionError='';
   if(source?.ok&&descriptor?.format==='html-static')reportDocument.view=mountReport(body,{invoke,projectId:sourceProject,objectId:todo.objectId,onReference:t=>openArtifact({objectId:todo.objectId,...t,sourceProject})});
   else renderTagMarkdown(body,text.replaceAll(']('+state.contentRoot+'/',']('),{filePaths,onFile:t=>readOnlyResult||receipt?.snapshot?.files?.some(f=>f.relPath===t.relPath)?openArtifact({objectId:todo.objectId,...t,sourceProject}):openProjectFile?.({projectId:sourceProject,...t}),onExternal:url=>openExternal?.(url)});
   const openedReport=reportDocument;
@@ -1308,15 +1553,16 @@ function buildDemoFrozenDiff(todo,sourceProject){
   if(!openedReport.view&&source?.ok&&['result','problem'].includes(todo.kind))await appendFrozenArtifacts(body,todo.objectId,sourceProject,stillCurrent);
   if(!stillCurrent()||reportDocument!==openedReport)return;
   if(readOnlyResult){
-   const summary=document.createElement('p');summary.className='managed-report-state';summary.dataset.reportState='';summary.textContent=[presented.versionLabel,presented.statusLabel,presented.historical?'历史报告只读 · 此版不能接受或交回修改':w?.status==='closing'?closureProcessingStatus(w):'本轮尚在处理 · 暂不接受审阅决定'].filter(Boolean).join(' · ');appendLatestReview(summary,reportDocument,stillCurrent);$('managed-doc').prepend(summary);
+   const summary=document.createElement('p');summary.className='managed-report-state';summary.dataset.reportState='';
+   summary.textContent=pausedCurrent?[presented.versionLabel,'任务已暂停 · 暂不接受审阅决定'].filter(Boolean).join(' · '):[presented.versionLabel,presented.statusLabel,presented.historical?'历史报告只读 · 此版不能接受或交回修改':w?.status==='closing'?closureProcessingStatus(w):'本轮尚在处理 · 暂不接受审阅决定'].filter(Boolean).join(' · ');
+   appendLatestReview(summary,reportDocument,stillCurrent);$('managed-doc').prepend(summary);
    viewed={todoId:todo.id,workId:w?.id,revision:todo.revision,kind:todo.kind,readOnly:true};render();
  if(reportDocument.review){void queryDisposition();return;}
  const management=document.createElement('section');management.className='managed-todo-detail-actions';$('managed-doc').append(management);const detail=mountReviewDetail(management,'查看待办详情');todoUI.details(detail.body,todo.id);return;
   }
-  if(source?.ok&&todo.kind==='problem'&&w&&todo.status==='open'&&w.revision===todo.revision&&!deviationHeld(w)){
-   reportDocument.problemDecision=mountProblemDecision($('managed-doc'),{document,projectId:sourceProject,work:w,publication:{objectId:todo.objectId,revision:todo.revision},drafts:problemDrafts,current:()=>stillCurrent()&&state.works.some(work=>work.id===w.id&&work.status==='paused'&&work.revision===todo.revision&&work.problem?.objectId===todo.objectId),invoke:(op,p)=>invoke(op,{...p,projectId:sourceProject}),refresh,discard:()=>disposeWork(w.id,'discard',reportDocument)});
+  if(source?.ok&&preservedProblem&&w&&!deviationHeld(w)){
+   reportDocument.problemDecision=mountProblemDecision($('managed-doc'),{document,projectId:sourceProject,work:w,publication:{objectId:todo.objectId,revision:todo.revision},drafts:problemDrafts,current:stillCurrent,invoke:(op,p)=>invoke(op,{...p,projectId:sourceProject}),refresh,discard:()=>disposeWork(w.id,'discard',reportDocument)});
   }
-  if(todo.kind==='deviation'&&w&&w.deviation?.todoId===todo.id){const gate=document.createElement('section');$('managed-doc').append(gate);paintDeviation(gate,w);}
   const business=todo.status==='open'&&!todo.reopenedAt&&w&&!w.readOnly&&todo.revision===w.revision&&['result','problem'].includes(todo.kind)&&!['closing','ended'].includes(w.status),routing=todo.status==='open'&&!todo.reopenedAt&&todo.kind==='routing'&&!w?.readOnly;
   // Report identity is local reading state, not a request to open its online conversation.
   viewed={todoId:todo.id,workId:w?.id,revision:todo.revision,kind:todo.kind,routingQuestionId:routing?todo.id:null,readOnly:!business&&!routing};render();
@@ -1339,17 +1585,18 @@ function buildDemoFrozenDiff(todo,sourceProject){
   const job=state.jobs.find(j=>j.id===todo.sourceJobId);if(['system','routing'].includes(todo.kind)&&job?.type==='intake'&&!intakeSystemFault(job)&&job.status==='transferring')footer.append(action('重试转交',()=>call('intake.retry',{jobId:job.id,requestKey:crypto.randomUUID()},sourceProject)));
   if(['recovery','git'].includes(todo.kind)&&w&&!['closing','ended'].includes(w.status)){
    const op=todo.kind==='git'?'git.retry':'recovery.resolve',identity=sourceProject+':'+todo.id,hostIdentity=JSON.stringify([sourceProject,todo.kind,todo.id,w.id,todo.revision,todo.sourceJobId]);
-   const retry=action(todo.kind==='git'?'重查并重试原 Git 检查点':'返回原线程核查（不重放执行）',async()=>{
+   const retry=action(todo.kind==='git'?'重查并重试原 Git 检查点':'核查执行结果',async()=>{
     if(recoveryPending.has(identity))return;recoveryPending.add(identity);retry.disabled=true;
     try{
      const pending=state.todoActions?.find(a=>a.identity===hostIdentity&&!a.result),requestKey=pending?.requestKey||retryKeys.get(identity)||crypto.randomUUID();retryKeys.set(identity,requestKey);
      const result=await call(op,{todoId:todo.id,workId:w.id,revision:todo.revision,sourceJob:todo.sourceJobId,requestKey},sourceProject);
-     if(typeof result.accepted!=='boolean')throw Error('宿主未返回明确恢复回执；保留原请求身份，请重试核查');
+     if(projectId!==sourceProject||gen!==generation)return;
+     validateRecoveryReceipt(result,todo,requestKey);
      retryKeys.delete(identity);await refresh();
-     if(!result.accepted)throw Error(result.error?.message||'宿主拒绝恢复，原事项保留');
      if(sourceProject!==projectId||gen!==generation||viewed?.todoId!==todo.id)return;
+     if(!result.accepted)throw Error(result.error?.message||'宿主拒绝核查，原事项保留');
      footer.querySelector('#managed-review-error')?.remove();
-     if(todo.kind==='recovery'){viewed=null;inspectWork(result.workId);$('compose-status').textContent='未重放原执行；可回前台讨论或显式提交后台补充。';toast('已打开任务概览；主对话仍在前台。');}
+     if(todo.kind==='recovery')inspectRetainedProgress(w.id);
      else updateGitReceipt(state.todos.find(t=>t.id===todo.id));
     }finally{recoveryPending.delete(identity);if(sourceProject===projectId)updateReviewActions();}
    });retry.dataset.managedRecoveryAction=op;footer.append(retry);
@@ -1366,13 +1613,33 @@ function buildDemoFrozenDiff(todo,sourceProject){
   }
   if(fixtureMode)updateReviewActions();else void queryDisposition();
  }
- async function refresh(){const id=projectId,gen=generation,version=++refreshing;if(!id)return;let s;try{s=await call('status',{},id);}catch(error){if(id===projectId&&gen===generation&&version===refreshing)todoUI.unavailable(id);throw error;}if(id!==projectId||gen!==generation||version!==refreshing)return;state=s.state;if(!state){todoUI.unavailable(id);return;}if(fixtureMode){render();return;}ready=Boolean(s.ready);if(ready&&state?.agents?.some(a=>a.target==='frontdesk'&&!a.closed))sessionRecoveryError='';if(!active&&s.enabled)show(true);renderResidentRecovery(s);if(state)render();}
- const resetSession=()=>{++waitingRead;waitingSignature='';waitingProject=null;waiting.hidden=true;waiting.replaceChildren();workMenu.close();categoryMenu.close();delete workInfo.dataset.workId;requestReads.clear();clear();};
+ async function refresh(){
+  const id=projectId,gen=generation,version=++refreshing;if(!id)return;
+  const current=()=>id===projectId&&gen===generation&&version===refreshing;
+  let s;
+  try{s=await call('status',{},id);if(!s.state)throw Error('当前项目状态未返回。');}
+  catch(error){
+   if(current()){
+    todoUI.unavailable(id);attentionView?.ui.unavailable?.('当前项目状态待核对：'+error.message);
+    if(attentionView)attentionView.snapshot=null;
+   }
+   throw error;
+  }
+  if(!current())return;
+  state=s.state;if(fixtureMode){render();return;}
+  ready=Boolean(s.ready);if(ready&&state.agents?.some(a=>a.target==='frontdesk'&&!a.closed))sessionRecoveryError='';if(!active&&s.enabled)show(true);renderResidentRecovery(s);render();
+ }
+ const resetSession=()=>{workMenu.close();categoryMenu.close();delete workInfo.dataset.workId;requestReads.clear();clear();};
  window.addEventListener('nozeli-project-change',()=>{permissionView=null;if(permissionSlot){permissionSlot.hidden=true;permissionSlot.replaceChildren();delete permissionSlot.dataset.conversationPermission;}});
+ window.addEventListener('nozeli-project-change',clearFrontdeskUI);
+ window.addEventListener('pagehide',clearFrontdeskUI);
  window.addEventListener('nozeli-project-change',()=>{reportMenu.close();workMenu.close();categoryMenu.close();reportDocument=null;disposition=null;++dispositionRequest;});
  window.nozeli.subscribe('workspace.control',event=>{if(event.type!=='review-discussion-focus'||event.projectId!==projectId)return;if(event.launcher==='intake')workRows.get('request:'+event.workId)?.querySelector('.managed-work-open')?.focus({preventScroll:true});else if(event.launcher==='work')workRows.forEach(row=>{if(row.dataset.managedWork===event.workId)row.querySelector('.managed-work-open')?.focus({preventScroll:true});});else if(reportDocument?.objectId===event.objectId)document.querySelector('[data-review-action="open-discussion"]')?.focus({preventScroll:true});});
  function observeFixture(id,snapshot){if(snapshot?.source!=='demo-fixture')throw Error('不是登记的演示来源');projectId=id;state=snapshot;fixtureMode=true;active=false;ready=false;render();}
- function clear({rememberDraft=true}={}){collaboration.clear();retireReviews();fixtureMode=false;if(rememberDraft)remember();if(agentDetails.open)agentDetails.close();agentDetailsStatus.textContent='';workInfo.hidden=true;workInfo.replaceChildren();delete workInfo.dataset.signature;$('ai-status').textContent='';delete $('ai-status').dataset.state;identityReads.clear();renderConfigurationNotice(configurationNotice,[]);routeUI.clear();todoUI.clear();mergePending.clear();mergeErrors.clear();reportRequest++;historyRequest++;pageRequest++;historyPage=false;pageError='';active=false;sessionStore.reset(null);timelineBox.hidden=true;historyReceiptSignature=null;historyItems=[];historyVersion=null;historyNext=null;historyTotal=0;historyLoading=false;historyNotice='';renderHistory();if(exportDialog.open)exportDialog.close();exportSource=null;sourceMessage=null;sourceBox.hidden=true;sourceGoal.value='';for(const row of workRows.values())row.remove();workRows.clear();generation++;ready=false;state=null;toolbar.hidden=true;toolbar.replaceChildren();progressBox.hidden=true;progressBox.replaceChildren();progressSignature=null;delete $('conversation-panel').dataset.managedConversation;projectFilePaths=new Set();fileAvailability=new Map();availabilityKey=null;availabilityRequest++;target='frontdesk';viewed=null;lockHistory();$('composer').disabled=false;show(false);}
+ function clear({rememberDraft=true}={}){
+  closeRetainedProgress();attentionView=null;sendReceipt.clear();
+  collaboration.clear();retireReviews();fixtureMode=false;if(rememberDraft)remember();if(agentDetails.open)agentDetails.close();agentDetailsStatus.textContent='';workInfo.hidden=true;workInfo.replaceChildren();delete workInfo.dataset.signature;$('ai-status').textContent='';delete $('ai-status').dataset.state;identityReads.clear();renderConfigurationNotice(configurationNotice,[]);routeUI.clear();todoUI.clear();mergePending.clear();mergeErrors.clear();reportRequest++;historyRequest++;pageRequest++;historyPage=false;pageError='';active=false;sessionStore.reset(null);timelineBox.hidden=true;historyReceiptSignature=null;historyItems=[];historyVersion=null;historyNext=null;historyTotal=0;historyLoading=false;historyNotice='';renderHistory();if(exportDialog.open)exportDialog.close();exportSource=null;sourceMessage=null;sourceBox.hidden=true;sourceGoal.value='';for(const row of workRows.values())row.remove();workRows.clear();generation++;ready=false;state=null;toolbar.hidden=true;toolbar.replaceChildren();progressBox.hidden=true;progressBox.replaceChildren();progressSignature=null;delete $('conversation-panel').dataset.managedConversation;projectFilePaths=new Set();fileAvailability=new Map();availabilityKey=null;availabilityRequest++;target='frontdesk';viewed=null;lockHistory();$('composer').disabled=false;show(false);
+ }
  async function load(id,{connect=true,input,observe=false}={}){
   const beforeReset=generation;
   if(id!==projectId){const saved=await flushManagedReviews();if(beforeReset!==generation)return false;if(!saved.ok){toast(saved.error.message);return false;}retireReviews();}
@@ -1411,26 +1678,59 @@ function buildDemoFrozenDiff(todo,sourceProject){
   return true;
  }
  async function enable(id){const gen=generation;projectId=id;sessionStore.reset(id);const connected=await call('enable',{},id);if(gen!==generation||id!==projectId)return;show(true);ready=connected.ready===true;state=connected.state;render();}
- function send(text,context={}){if(!context.preserveDraft&&target!=='frontdesk')return Promise.reject(Error('主对话仅发送给前台；原后台草稿保持，未改发。'));const recipient='frontdesk',lifecycle=selectedSession(recipient,context.preserveDraft===true);if(!active||(!lifecycle.canSend&&lifecycle.state!=='ready'))return Promise.reject(Error(lifecycle.reason||'前台尚未就绪；输入已保留。'));const key=JSON.stringify([projectId,recipient,text,context]);if(submissions.has(key))return submissions.get(key);const requestKey=submissionKeys.get(key)||crypto.randomUUID();submissionKeys.set(key,requestKey);const promise=sendOnce(text,context,requestKey).then(result=>{submissionKeys.delete(key);return result;}).finally(()=>{if(submissions.get(key)===promise)submissions.delete(key);});submissions.set(key,promise);return promise;}
- async function sendOnce(text,{relPath,materialText,tags,imageAttachments,fileAttachments,textMaterials,drawingSources,background=false,composerText,preserveDraft=false,lane,importedSkill}={},requestKey){
-  const id=projectId,t='frontdesk',old=composerText,epoch=inputEpoch,materials=window.__composerMaterials,materialToken=materials?.token();
+ function send(text,context={}){
+  if(!context.preserveDraft&&target!=='frontdesk')return Promise.reject(Error('主对话仅发送给前台；原后台草稿保持，未改发。'));
+  const lifecycle=selectedSession('frontdesk',context.preserveDraft===true);
+  if(!active||(!lifecycle.canSend&&lifecycle.state!=='ready'))return Promise.reject(Error(lifecycle.reason||'前台尚未就绪；输入已保留。'));
+  const key=JSON.stringify([projectId,text,context]);if(submissions.has(key))return submissions.get(key);
+  const requestKey=submissionKeys.get(key)||crypto.randomUUID();submissionKeys.set(key,requestKey);
+  const promise=sendOnce(text,context,requestKey).then(result=>{
+   if(result!==false)submissionKeys.delete(key);
+   return result;
+  }).finally(()=>{if(submissions.get(key)===promise)submissions.delete(key);});
+  submissions.set(key,promise);return promise;
+ }
+ async function sendOnce(text,{relPath,materialText,tags,imageAttachments,fileAttachments,textMaterials,drawingSources,background=false,composerText,preserveDraft=false,lane,importedSkill,surface}={},requestKey){
+  const id=projectId,gen=generation,t='frontdesk',old=composerText,epoch=inputEpoch,materials=window.__composerMaterials,materialToken=materials?.token();
+  const view=frontdeskView,skipped=!background&&old!==undefined?view?.skipped:null;
+  const inputUnchanged=()=>id===projectId&&gen===generation&&t===target&&epoch===inputEpoch&&materialToken?.revision===materials?.token()?.revision&&$('composer').value===old;
+  if(skipped){
+   const confirmed=await confirmDecision('前台的上一个提问已跳过。将当前草稿和材料作为一条新问题提交？','发送新问题',{confirmLabel:lane==='normal'?'确认排队':'确认发送',signal:view.abort.signal});
+   if(!confirmed)return false;
+  }
   await draftWriter.settled();
   const manual=background;
-  const result=await call(manual?'task':'send',{...(!manual?{target:'frontdesk',...(lane?{lane}:{})}:{}),requestKey,text,...(importedSkill?{importedSkill}:{}),...(preserveDraft?{preserveDraft:true}:{}),...(relPath?{relPath,materialText}:{}),...(tags?{tags}:{}),...(textMaterials?.length?{textMaterials}:{}),...(imageAttachments?.length?{imageAttachments,drawingSources}:{}),...(fileAttachments?.length?{fileAttachments}:{})},id);
-  const currentMaterialToken=materials?.token();
-  if(!preserveDraft&&old!==undefined&&id===projectId&&t===target&&epoch===inputEpoch&&materialToken?.revision===currentMaterialToken?.revision&&$('composer').value===old){
+  if(id!==projectId||gen!==generation)return false;
+  if(!manual&&old!==undefined){
+   if(!frontdeskVisible())return false;
+   if(frontdeskView?.skipping)throw Error('正在跳过前台提问，请稍候再发送。');
+   if(frontdeskView?.skipped!==skipped)throw Error('前台刚跳过提问，请重新确认发送。');
+   const chat=state?.frontdeskChat;
+   if((lane==='normal'?chat?.canQueue:chat?.canSend)===false)throw Error(getUiHint($('send-message'))||'宿主暂缓发送。');
+  }
+  if(old!==undefined&&!preserveDraft&&(!inputUnchanged()||skipped&&frontdeskView!==view))throw Error('草稿、材料或前台已变化，请重新确认发送。');
+  let result,error;
+  try{
+   result=await call(manual?'task':'send',{...(!manual?{target:'frontdesk',...(lane?{lane}:{}),...(surface?{surface}:{})}:{}),requestKey,text,...(importedSkill?{importedSkill}:{}),...(preserveDraft?{preserveDraft:true}:{}),...(relPath?{relPath,materialText}:{}),...(tags?{tags}:{}),...(textMaterials?.length?{textMaterials}:{}),...(imageAttachments?.length?{imageAttachments,drawingSources}:{}),...(fileAttachments?.length?{fileAttachments}:{})},id);
+  }catch(failure){error=failure;}
+  if(id!==projectId||gen!==generation)return false;
+  const input={result,error,requestKey,manual},receipt=submissionReceipt(input,state?.jobs,[]);
+  if(receipt.rejected)throw error||Error(result.error?.message||'本次输入未受理。');
+  if(receipt.unknown){
+   if(preserveDraft||old===undefined)throw Error('结果待核对，请先查看原对话记录。');
+   sendReceipt.show(input);return false;
+  }
+  if(!result?.accepted)result={accepted:true,jobId:receipt.jobId};
+  if(skipped&&frontdeskView===view&&view.skipped===skipped)view.skipped=null;
+  if(!preserveDraft&&old!==undefined&&inputUnchanged()){
    $('composer').value='';drafts.set(id+':'+t,'');materials?.confirmSent(materialToken);
    $('composer').dispatchEvent(new Event('input'));
-   delete $('compose-status').dataset.draftSaving;
-   $('compose-status').textContent=manual?'已提交后台，处理与交接进展见对话记录':lane?'输入已登记，送达状态见对话记录':'前台已接收';
-  }else if(!preserveDraft&&id===projectId){
-   delete $('compose-status').dataset.draftSaving;
-   $('compose-status').textContent='上一稿已登记，新输入仍保留';
+   sendReceipt.show(input);
   }
-  await refresh().catch(error=>{if(id===projectId)toast('发送已接收，但状态刷新失败：'+error.message+'；不会自动重发。');});
+  if(id===projectId&&gen===generation)await refresh().catch(error=>{if(id===projectId&&gen===generation)toast('状态刷新失败：'+error.message+'；不会自动重发。');});
   return result;
  }
- const draftWriter=ownsConversation?bindComposerDrafts({composer:$('composer'),current:()=>projectId&&!inputReason()?{projectId,target}:null,remember:({projectId,target,text})=>drafts.set(projectId+':'+target,text),persist:({projectId,target,text})=>call('draft',{target,text},projectId),onError:e=>toast('草稿保存失败：'+e.message),onInput:()=>{inputEpoch++;captureInput();}}):{settled:()=>Promise.resolve()};
+ const draftWriter=ownsConversation?bindComposerDrafts({composer:$('composer'),current:()=>projectId&&!inputReason()?{projectId,target}:null,remember:({projectId,target,text})=>drafts.set(projectId+':'+target,text),persist:({projectId,target,text})=>call('draft',{target,text},projectId),onError:e=>toast('草稿保存失败：'+e.message),onInput:()=>{inputEpoch++;sendReceipt.clear();captureInput();}}):{settled:()=>Promise.resolve()};
  function leaveHistory(){reportRequest++;if(!viewed?.history)return false;viewed=null;lockHistory();$('composer').disabled=false;toolbar.hidden=true;if(active)render();return true;}
  window.addEventListener('nozeli-content-closed',()=>{if(!leaveHistory()&&active&&ownsConversation)select('frontdesk');});
  window.nozeli.subscribe('workspace.control',event=>{
@@ -1456,5 +1756,14 @@ function buildDemoFrozenDiff(todo,sourceProject){
  window.nozeli.subscribe('agent',e=>{if(e.kind==='managed-faults')void serviceFaults.refresh();});
  window.addEventListener('nozeli-project-change',()=>{workControl.clear();serviceFaults.clear();});
  window.nozeli.subscribe('agent',e=>{if(e.projectId===projectId&&active&&!fixtureMode&&e.kind==='managed-activity')collaboration.update();});
- return {get active(){return active;},reachable:true,load,enable,send,refresh,observeFixture,flushDrafts:()=>draftWriter.settled(),clear(options){workControl.clear();serviceFaults.clear();clear(options);if(options?.rememberDraft===false)projectId=null;},onReport:openTodo};
+ // What the user typed into this conversation, oldest first. The transcript's
+ // own visibility rule keeps a sent text and its native echo as one item.
+ // Inputs typed in discussion windows (tags, drawings) carry the surface the
+ // host recorded and stay out of this list; those windows recall their own.
+ function sentHistory(){
+  const snapshot=sessionStore.getSnapshot();
+  if(!state||!Array.isArray(snapshot?.entries))return [];
+  return visibleSessionEntries(snapshot.entries,state).filter(entry=>entry.speaker==='user'&&entry.target==='frontdesk'&&entry.surface!=='discussion'&&typeof entry.text==='string'&&entry.text.trim()).sort((a,b)=>(a.sequence??0)-(b.sequence??0)||a.id.localeCompare(b.id)).map(entry=>entry.text);
+ }
+ return {get active(){return active;},reachable:true,load,enable,send,refresh,observeFixture,sentHistory,flushDrafts:()=>draftWriter.settled(),clear(options){workControl.clear();serviceFaults.clear();clear(options);if(options?.rememberDraft===false)projectId=null;},onReport:openTodo};
 }

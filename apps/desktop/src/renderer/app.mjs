@@ -2,6 +2,7 @@ import {mountExternalOpen,mountExternalDisplay} from './external-open-view.mjs';
 import {layoutGroups} from '../domain/workspace-layout.mjs';
 import {encodeRecoveryBytes,decodeRecoveryBytes,recoveryPptModel} from '../domain/office-recovery.mjs';
 import { mountContextMenu } from './context-menu.mjs';
+import { captureReading, restoreReading } from './reading-position.mjs';
 import {createDiscussionDrafts,ownsDiscussionReceipt} from './surface-identity-state.mjs';
 import {mountRegionDrawing,compositeDrawing} from './region-drawing.mjs';
 import {uiIcon} from './ui-icons.mjs';
@@ -24,19 +25,24 @@ import { mountPpt } from './ppt-view.mjs';
 import { mountSheet } from './sheet-view.mjs';
 import { mountWord } from './word-view.mjs';
 import { tagDisplayOrdinals } from './tag-numbering.mjs';
+import {createAnnotationNavigation} from './annotation-navigation.mjs';
 import { mountFileNavigator } from './file-navigator.mjs';
 import {mountSearchSurface} from './search-surface.mjs';
 import { mountFileTreeActions } from './file-tree-actions.mjs';
 import {mountProjectFileRefresh} from './project-file-refresh.mjs';
 import { tagProjectionContent } from './tag-projection-state.mjs';
 import { mountComposerMaterials } from './composer-materials.mjs';
-import { mountDocumentContextMenu, formatEditor, findInReadingSurface } from './document-context-menu.mjs';
+import { mountDocumentContextMenu, formatEditor, findInReadingSurface, pdfPageReference } from './document-context-menu.mjs';
 import './context-menu.css';
 import { mountDocumentDiff } from './document-diff.mjs';
 import { flushManagedReviews, applyManagedReviewBarrier, managedReviewComposing } from './managed-review.mjs';
-import { createSaveDrain } from './save-drain.mjs';
+import { createSaveDrain, createTextSaveSchedule } from './save-drain.mjs';
+import { captureDocumentGuard, recoveryInputKey } from './recovery-input.mjs';
 import './managed-review.css';
-import { mountFrozenChangeReader } from './frozen-change-reader.mjs';
+import { mountFrozenChangeReader, mountTexPdfComparison } from './frozen-change-reader.mjs';
+import { openDiffSelectionDiscussion } from './diff-selection-discussion.mjs';
+import {mountWorkspaceTitleDrag} from './workspace-title-drag.mjs';
+import {usesNativeWindowChrome} from './window-chrome.mjs';
 import { createTagSessionProjection } from './tag-session-projection.mjs';
 import { mountPdf } from './pdf-view.mjs';
 import { languageIdForPath, isCodePath } from './code-language.mjs';
@@ -48,7 +54,7 @@ import { openSearchPanel } from '@codemirror/search';
 import { anchorText,anchorAdvisory,textChangeSet } from '../domain/tag-anchors.mjs';
 import { mountWorkspace } from './workspace.mjs';
 import { mountAgent } from './agent-panel.mjs';
-import { makeAnchorTag, makeNoteTag, flushTagWindows, disposeTagWindows } from './note-tag.mjs';
+import { makeAnchorTag, makeNoteTag, flushTagWindows, disposeTagWindows, updateDiscussionLocation } from './note-tag.mjs';
 import './local-window.css';
 import { managedWorkRecords } from '../domain/managed-work-records.mjs';
 import {renderTagMarkdown} from './tag-markdown.mjs';
@@ -99,11 +105,13 @@ if(workspaceScope.role==='review-discussion'){
   await online.ready;
 }else{
 const isSurface = workspaceScope.role === 'surface';
+// What the last document open in this surface returned, and the restore to rerun when its failure is retried.
+let restoredDocumentOpen = null, restoreRetry = null;
 const isConversation = isSurface && workspaceScope.kind === 'conversation';
 const isDocumentMirror = isSurface && workspaceScope.kind === 'document' && workspaceScope.readOnly === true;
 const documentSource = workspaceScope.kind === 'document' ? workspaceScope.documentSource || {type:'project'} : {type:'project'};
 const isReviewDocument = documentSource.type !== 'project';
-const documentReadOnly = () => isDocumentMirror || documentSource.type === 'review-version' || ui.file?.readOnly === true;
+const documentReadOnly = () => isDocumentMirror || documentSource.type === 'review-version' || ui.file?.readOnly === true || ui.file?.sourceReadOnly === true;
 const ownsDocumentEvent = event => event.projectId === workspaceScope.projectId && event.relPath === workspaceScope.relPath && (isReviewDocument ? event.documentKey === workspaceScope.documentKey : !event.documentSource || event.documentSource.type === 'project');
 let documentPublishTimer = 0;
 let mirrorRevision = -1;
@@ -163,7 +171,7 @@ const resumeDrawing=document.createElement('button');resumeDrawing.type='button'
 const noteComposer=mountAnnotationComposer({root:$('note-form'),input:$('note-input')});
 function updateNoteSource(){
   const draft=ui.frozenNote||captureLiveAnchor();noteSource.hidden=!draft;
-  if(draft){noteSourceLabel.textContent=describeAnnotationSource({relPath:ui.file?.relPath,anchor:draft.anchor,text:ui.editor?.adapter.getText()||'',displayLocation:draft.displayLocation});noteSourceQuote.textContent=draft.anchor?.quote||(draft.kind?.endsWith('-point')?'文档位置 · 无文字摘录':'已固定的区域选区');}
+  if(draft){noteSourceLabel.textContent=describeAnnotationSource({relPath:draft.relPath??ui.file?.relPath,materialDigest:draft.materialDigest,sourceDraftDigest:draft.sourceDraftDigest,anchor:draft.anchor,text:ui.editor?.adapter.getText()||'',displayLocation:draft.displayLocation});noteSourceQuote.textContent=draft.anchor?.quote||(draft.kind?.endsWith('-point')?'文档位置 · 无文字摘录':'已固定的区域选区');}
   resumeDrawing.hidden=!draft?.drawing;noteComposer.reset();positionNoteForm();
 }
 const imageToolbar=document.createElement('div');imageToolbar.id='image-toolbar';imageToolbar.hidden=true;
@@ -173,14 +181,12 @@ $('reader-scroll').before(imageToolbar);
 for(const [id,value] of [['image-out',1/1.2],['image-in',1.2],['image-fit',null],['image-actual','actual']])$(id).addEventListener('click',()=>ui.pdf?.zoom(value));
 $('image-region').addEventListener('click',()=>ui.pdf?.region($('image-region').getAttribute('aria-pressed')!=='true'));
 $('image-pan').addEventListener('click',()=>ui.pdf?.pan?.($('image-pan').getAttribute('aria-pressed')!=='true'));
-const SAVE_DELAY = 700;
-const SAVE_MAX_WAIT = 2000;
 const inputCompositions=new Set();
 for(const input of [$('composer'),$('note-input')]){
   input.addEventListener('compositionstart',()=>inputCompositions.add(input));
   input.addEventListener('compositionend',()=>inputCompositions.delete(input));
 }
-const projectComposing=()=>ui.composing||inputCompositions.size>0;
+const projectComposing=()=>ui.composing||inputCompositions.size>0||Boolean(ui.file?.kind==='sheet'&&ui.word?.isComposing());
 let actions = Promise.resolve();
 function enqueue(action, freeze = false) {
   const run = actions.then(async () => {
@@ -198,7 +204,8 @@ function enqueue(action, freeze = false) {
     : workspaceGroups?.open({kind:'document',relPath,documentSource:source,viewState:view});
   let projectReady = false;
   const projectSwitches = createProjectSwitches({schedule:action=>enqueue(()=>holdProjectInput(action),true),transition:activateProjectNow,current:()=>ui.project?.id,ready:()=>projectReady&&!ui.viewBlocked,onPending:renderProjectPending,onError:error=>{showFailure(error);workspace.toast(error.message);setStatus('error',error.message);}});
-  const activateProject = projectId => projectSwitches.request(projectId);
+  let pickingProject=false,navigationIntent=0;
+  const activateProject = projectId => {navigationIntent++;return projectSwitches.request(projectId);};
   let projectNavigationHeldNodes=null;
   function holdProjectNavigation(held){
     if(held){
@@ -224,6 +231,7 @@ function enqueue(action, freeze = false) {
     finally{inputs.forEach((input,index)=>{input.readOnly=readOnly[index];});}
   }
   function renderProjectPending(projectId=projectSwitches.pending()) {
+    workspaceGroups?.setProjectPending(pickingProject||Boolean(projectId));
     for(const button of $('recent').querySelectorAll('[data-project-id]')){
       const pending=button.dataset.projectId===projectId;
       button.setAttribute('aria-busy',String(pending));
@@ -388,7 +396,10 @@ function enqueue(action, freeze = false) {
     const available=Math.max(80,Math.min(innerHeight,bounds.bottom)-bounds.top-16);
     form.style.maxHeight=available+'px';form.style.overflowY='auto';
     const height=Math.min(available,form.offsetHeight||220);
-    form.style.top=`${Math.max(bounds.top+8,Math.min(Math.min(innerHeight,bounds.bottom)-height-8,ui.selectionRect.bottom+8))}px`;
+    const top=bounds.top+8,limit=Math.min(innerHeight,bounds.bottom)-height-8;
+    const below=ui.selectionRect.bottom+8,above=ui.selectionRect.top-height-8;
+    const preferred=ui.file?.kind==='text'&&below>limit&&above>=top?above:below;
+    form.style.top=`${Math.max(top,Math.min(limit,preferred))}px`;
   }
   function beginNote({ anchored = false } = {}) {
     if (documentReadOnly()) return workspace.toast('当前文档只读，请回到可编辑文档添加备注。');
@@ -547,7 +558,6 @@ const ui = {
   timer: 0,
   maxTimer: 0,
   dirtySince: 0,
-  maxFlushPending: false,
   lastSavedText: null,
   anchorTransactions: [],
   conflict: null,
@@ -564,7 +574,14 @@ const ui = {
   textMode: 'edit',
   projectSettings: { focusMode: false },
 };
-const workspace = mountWorkspace({ save: () => writeView(), saveProjectSettings: settings => { if (!ui.project) return; ui.projectSettings = { focusMode: settings?.focusMode === true }; return writeView({ projectSettings: ui.projectSettings }); }, openProject: pickProject, addNote: options => beginNote(options), send: () => window.__agentSend?.() });
+const workspace = mountWorkspace({
+  save: () => writeView(),
+  saveProjectSettings: settings => { if (!ui.project) return; ui.projectSettings = { focusMode: settings?.focusMode === true }; return writeView({ projectSettings: ui.projectSettings }); },
+  openProject: pickProject, addNote: options => beginNote(options), send: () => window.__agentSend?.(),
+  canCloseDocumentSilently: () => Boolean(ui.file && !ui.dirty && !ui.wordDirty && !textSaves.pending() &&
+    !projectComposing() && !ui.conflict && !ui.sourceMissing && !ui.file.sourceChanged && ui.file.diskPresent !== false &&
+    !ui.viewBlocked && !ui.documentHolds.size && !regionDrawing.active() && !workspace.hasOverflowEdits(ui.project?.id)),
+});
 if (!isSurface) workspaceGroups = mountWorkspaceGroups({invoke,scope:workspaceScope,toast:workspace.toast});
 let adminAgent=null;
 if(workspaceScope.role==='shell'){
@@ -586,10 +603,12 @@ const composerMaterials = isConversation ? mountComposerMaterials({
     return { relPath: ui.file.relPath, absPath };
   },
   exposeProjectRoot: () => ui.project?.rootDisplay || ui.project?.root || '',
+  // ↑/↓ recall what was typed into this conversation; the panel owns that list.
+  sentHistory: () => agentPanel?.sentHistory?.() ?? [],
 }) : null;
 window.__composerMaterials = composerMaterials;
 mountInterfaceAppearance();
-for(const [id,action,label] of [['show-note','note','添加本地备注'],['cancel-note','close-view','收起备注编辑'],['add-note','save','保存本地备注，不发送'],['code-jump','jump-definition','跳转到当前符号定义'],['pdf-search-next','next','下一处匹配']]){
+for(const [id,action,label] of [['show-note','note','添加本地备注'],['cancel-note','close-view','收起备注编辑'],['add-note','save','保存本地备注，不发送'],['code-jump','jump-definition','跳转到当前符号定义'],['pdf-search-next','next','下一匹配页']]){
  const button=$(id);if(button)setActionButton(button,action,{label,text:''});
 }
 const pdfSearchButton=$('pdf-search')?.querySelector('button[type="submit"]');
@@ -641,11 +660,82 @@ window.addEventListener('nozeli-layout-change', () => {
 });
 $('composer').disabled = true;
 const beside = { editor: null, pdf: null, file: null, diff: null, diffHost: null };
-const texWorkspace = mountTexWorkspace({ getContext: () => ui, beside, closeBeside });
+const annotationNavigation = createAnnotationNavigation({
+  toast:message => workspace.toast(message),
+  current() {
+    if (isReviewDocument || beside.diff || ui.file?.kind !== 'text' || !ui.editor) return null;
+    const reading = ui.textMode === 'read';
+    const host = $(reading ? 'text-preview' : 'text-host');
+    if (host.hidden) return null;
+    return {editor:ui.editor, ordinals:ui.noteDisplayOrdinals, reading, host,
+      scroller:reading ? $('reader-scroll') : ui.editor.adapter.getScrollElement()};
+  },
+  readingStyle() {
+    const style = $('app').style;
+    return style.getPropertyValue('--reader-font') + ':' + style.getPropertyValue('--reading-width');
+  },
+});
+const texWorkspace = mountTexWorkspace({ getContext: () => ui, beside, closeBeside, openFile, toast: message => workspace.toast(message) });
+document.addEventListener('click', event => {
+  const button = event.target.closest?.('.note-anchor .note-index');
+  if (button) annotationNavigation.track(button);
+}, true);
 const markdownWorkspace = mountMarkdownWorkspace({ getContext: () => ui, render: renderTextPreview, project: projectPreviewTags, saveView: writeView, layout: () => window.dispatchEvent(new Event('nozeli-layout-change')) });
 const webWorkspace = mountWebWorkspace({getContext:()=>ui,invoke,mountDiff:mountDocumentDiff,saveView:writeView,whenReady:()=>actions,layout:()=>window.dispatchEvent(new Event('nozeli-layout-change')),documentSource:()=>documentSource,documentReadOnly:()=>documentReadOnly()});
 const comparison = mountDocumentComparison({current:()=>ui.project?{projectId:ui.project.id,relPath:ui.file?.relPath,documentSource,documentKey:workspaceScope.documentKey,kind:ui.file?.kind,dirty:ui.dirty||ui.composing}:null,invoke,openSnapshot:(file,diff,owner,left)=>enqueue(()=>{if(ui.project?.id===owner.projectId&&ui.file?.relPath===owner.relPath&&owner.documentKey===workspaceScope.documentKey)return openBesideSnapshot(file,diff,left);},true),toast:message=>workspace.toast(message)});
-const frozenChangeReader = mountFrozenChangeReader({parent:$('documents'),invoke,mountDiff:mountDocumentDiff,currentProjectId:()=>ui.project?.id,...(isSurface&&workspaceScope.kind==='diff'?{onExit:async()=>{const result=await invoke('workspace.control',{type:'workspace-action',projectId:workspaceScope.projectId,viewId:workspaceScope.viewId,command:{type:'closeContent',viewId:workspaceScope.viewId}});if(!result.ok)throw Error(result.error?.message||'关闭对比失败，内容仍保留。');}}:{})});
+const diffSurface = isSurface && workspaceScope.kind === 'diff';
+async function diffWorkspaceAction(command) {
+  const {projectId,viewId}=workspaceScope;
+  const result=await invoke('workspace.control',{type:'workspace-action',projectId,viewId,command});
+  if(!result.ok)throw Error(result.error?.message||'工作区操作失败');
+}
+if(diffSurface||isSurface&&workspaceScope.kind==='document')mountWorkspaceTitleDrag({tree:$('documents'),call:async(op,payload)=>{
+  const result=await invoke(op,{projectId:workspaceScope.projectId,...payload});
+  if(!result.ok)throw Error(result.error?.message||'拖动失败');
+  return result.value;
+},toast:message=>workspace.toast(message)});
+function updateDocumentWindowButton(button){
+  const docked=workspaceScope.windowId==='main';
+  setActionButton(button,docked?'float-view':'dock-view',{label:docked?'独立窗口':'返回主工作区'});
+}
+function documentWindowButton(){
+  const button=document.createElement('button');
+  button.type='button';
+  button.id='document-window-toggle';
+  updateDocumentWindowButton(button);
+  button.addEventListener('click',async()=>{
+    if(button.getAttribute('aria-disabled')==='true')return;
+    const hadFocus=document.activeElement===button;
+    button.setAttribute('aria-disabled','true');
+    try{
+      const result=await invoke('workspace.control',{type:'document-window-toggle',projectId:workspaceScope.projectId,windowId:workspaceScope.windowId});
+      if(!result.ok)throw Error(result.error?.message||'切换窗口失败');
+    }catch(error){
+      workspace.toast(error.message);
+      if(hadFocus&&document.hasFocus()&&document.activeElement===document.body&&button.getClientRects().length)button.focus({preventScroll:true});
+    }
+    finally{button.removeAttribute('aria-disabled');}
+  });
+  return button;
+}
+if(isSurface&&workspaceScope.kind==='document')$('document-more').before(documentWindowButton());
+const frozenChangeReader = mountFrozenChangeReader({
+  parent:$('documents'),invoke,mountDiff:mountDocumentDiff,mountPdf,currentProjectId:()=>ui.project?.id,
+  ...(diffSurface?{
+    onExit:()=>diffWorkspaceAction({type:'closeContent',viewId:workspaceScope.viewId}),
+    chrome:{
+      decorate(head,actions){
+        actions.prepend(documentWindowButton());
+        head.classList.add('workspace-pane-header');
+        head.dataset.sourceView=workspaceScope.viewId;
+        head.classList.toggle('nozeli-draggable',workspaceScope.windowId!=='main'&&!usesNativeWindowChrome());
+      },
+      items(trigger){
+        return [{id:'layout',label:'分区与窗口…',run:()=>openDocumentLayout(trigger)}];
+      },
+    },
+  }:{}),
+});
 const openFrozenChange = target => (!isSurface || workspaceScope.kind!=='diff')
   ? (isSurface?invoke('workspace.control',{type:'report',projectId:ui.project?.id,report:{id:crypto.randomUUID(),projectId:ui.project?.id,kind:'diff',target,title:'Diff'}}):workspaceGroups.open({kind:'diff',resourceId:crypto.randomUUID(),viewState:{target,title:'Diff'}}))
   : enqueue(() => {
@@ -671,15 +761,42 @@ function setDiffMode(enabled) {
     const head=document.createElement('div');head.className='document-diff-head';const left=document.createElement('header'),right=document.createElement('header'),label=document.createElement('span');label.className='document-diff-title';
     label.textContent=beside.leftSnapshot?beside.leftSnapshot.relPath+' · '+versionCaption(beside.leftSnapshot.version):ui.file.relPath+' · 当前内容'+(ui.dirty||ui.composing?'（含草稿）':'');label.title=label.textContent+' · 进入对比时的快照';left.append(label);
     const navigation=document.createElement('div');navigation.className='diff-navigation';const previous=document.createElement('button'),next=document.createElement('button'),count=document.createElement('span');previous.type=next.type='button';previous.id='diff-previous';next.id='diff-next';count.id='diff-count';count.setAttribute('role','status');setActionButton(previous,'diff-previous',{label:'上一处差异',text:''});setActionButton(next,'diff-next',{label:'下一处差异',text:''});navigation.append(previous,count,next);left.append(navigation);
-    const diffMore=panelButton('diff-primary-more');left.append(diffMore);beside.diffHeaderDisposers=[observePanelWidth(left),observePanelWidth(right)];
-    diffMore.addEventListener('click',()=>documentMenu.openMore(beside.diff.merge.a.dom,diffMore));
+    if($('document-window-toggle')){
+      head.classList.add('workspace-pane-header','document-comparison-header');
+      head.dataset.sourceView=workspaceScope.viewId;
+      head.classList.toggle('nozeli-draggable',workspaceScope.windowId!=='main'&&!usesNativeWindowChrome());
+      label.classList.add('workspace-pane-title');
+      left.append($('document-window-toggle'),$('document-more'),$('close-subject'));
+    }else{
+      const diffMore=panelButton('diff-primary-more');left.append(diffMore);
+      diffMore.addEventListener('click',()=>documentMenu.openMore(beside.diff.merge.a.dom,diffMore));
+    }
+    beside.diffHeaderDisposers=[observePanelWidth(left),observePanelWidth(right)];
     right.append($('secondary-path'),comparisonChange,$('secondary-pane').querySelector('.compare-switch'),$('secondary-close'),$('secondary-more'));head.append(left,right);
     const body=document.createElement('div');body.className='document-diff-body';beside.diffHost.append(head,body);
-    beside.diff = mountDocumentDiff({ parent: body, leftPath: beside.leftSnapshot?.relPath||ui.file.relPath, leftText: beside.leftSnapshot?beside.leftSnapshot.text:ui.editor.adapter.getText(), rightPath: beside.file.relPath, rightText: beside.file.text,onNavigate:(index,total)=>{count.textContent=total?(index<0?`${total}处差异`:`${index+1}/${total}处差异`):'内容相同';previous.disabled=next.disabled=!total;} });
+    const leftFile=beside.leftSnapshot||ui.file,rightFile=beside.file;
+    const leftPath=leftFile.relPath,rightPath=rightFile.relPath;
+    const leftText=beside.leftSnapshot?leftFile.text:ui.editor.adapter.getText(),rightText=rightFile.text;
+    const leftVersion=leftFile.version,rightVersion=rightFile.version;
+    const host=beside.diffHost,projectId=ui.project.id;
+    const compareVersionLabel=(version,fallback)=>version==null?fallback:typeof version==='number'?`v${version}`:versionCaption(version);
+    beside.diff = mountDocumentDiff({ parent: body, leftPath, leftText, rightPath, rightText,onNavigate:(index,total)=>{count.textContent=total?(index<0?`${total}处差异`:`${index+1}/${total}处差异`):'内容相同';previous.disabled=next.disabled=!total;} });
+    beside.diffSelection={diff:beside.diff,leftPath,rightPath,leftVersion:compareVersionLabel(leftVersion,'当前缓冲区快照'),rightVersion:compareVersionLabel(rightVersion,'对照文件快照')};
+    beside.diffSelection.leftSource=JSON.stringify([leftFile.documentSource||documentSource,leftVersion??null]);
+    beside.diffSelection.rightSource=JSON.stringify([rightFile.documentSource||(rightVersion!=null?documentSource:{type:'project'}),rightVersion??null]);
+    if(/\.tex$/i.test(leftPath)&&/\.tex$/i.test(rightPath)){
+      beside.pdfComparison=mountTexPdfComparison({overlay:host,body,navigation,header:right,invoke,mountPdf,labels:['左侧版本','右侧版本'],loadComparison:()=>invoke('tex.compare',{
+        projectId,before:{relPath:leftPath,text:leftText,documentSource:leftFile.documentSource||documentSource,...(leftVersion!=null?{version:leftVersion}:{})},
+        after:{relPath:rightPath,text:rightText,documentSource:rightFile.documentSource||(rightVersion!=null?documentSource:{type:'project'}),...(rightVersion!=null?{version:rightVersion}:{})},
+      }),isCurrent:()=>beside.diffHost===host&&ui.project?.id===projectId});
+    }
     previous.addEventListener('click',()=>beside.diff?.navigate(-1));next.addEventListener('click',()=>beside.diff?.navigate(1));
   } else {
+    beside.pdfComparison?.destroy(); beside.pdfComparison=null;
+    beside.diffSelection=null;
     beside.diffHeaderDisposers?.forEach(dispose=>dispose());beside.diffHeaderDisposers=null;
     if(beside.diffHost)$('secondary-pane').querySelector('.reader-bar').append($('secondary-path'),comparisonChange,beside.diffHost.querySelector('.compare-switch'),$('secondary-close'),$('secondary-more'));
+    if(beside.diffHost?.contains($('document-window-toggle'))) $('reader-bar').querySelector('.desk-tools').append($('document-window-toggle'),$('document-more'),$('close-subject'));
     beside.diff?.destroy(); beside.diff = null;
     beside.diffHost?.remove(); beside.diffHost = null;
   }
@@ -829,6 +946,7 @@ async function navigateCode({ path: targetPath, sourcePath, projectRelative = fa
 
 function setTextMode(mode) {
   documentMenu.close();
+  annotationNavigation.release();
   if(webWorkspace.active()){webWorkspace.setMode('source');return;}
   ui.previewAnchor = null;
   ui.selectionRect = null;
@@ -922,14 +1040,17 @@ document.addEventListener('keyup', event => {
   capturePreviewSelection();
 });
 
-function showFailure(error) {
+function showFailure(error, { caption = '保存失败', exportDraft = true } = {}) {
   const box = $('save-failure');
   box.hidden = false;
-  $('recover-sheet-close').hidden = ui.file?.kind !== 'sheet';
+  const sheetDraft=ui.file?.kind==='sheet'&&ui.word&&ui.wordDirty;
+  $('recover-sheet-close').hidden = !sheetDraft;
+  $('export-sheet-draft').hidden = !sheetDraft;
   const conflict = error?.code === 'CONFLICT', office = ['word','sheet'].includes(ui.file?.kind);
   $('save-error').textContent = conflict
-    ? '原文件已被其他操作修改，本次未覆盖原文件。你的编辑仍保留在当前工作区。' + (office ? '请先保留恢复副本，再核对原文件。' : '可先“导出草稿”保留副本，再核对原文件；确认要替换时才选“仍用草稿写入”。')
+    ? '原文件已被其他操作修改，本次未覆盖原文件。你的编辑仍保留在当前工作区。' + (sheetDraft ? '可导出 XLSX 副本，也可关闭表格并保留本机恢复副本。' : office ? '请先保留恢复副本，再核对原文件。' : '可先“导出草稿”保留副本，再核对原文件；确认要替换时才选“仍用草稿写入”。')
     : error?.message || '保存失败，草稿仍在。';
+  if(sheetDraft&&error?.code==='READONLY')$('save-error').textContent+=' 可导出 XLSX 副本，也可关闭表格并保留本机恢复副本。';
   let detail = $('save-error-detail');
   if (!detail) {
     detail = document.createElement('details');detail.id = 'save-error-detail';
@@ -939,18 +1060,23 @@ function showFailure(error) {
   detail.hidden = !conflict;
   detail.lastElementChild.textContent = [error?.code,error?.message].filter(Boolean).join('\n');
   if (['word','sheet'].includes(ui.file?.kind) && error?.details?.recoveryPath) $('save-error').textContent += ` 恢复副本：${error.details.recoveryPath}`;
-  $('export-draft').hidden = ['word','sheet'].includes(ui.file?.kind);
   $('overwrite-draft').hidden = ['word','sheet'].includes(ui.file?.kind) || !(error?.code === 'CONFLICT' || error?.code === 'DELETED');
+  $('export-draft').hidden = !exportDraft || ['word','sheet'].includes(ui.file?.kind);
   ui.conflict = error;
-  setStatus(error?.code === 'CONFLICT' || error?.code === 'DELETED' ? 'conflict' : 'error', '保存失败');
+  setStatus(error?.code === 'CONFLICT' || error?.code === 'DELETED' ? 'conflict' : 'error', error?.code === 'CONFLICT' || error?.code === 'DELETED' ? '保存失败' : caption);
 }
 
 function clearFailure() {
   $('save-failure').hidden = true;
   ui.conflict = null;
+  restoreRetry = null;
 }
 let recoveryGeneration = 0;
 let agentPanel;
+const sheetRecoveryMessage=({sheetRecoveryPath,relPath})=>sheetRecoveryPath
+  ? `未覆盖原文件。表格编辑快照已保留：${sheetRecoveryPath}`
+  : `未覆盖原文件。${relPath} 的编辑副本已保留，可在“设置 → 本机恢复”中导出 XLSX。`;
+const download=(name,bytes,type)=>{const url=URL.createObjectURL(new Blob([bytes],{type})),link=document.createElement('a');link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
 async function flushConversationDrafts(){
  try{await flushTagWindows();await agentPanel?.flushDrafts();return {ok:true};}
  catch(error){return {ok:false,error:{code:error.code||'CONVERSATION_DRAFT_FAILED',message:'对话草稿未能持久化；原输入保留，请重试。'}};}
@@ -968,18 +1094,38 @@ async function retainWorkspace() {
     if (workspaceScope.relPath && ui.file?.relPath !== workspaceScope.relPath) return {ok:true, retained:false, reason:'document-not-loaded'};
   } else if (!ui.project) return {ok:true};
   if (projectComposing()) return {ok:false,composing:true,error:{code:'COMPOSING',message:'输入法组合尚未结束，未关闭。'}};
+  if(workspace.hasOverflowEdits(ui.project?.id)){
+    const error={code:'NOTE_DRAFT_CAPACITY',message:'备注编辑草稿未持久化：请先保存或删除仅保留在内存中的备注编辑。'};
+    showFailure(error);return {ok:false,error};
+  }
   if(ui.file?.kind==='image'){const imageView=await writeView();if(!imageView.ok)return imageView;}
-  window.clearTimeout(ui.timer); window.clearTimeout(ui.maxTimer); ui.maxTimer = 0;
+  if(ui.file?.kind==='sheet'&&ui.word&&(!ui.file.sourceReadOnly||ui.wordDirty)){
+    try{await ui.word.flushEdit();}
+    catch(error){
+      if(error.code==='COMPOSING')return {ok:false,composing:true,error:{code:error.code,message:error.message}};
+      showFailure(error);return {ok:false,error:{code:error.code||'SHEET_COMMIT_FAILED',message:error.message}};
+    }
+  }
+  textSaves.cancel();
   const project = ui.project, file = ui.file, generation = ++recoveryGeneration;
-  const revision = ui.wordRevision, baseDigest = ui.baseDigest, sourceDigest = file?.digest, baselineText = ui.lastSavedText;
+  const baseDigest = ui.baseDigest, sourceDigest = file?.digest, baselineText = ui.lastSavedText;
   const captureStatus=()=>({dirty:Boolean(ui.dirty||ui.wordDirty),composing:projectComposing(),conflict:Boolean(ui.conflict),missing:Boolean(ui.sourceMissing||ui.file?.diskPresent===false),readOnly:documentReadOnly()});
-  const capturedDocumentStatus=captureStatus();
+  const {status:capturedDocumentStatus, unchanged} = captureDocumentGuard(ui, captureStatus);
   rememberConversationView();
   const workspaceSnapshot = workspace.snapshot(), materialsSnapshot = window.__composerMaterials?.snapshotPersist();
-  const inputIdentity = JSON.stringify([workspaceSnapshot,materialsSnapshot,ui.frozenNote]);
-  let candidate;
+  const inputIdentity = recoveryInputKey(workspaceSnapshot, materialsSnapshot, ui.frozenNote, workspaceScope.viewState);
+  let candidate, sheetSnapshot;
+  const sheet=file?.kind==='sheet'&&ui.word;
+  const captureSheetSnapshot=async()=>{
+    sheetSnapshot=await sheet.snapshot();
+    candidate=null;
+    if(!sheetSnapshot.byteLength)throw Error('未能读取表格编辑快照。');
+  };
   try {
-    candidate = file?.kind === 'text' && ui.editor ? {text:ui.editor.adapter.getText()}
+    if(sheet&&(!file.sourceReadOnly||capturedDocumentStatus.dirty)){
+      try{candidate={bytes:encodeRecoveryBytes(await sheet.export())};}
+      catch(error){if(error.code==='COMPOSING')throw error;await captureSheetSnapshot();}
+    }else candidate = file?.kind === 'text' && ui.editor ? {text:ui.editor.adapter.getText()}
       : file?.kind === 'ppt' && ui.word ? {model:recoveryPptModel(ui.word.snapshot()),bytes:encodeRecoveryBytes(await ui.word.export())}
       : file?.kind === 'ppt' && !ui.word ? (() => {
           // The initial import failed, so no editor exists. An original
@@ -993,121 +1139,68 @@ async function retainWorkspace() {
           if (!file.bytes) throw Object.assign(new Error('PPTX 编辑器未打开且原始内容不可用，未能保留；窗口保留，请重试。'), {code:'PPT_SOURCE_UNAVAILABLE'});
           return {bytes:encodeRecoveryBytes(new Uint8Array(file.bytes)), sourceRead:true};
         })()
-      : file?.kind === 'sheet' && ui.word ? await (async()=>{
-          try{return {bytes:encodeRecoveryBytes(await ui.word.export())};}
-          catch(error){if(!ui.word.snapshot)throw error;return {sheetSnapshot:encodeRecoveryBytes(await ui.word.snapshot())};}
-        })()
-      : file?.kind === 'word' && ui.word ? {bytes:encodeRecoveryBytes(await ui.word.export())}
-      : file?.bytes ? {bytes:encodeRecoveryBytes(new Uint8Array(file.bytes))} : null;
+      : file?.kind==='word' && ui.word ? {bytes:encodeRecoveryBytes(await ui.word.export())}
+      : file?.bytes ? {bytes:encodeRecoveryBytes(file.bytes)} : null;
     if(file?.kind==='text'&&ui.editor&&documentSource.type==='project'&&!treeRecoveryState&&(ui.dirty||candidate.text!==baselineText)){
       const retained=await invoke('file.retain',{projectId:project.id,relPath:file.relPath,baseDigest,text:candidate.text});
       if(!retained.ok){showFailure(retained.error);return retained;}
     }
   } catch (error) {
     const result = {ok:false,error:{code:error.code || (file?.kind==='text'?'TEXT_RETENTION_FAILED':'OFFICE_RECOVERY_FAILED'),message:error.message}};
+    if(error.code==='COMPOSING')return {...result,composing:true};
     showFailure(result.error); return result;
   }
-  const refuse = (message,code='RECOVERY_CHANGED') => ({ok:false,error:{code,message}});
-  const officeRetention = Boolean(file && ui.word && ['word','sheet','ppt'].includes(file.kind));
-  const dtoEqual = (a,b) => Boolean(a&&b&&a.encoding===b.encoding&&a.byteLength===b.byteLength&&a.data===b.data);
-  // One verification window, no retries: capture the live scene (editor
-  // reference, edit revision, save baseline, source file, document status)
-  // immediately before the verification export; after it resolves, the exact
-  // same scene must still hold synchronously. Only then do exact candidate
-  // byte-DTO comparisons stand. Any further move — an edit landing during the
-  // second export included — leaves the scene unknown and refuses. TEXT and
-  // every non-office kind keep the original strict object/digest identity and
-  // never enter this path.
-  const verifiedScene = async () => {
-    const hostProject=ui.project, word=ui.word, revisionNow=ui.wordRevision, baseline=ui.baseDigest, doc=ui.file;
-    const docIdentity=doc?{relPath:doc.relPath,digest:doc.digest,materialDigest:doc.materialDigest}:null;
-    const status=captureStatus();
-    let recheck;
-    try {
-      recheck = file.kind === 'ppt' ? {model:recoveryPptModel(word.snapshot()),bytes:encodeRecoveryBytes(await word.export())}
-        : file.kind === 'sheet' ? await (async()=>{try{return {bytes:encodeRecoveryBytes(await word.export())};}catch(error){if(!word.snapshot)throw error;return {sheetSnapshot:encodeRecoveryBytes(await word.snapshot())};}})()
-        : {bytes:encodeRecoveryBytes(await word.export())};
-    } catch { return null; }
-    // The verification stands only for the exact scene it captured: the same
-    // project, editor reference, edit revision, save baseline and source
-    // identity (reference or same relPath/digest/material re-read) must hold
-    // synchronously after the export resolves, together with the status.
-    const holds = () => ui.project===hostProject && ui.word===word && ui.wordRevision===revisionNow && ui.baseDigest===baseline
-      && (ui.file===doc || Boolean(docIdentity&&ui.file&&ui.file.relPath===docIdentity.relPath&&ui.file.digest===docIdentity.digest&&ui.file.materialDigest===docIdentity.materialDigest))
-      && !projectComposing() && JSON.stringify(captureStatus())===JSON.stringify(status);
-    if (!holds()) return null;
-    // Every component present on either side must match exactly — a PPT
-    // candidate with model AND bytes requires BOTH equal, never one winning.
-    const bytesEqual=()=> !candidate?.bytes&&!recheck.bytes || candidate?.bytes&&recheck.bytes&&dtoEqual(candidate.bytes,recheck.bytes);
-    const modelEqual=()=> candidate?.model===undefined&&!recheck.model || candidate?.model!==undefined&&recheck.model!==undefined&&JSON.stringify(candidate.model)===JSON.stringify(recheck.model);
-    const snapshotEqual=()=> !candidate?.sheetSnapshot&&!recheck.sheetSnapshot || candidate?.sheetSnapshot&&recheck.sheetSnapshot&&dtoEqual(candidate.sheetSnapshot,recheck.sheetSnapshot);
-    return bytesEqual()&&modelEqual()&&snapshotEqual() ? {status} : null;
-  };
-  // A moved save baseline, a project switch, active composition or a genuinely
-  // different source always refuses: the retention would capture the wrong
-  // scene. Identity churn alone — an editor-internal docChanged transaction
-  // (e.g. load normalization) or a same-content file re-read during the export
-  // — is only acceptable for office surfaces after verifiedScene() proves the
-  // retained candidate bytes are still the live editor content.
-  const sourceIntact = () => ui.file === file || Boolean(file && ui.file && ui.file.relPath === file.relPath && ui.file.digest === sourceDigest && ui.file.materialDigest === file.materialDigest);
-  let documentStatus=capturedDocumentStatus;
-  if (project !== ui.project || baseDigest !== ui.baseDigest || projectComposing() || !sourceIntact()) return refuse('保存期间内容已变化，请重试；窗口仍保留。');
-  if (revision !== ui.wordRevision || file !== ui.file) {
-    if (!officeRetention) return refuse('保存期间内容已变化，请重试；窗口仍保留。');
-    const verified=await verifiedScene();
-    if (!verified) return refuse('保存期间内容已变化，请重试；窗口仍保留。');
-    documentStatus=verified.status;
-  }
-  if(JSON.stringify(capturedDocumentStatus)!==JSON.stringify(captureStatus())){
-    const moved=Object.keys(capturedDocumentStatus).filter(key=>capturedDocumentStatus[key]!==captureStatus()[key]);
-    // A status change alone is only tolerable for office surfaces when it is
-    // exactly dirty turning on AND verifiedScene() proved the content; the
-    // published status is then the honest dirty one, never a clean one.
-    if(!(moved.length===1&&moved[0]==='dirty'&&captureStatus().dirty&&officeRetention))return refuse('保存期间文档状态已变化，请重试。');
-    const verified=await verifiedScene();
-    if (!verified) return refuse('保存期间文档状态已变化，请重试。');
-    documentStatus=verified.status;
-  }
-  const result = await invoke('workspace.recovery', {
+  const changed={ok:false,error:{code:'RECOVERY_CHANGED',message:'有更新的编辑尚未保留，请重试；窗口仍保留。'}};
+  if(!unchanged())return changed;
+  const viewState = isSurface ? captureSurfaceView(workspaceSnapshot, materialsSnapshot) : workspaceScope.viewState;
+  const persist=()=>invoke('workspace.recovery', {
     projectId:project.id, viewId:workspaceScope.viewId, relPath:file?.relPath, kind:file?.kind,
     baseDigest, sourceDigest, generation, candidate, baselineText,
-    documentStatus,
+    ...(sheetSnapshot?{sheetSnapshot}:{}),
+    documentStatus:capturedDocumentStatus,
     ...(isReviewDocument?{expectedDraftRevision:file?.review?.draftRevision,reviewVersion:file?.review?.reviewVersion}:{}),
     workspace:workspaceSnapshot, composerMaterials:materialsSnapshot,
-    viewState:workspaceScope.viewState, frozenNote:ui.frozenNote,
-    selection:ui.editor?.adapter.getSelection?.(), scrollTop:ui.editor?.adapter.getScrollTop?.() ?? $('reader-scroll').scrollTop,
+    viewState, frozenNote:ui.frozenNote,
+    selection:isSurface ? viewState.fileView.selection : ui.editor?.adapter.getSelection?.(),
+    scrollTop:isSurface ? viewState.scrollTop : ui.textMode === 'read' ? $('reader-scroll').scrollTop : ui.editor?.adapter.getScrollTop?.() ?? $('reader-scroll').scrollTop,
   });
+  let result=await persist();
+  if(sheet&&!sheetSnapshot&&(!file.sourceReadOnly||capturedDocumentStatus.dirty)&&result.error?.code==='INVALID_SHEET_RECOVERY'){
+    if(!unchanged())return changed;
+    try{await captureSheetSnapshot();}catch(error){
+      if(error.code==='COMPOSING')return {ok:false,composing:true,error:{code:error.code,message:error.message}};
+      showFailure(error);return {ok:false,error:{code:error.code||'OFFICE_RECOVERY_FAILED',message:error.message}};
+    }
+    if(!unchanged())return changed;
+    result=await persist();
+  }
   if (!result.ok) { showFailure(result.error); return result; }
-  if (inputIdentity !== JSON.stringify([workspace.snapshot(),window.__composerMaterials?.snapshotPersist(),ui.frozenNote])) return refuse('有更新的输入尚未保留，请重试关闭。');
-  // Post-publication: the published candidate and status must still describe
-  // the live scene. Text compares its editor text; office surfaces with any
-  // identity move require one more verifiedScene() proof; the source must
-  // still be intact; and the live status must equal the published one — only
-  // a dirty turn-on for office content re-verified by exact bytes may stand
-  // (honest dirty), never an unverified clean over a dirty scene.
-  if (project !== ui.project || baseDigest !== ui.baseDigest || projectComposing() || !sourceIntact() || candidate?.text !== undefined && candidate.text !== ui.editor?.adapter.getText()) return refuse('有更新的编辑尚未保留，请重试关闭。');
-  if (revision !== ui.wordRevision || file !== ui.file) {
-    if (!officeRetention) return refuse('有更新的编辑尚未保留，请重试关闭。');
-    if (!(await verifiedScene())) return refuse('有更新的编辑尚未保留，请重试关闭。');
+  if(result.value?.generation!==generation)return changed;
+  // Recovery protects the buffer; native surfaces bootstrap from the layout.
+  if (isConversation || (file?.kind === 'text' && ui.editor)) {
+    if (!unchanged()) return changed;
+    const saved = await writeView();
+    if (!saved.ok) return saved;
   }
-  if(JSON.stringify(documentStatus)!==JSON.stringify(captureStatus())){
-    const moved=Object.keys(documentStatus).filter(key=>documentStatus[key]!==captureStatus()[key]);
-    if(!(officeRetention&&moved.length===1&&moved[0]==='dirty'&&captureStatus().dirty))return refuse('有更新的编辑尚未保留，请重试关闭。');
-    if(!(await verifiedScene()))return refuse('有更新的编辑尚未保留，请重试关闭。');
+  if (workspace.hasOverflowEdits(project.id) || inputIdentity !== recoveryInputKey(workspace.snapshot(), window.__composerMaterials?.snapshotPersist(), ui.frozenNote, workspaceScope.viewState)) {
+    return {ok:false,error:{code:'RECOVERY_CHANGED',message:'有更新的输入尚未保留，请重试关闭。'}};
   }
-  // Retaining the view does not undo a confirmed project-file save. Office
-  // recovery exports can differ in ZIP representation from the saved bytes.
-  const cleanProjectSource = documentSource.type === 'project' && !documentStatus.dirty
-    && !documentStatus.missing && !documentStatus.conflict && !file?.sourceChanged;
-  const unchangedText = file?.kind === 'text' && candidate?.text === baselineText;
-  const savedOffice = officeRetention && ['word','sheet'].includes(file.kind) && $('save-status').dataset.state === 'saved';
-  if (!(cleanProjectSource && (unchangedText || savedOffice))) setStatus(isReviewDocument&&!ui.dirty?'saved':'dirty','已保留在本机 · 未写回项目');
-  return isConversation ? writeView() : result;
+  if(!unchanged()||candidate?.text!==undefined&&candidate.text!==ui.editor?.adapter.getText())return changed;
+  if(sheet&&(capturedDocumentStatus.dirty||result.value?.sheetRecoveryPath)){
+    setStatus('dirty','表格编辑已保留在本机 · 未写回原文件');
+    return {...result,sheetRecovery:{relPath:file.relPath,sheetRecoveryPath:result.value?.sheetRecoveryPath}};
+  }
+  // Retaining a reading position or a discussion draft isn't a document edit.
+  if (file && !sheet && capturedDocumentStatus.dirty && !capturedDocumentStatus.conflict && !capturedDocumentStatus.missing) {
+    setStatus('dirty', isReviewDocument ? '审核编辑已在本机保留 · 原件未修改' : '文档编辑已在本机保留 · 未写回原文件');
+  }
+  return result;
 }
 
-  async function performFlushNow(confirmOverwrite = false, resolvingNoteEdit = false) {
+  async function performFlushNow(confirmOverwrite = false, resolvingNoteEdit = false, scheduled) {
     const drafts=await flushConversationDrafts();if(!drafts.ok)return drafts;
     const reviewed=await flushManagedReviews();if(!reviewed.ok)return reviewed;
+    if (scheduled && !scheduled()) return;
     if (documentReadOnly()) return {ok:true};
     if(ui.sourceMissing || treeRecoveryState || ui.project?.available === false)return retainWorkspace();
     if (!resolvingNoteEdit && workspace.hasOverflowEdits(ui.project?.id)) {
@@ -1120,6 +1213,14 @@ async function retainWorkspace() {
       ui.dirty=false;setStatus(ui.file.sourceChanged?'conflict':'saved',ui.file.sourceChanged?'原 PPTX 已变化 · 草稿保留，原件未覆盖':'PPTX 草稿已保存 · 原件未修改');return {ok:true};
     }
     if (['word','sheet'].includes(ui.file?.kind) && ui.word) {
+      if(ui.file.kind==='sheet'){
+        try{await ui.word.flushEdit();}
+        catch(error){
+          const result={ok:false,error:{code:error.code||'SHEET_COMMIT_FAILED',message:error.message}};
+          if(error.code!=='COMPOSING')showFailure(result.error);
+          return result;
+        }
+      }
       while (ui.wordDirty) {
         const revision = ui.wordRevision;
         try {
@@ -1138,7 +1239,7 @@ async function retainWorkspace() {
             if(ui.wordDirty&&currentText!==saved.value.authorshipText){ui.wordChanges=textChangeSet(saved.value.authorshipText,currentText);authorship.changed({before:saved.value.authorshipText,text:currentText,changes:ui.wordChanges});}
           }
           if (!ui.wordDirty) { ui.dirty = false; clearFailure(); setStatus('saved', '文档已保存'); if(ui.file.kind==='word')await refreshNotes(); }
-        } catch (error) { const result = { ok: false, error: { code: 'WORD_SAVE_FAILED', message: error.message } }; showFailure(result.error); return result; }
+        } catch (error) { const result = { ok: false, error: { code: error.code || (ui.file.kind==='sheet'?'SHEET_SAVE_FAILED':'WORD_SAVE_FAILED'), message: error.message } }; if(error.code!=='COMPOSING')showFailure(result.error); return result; }
       }
       return { ok: true };
     }
@@ -1151,12 +1252,12 @@ async function retainWorkspace() {
     // Returning to the baseline still has to settle any durable draft from a
     // previous failed save; the host rechecks the source digest before saving.
     if (!confirmOverwrite && text === ui.lastSavedText && !ui.dirty && (!ui.file.draft || ui.file.draft.status === 'saved')) {
-      ui.dirty = false;ui.dirtySince = 0;
-      window.clearTimeout(ui.timer);window.clearTimeout(ui.maxTimer);ui.maxTimer = 0;
+      ui.dirty = false;
+      textSaves.cancel();
       clearFailure();setStatus('saved', '已保存');
       return { ok: true };
     }
-    window.clearTimeout(ui.timer);window.clearTimeout(ui.maxTimer);ui.maxTimer = 0;
+    textSaves.cancel();
   const drafted = await invoke('file.draft', {
     projectId: ui.project.id,
     relPath: ui.file.relPath,
@@ -1166,6 +1267,9 @@ async function retainWorkspace() {
   });
   if (!drafted.ok) { showFailure(drafted.error); return drafted; }
   if(isReviewDocument)ui.file.review={...ui.file.review,draftRevision:drafted.value.draftRevision,reviewVersion:drafted.value.reviewVersion};
+  // A draft acknowledgement is not a source write. If retention began while
+  // waiting for it, the drain will now retain the latest editor text instead.
+  if (scheduled && textSaves.retaining()) return drafted;
   const saved = await invoke('file.save', {
     projectId: ui.project.id,
     relPath: ui.file.relPath,
@@ -1195,8 +1299,11 @@ async function retainWorkspace() {
   authorship.saved(saved.value.authorship,text);
   if(ui.dirty){const changes=ui.anchorTransactions.reduce((value,next)=>value.compose(next),ChangeSet.empty(text.length));authorship.changed({before:text,text:ui.editor.adapter.getText(),changes});}
   confirmOverwrite = false;
+  // A timed save or Ctrl+S only committed `text`. Newer typing owns its
+  // own deadline; a forced synchronization still needs the latest buffer.
+  if (ui.dirty && scheduled) return saved;
   if (ui.dirty) continue;
-  ui.dirtySince = 0;window.clearTimeout(ui.maxTimer);ui.maxTimer = 0;
+  textSaves.cancel();
   clearFailure();
   setStatus('saved', '已保存');
   await refreshNotes();
@@ -1209,6 +1316,7 @@ async function retainWorkspace() {
   // retention, reads as RECOVERY_CHANGED, and blocks exit behind a save that
   // actually succeeded.
   const saveDrain = createSaveDrain();
+  const textSaves = createTextSaveSchedule(ui, enqueue, current => saveDrain.track(performFlushNow(false, false, current)));
   function flushNow(confirmOverwrite = false, resolvingNoteEdit = false) {
     return saveDrain.track(performFlushNow(confirmOverwrite, resolvingNoteEdit));
   }
@@ -1220,25 +1328,22 @@ function scheduleSave() {
   ui.dirty = true;
   scheduleDocumentPublish();
   setStatus('dirty', ui.composing ? '输入中' : '未保存');
-  if (!ui.dirtySince) ui.dirtySince = Date.now();
-  window.clearTimeout(ui.timer);
-  if (ui.composing) return;
-  if (ui.maxFlushPending) return; // 到期的保存已排队/进行中，其保存循环会吸收新输入，不逐键排队
-  const remaining = SAVE_MAX_WAIT - (Date.now() - ui.dirtySince);
-  if (remaining <= 0) { fireDeadlineSave(); return; }
-  ui.timer = window.setTimeout(() => { flushCurrent(); }, Math.min(SAVE_DELAY, remaining));
-  if (remaining > SAVE_DELAY && !ui.maxTimer) ui.maxTimer = window.setTimeout(() => { ui.maxTimer = 0; window.clearTimeout(ui.timer); ui.timer = 0; fireDeadlineSave(); }, remaining);
-}
-
-function fireDeadlineSave() {
-  if (ui.maxFlushPending) return;
-  ui.maxFlushPending = true;
-  const settled = result => { ui.maxFlushPending = false; if (result?.ok && ui.dirty && ui.editor) scheduleSave(); };
-  flushCurrent().then(settled, settled);
+  textSaves.changed();
 }
 
 function rememberConversationView(){
   if(isConversation){const materials=window.__composerMaterials?.snapshotPersist(),identity=workspaceScope.viewState?.conversationInput;workspaceScope.viewState={...workspaceScope.viewState,conversationScroll:{top:$('conversation').scrollTop,tail:$('conversation').scrollHeight-$('conversation').scrollTop-$('conversation').clientHeight<=40},...(identity?.projectId===ui.project.id&&identity.target?{conversationMaterials:{...workspaceScope.viewState?.conversationMaterials,[identity.target]:materials}}:{})};}
+}
+
+function captureSurfaceView(workspaceSnapshot, composerMaterials) {
+  const adapter = ui.editor?.adapter;
+  const clean = !ui.dirty && !ui.conflict && !ui.sourceMissing && !ui.file?.sourceChanged && ui.file?.diskPresent !== false;
+  const {scrollTop, readingPosition} = captureReading(adapter, ui.textMode, $('reader-scroll'), clean);
+  return {...workspaceScope.viewState,documentStatus:documentStatus(),pdfPage:ui.pdf?.current()||1,scrollTop,
+    fileView:{textMode:ui.textMode,selection:adapter?.getSelection(),materialDigest:ui.materialDigest,readingPosition,
+      zoom:ui.pdf?.viewState?.(),...(ui.file&&isMarkdownPath(ui.file.relPath)?{markdownPreview:markdownWorkspace.snapshot()}:{}),
+      ...(webWorkspace.active()?{webMode:webWorkspace.snapshot()}:{})},
+    workspace:workspaceSnapshot,composerMaterials};
 }
 
 async function writeView(extra = {}) {
@@ -1249,14 +1354,11 @@ async function writeView(extra = {}) {
     const settingsKey=JSON.stringify([settings,extra.projectSettings??ui.projectSettings]);
     if(workspaceScope.settingsKey!==settingsKey){const saved=await invoke('workspace.settings',{projectId:ui.project.id,workspace:settings,projectSettings:extra.projectSettings??ui.projectSettings});if(!saved.ok)return saved;workspaceScope.settingsKey=settingsKey;}
     rememberConversationView();
-    const viewState={...workspaceScope.viewState,documentStatus:documentStatus(),pdfPage:ui.pdf?.current()||1,scrollTop:ui.editor?.adapter.getScrollTop?.()??$('reader-scroll').scrollTop,fileView:{textMode:ui.textMode,selection:ui.editor?.adapter.getSelection?.(),materialDigest:ui.materialDigest,zoom:ui.pdf?.viewState?.(),...(ui.file&&isMarkdownPath(ui.file.relPath)?{markdownPreview:markdownWorkspace.snapshot()}:{}),...(webWorkspace.active()?{webMode:webWorkspace.snapshot()}:{})},workspace:workspace.snapshot(),composerMaterials:window.__composerMaterials?.snapshotPersist()};
+    const viewState = captureSurfaceView(workspace.snapshot(), window.__composerMaterials?.snapshotPersist());
     workspaceScope.viewState=viewState;
-    const result = await invoke('workspace.command', {projectId:ui.project.id,requestKey:crypto.randomUUID(),command:{type:'restoreViewState',viewId:workspaceScope.viewId,viewState}});
-    if(result.ok)workspace.saved();
-    return result;
+    return invoke('workspace.command', {projectId:ui.project.id,requestKey:crypto.randomUUID(),command:{type:'restoreViewState',viewId:workspaceScope.viewId,viewState}});
   }
-  const project = ui.project, snapshot = workspace.snapshot();
-  const {draft,noteDrafts,noteOffsets,retainedNoteDrafts,fontSize,conversationFontSize,readingWidth,confirmationSkips,...navigation}=snapshot;
+  const {draft,noteDrafts,noteOffsets,retainedNoteDrafts,fontSize,conversationFontSize,readingWidth,confirmationSkips,...navigation}=workspace.snapshot();
   const result = await invoke('state.write', {
     projectId: ui.project.id,
     state: {
@@ -1266,7 +1368,6 @@ async function writeView(extra = {}) {
     },
   });
   if (!result.ok) showFailure(result.error);
-  else if (ui.project === project && $('composer').value === snapshot.draft) workspace.saved();
   return result;
 }
   document.addEventListener('nozeli-conversation-input-change',event=>{if(isConversation&&event.detail.projectId===ui.project?.id)event.detail.persist=writeView();});
@@ -1314,13 +1415,16 @@ async function retryViewRead() {
       documentMenu.close();
       $('close-subject').hidden = true;
       ui.composing = false;
-      window.clearTimeout(ui.timer);window.clearTimeout(ui.maxTimer);ui.maxTimer = 0;ui.dirtySince = 0;
+      textSaves.cancel();
       ui.editorLayoutGeneration += 1;
       if (ui.editorLayoutFrame) cancelAnimationFrame(ui.editorLayoutFrame);
       ui.editorLayoutFrame = 0;
       ui.editorLayoutSchedule = null;
+      annotationNavigation.release();
       ui.compositionDispose?.();
       ui.compositionDispose = null;
+      ui.editorScrollDispose?.();
+      ui.editorScrollDispose=null;
       ui.editorResizeObserver?.disconnect();
       ui.editorResizeObserver = null;
       try { ui.editor?.adapter.dispose(); } catch { /* editor already gone */ }
@@ -1528,6 +1632,7 @@ async function refreshNotes() {
           } else if (item.tag) {
             const tag = ui.threads.get(item.tag.id);
             if(tag){tag.resolution={...tag.resolution,anchor:item.locationStatus==='orphaned'||item.locationStatus==='unresolved'?null:{start:item.start,end:item.end,quote:item.quote},locationStatus:item.locationStatus||'exact',contentStatus:item.contentStatus||'unchanged'};tag.resolution.advisory=anchorAdvisory(tag.resolution,tag.anchorKind);if(tag.resolution.anchor)tag.anchor=tag.resolution.anchor;}
+            if (tag?.anchorKind === 'text-selection') updateDiscussionLocation(file.relPath, tag.id, tag.resolution);
           }
         }
         clearQuickSelection(); ui.textSelectionSurface = 'text';
@@ -1538,6 +1643,7 @@ async function refreshNotes() {
       onSelection: function onSelection(view) {
         if (ui.textMode === 'read') return;
         ui.textSelectionSurface = 'text'; ui.previewAnchor = null;
+        if (searchSurface.isRevealing(view.adapter)) return;
         const selection = view.adapter?.getSelection?.() || { from: view.state.selection.main.from, to: view.state.selection.main.to };
         if ((selection.from === selection.to)) {
           ui.selectionRect = null;
@@ -1578,7 +1684,11 @@ async function refreshNotes() {
     ui.editor = languageIdForPath(file.relPath)
       ? mountMonaco({ ...editorOptions, projectId: ui.project.id, documentSource, projectionActions: { ...tagActions }, noteActions: noteActions(ui.project.id) })
       : mountText(editorOptions);
-    ui.editor.setTags?.([...ui.threads.values()].filter(tag => tag.relPath === file.relPath && ['text-selection','text-point'].includes(tag.anchorKind) && tag.anchor).map(tag => ({ ...tag.anchor, tag, point: tag.anchorKind === 'text-point', locationStatus: tag.resolution?.locationStatus, contentStatus: tag.resolution?.contentStatus })));
+    if(languageIdForPath(file.relPath))ui.editorScrollDispose=ui.editor.adapter.onScroll(()=>{
+      clearQuickSelection();
+      window.dispatchEvent(new Event('nozeli-editor-scroll'));
+    });
+    ui.editor.setTags?.(textTagMarks(activeTags()));
     $('code-jump').hidden = !languageIdForPath(file.relPath);
     $('text-mode-toggle').hidden = isCodePath(file.relPath) || isWebEntry(file.relPath) || /\.tex$/i.test(file.relPath);
     // Markdown opens as a rendered reading surface; editing remains an explicit choice.
@@ -1599,7 +1709,6 @@ async function refreshNotes() {
       },
     });
     const adapter = ui.editor.adapter;
-    const savedScrollTop = Number.isFinite(view?.scrollTop) ? view.scrollTop : 0;
     let layoutSerial = 0;
     const fitEditor = () => {
       if (ui.editor?.adapter !== adapter) return 0;
@@ -1621,7 +1730,7 @@ async function refreshNotes() {
         requestAnimationFrame(() => {
           if (serial !== layoutSerial || ui.editor?.adapter !== adapter) return;
           fitEditor();
-
+          annotationNavigation.layoutChanged();
         });
       });
     };
@@ -1632,7 +1741,7 @@ async function refreshNotes() {
       ui.editorResizeObserver = new ResizeObserver(scheduleEditorLayout);
       ui.editorResizeObserver.observe($('reader-scroll'));
     }
-    if (savedScrollTop !== null) adapter.setScrollTop(savedScrollTop);
+    if (ui.textMode !== 'read') restoreReading(adapter, view, ui.materialDigest, !ui.dirty && !file.sourceChanged);
     $('note-label').textContent = '给选中文字添加备注';
     if(!isReviewDocument)void texWorkspace.enter();
     else if(/\.html?$/i.test(file.relPath))$('code-status').textContent=documentReadOnly()?(documentSource.type==='review-version'?'冻结审核版本':'只读审校内容')+' · 网页预览为只读离线快照，不读取、不保存项目源文件；批注与版本比较可用。':(file.review?.draftRevision>0?'人工审核稿':'Worker 冻结候选')+' · 网页预览基于当前编辑缓冲（含未保存修改），不保存文件、不读取项目源文件；原生编辑与批注可用。';
@@ -1666,7 +1775,7 @@ async function refreshNotes() {
             return [
               {id:'note-here',label:'备注选区',run:()=>actOnPptSelection('note',frozen)},
               {id:'discuss-here',label:'讨论选区',run:()=>actOnPptSelection('discuss',frozen)},
-              {id:'explain-selection',label:'解释选区',enabled:explainReady,hint:explainReady?'':(getUiHint($('selection-explain'))||'解释暂不可用，前台尚未就绪'),run:()=>actOnPptSelection('explain',frozen)},
+              {id:'explain-selection',label:'解释选区',enabled:explainReady,hint:explainReady?'将选区材料发送给前台解释':(getUiHint($('selection-explain'))||'解释暂不可用，前台尚未就绪'),run:()=>actOnPptSelection('explain',frozen)},
             ];
           }
           const captured=ui.word?.pointAt?.(clientX,clientY);
@@ -1710,7 +1819,7 @@ async function refreshNotes() {
         onContextCommand:command=>{if(ui.file!==file)return;if(command==='authorship-toggle')return authorship.toggle();if(command==='authorship-history')return authorship.history();},
         onSelectionStart:()=>documentMenu.resumeSelection(),
         onChange: update => {
-          if (isDocumentMirror) return;
+          if (ui.file!==file||isDocumentMirror) return;
           if(file.kind==='word'&&ui.word&&update?.before!==update?.text){
             let changes;
             try{
@@ -1722,18 +1831,25 @@ async function refreshNotes() {
             if(ui.wordChanges)ui.wordChanges=ui.wordChanges.length===file.authorshipText.length&&ui.wordChanges.newLength===changes.length?ui.wordChanges.compose(changes):null;
             authorship.changed({...update,changes});
           }
-          ui.wordDirty = true; ui.dirty = true; ui.wordRevision = (ui.wordRevision || 0) + 1; setStatus('dirty', label + ' 未保存'); window.clearTimeout(ui.timer); ui.timer = window.setTimeout(() => flushCurrent(), 1200);
+          ui.wordDirty = true; ui.dirty = true; ui.wordRevision = (ui.wordRevision || 0) + 1;
+          window.clearTimeout(ui.timer);
+          if(file.sourceReadOnly){
+            if(!ui.conflict)showFailure({code:'READONLY',message:'原文件已设为只读。未保存编辑仍在表格中。'});
+            setStatus('readonly','原文件只读 · 未保存编辑已保留在窗口');return;
+          }
+          setStatus('dirty', label + ' 未保存');ui.timer = window.setTimeout(() => flushCurrent(), 1200);
         },
         onError: error => setStatus('error', error.message),
       });
-      if(!isReviewDocument&&!file.draft&&!ui.file.sourceChanged&&ui.word.getText()===file.authorshipText){ui.wordDirty=false;ui.dirty=false;}
+      if(file.kind==='word'&&!isReviewDocument&&!file.draft&&!ui.file.sourceChanged&&ui.word.getText()===file.authorshipText){ui.wordDirty=false;ui.dirty=false;}
+      if(file.kind==='sheet')ui.word.setReadOnly(documentReadOnly()||isReviewDocument);
       if(file.kind==='word'&&!isReviewDocument){
         ui.wordChanges=ChangeSet.empty(file.authorshipText.length);
         authorship.opened({...file,text:file.authorshipText});
         if(ui.word.getText()!==file.authorshipText){ui.wordChanges=null;workspace.toast('Word 引擎正文与记录位置不一致，修改者标记暂不显示。');}
       }
       $('word-zoom').hidden=file.kind!=='word';$('word-region').hidden=file.kind!=='word';
-      setStatus('saved', label + (documentReadOnly()||isReviewDocument ? ' · 冻结正文只读' : ' · 本地编辑'));
+      setStatus(file.sourceReadOnly?'readonly':'saved', file.sourceReadOnly ? '原文件只读' : label + (documentReadOnly()||isReviewDocument ? ' · 冻结正文只读' : ' · 本地编辑'));
       renderWordNotes();
     } catch (error) { $('unsupported').hidden = false; $('unsupported').textContent = error.message; setStatus('error', label + ' 未能打开'); }
   } else if (file.kind === 'pdf') {
@@ -1799,7 +1915,10 @@ async function refreshNotes() {
   projectTags();
   applyPendingNote(file);
   if(view?.fileView?.zoom)await ui.pdf?.restoreView?.(file.kind==='image'?{...view.fileView.zoom,scrollTop:Number.isFinite(view.scrollTop)?view.scrollTop:view.fileView.zoom.scrollTop}:view.fileView.zoom);
-  if (!ui.editor || ui.textMode === 'read') $('reader-scroll').scrollTop = Number.isFinite(view?.scrollTop) ? view.scrollTop : 0;
+  if (!ui.editor || ui.textMode === 'read') {
+    const top = ui.editor ? view?.fileView?.markdownPreview?.scrollTop ?? view?.scrollTop : view?.scrollTop;
+    $('reader-scroll').scrollTop = Number.isFinite(top) ? top : 0;
+  }
   renderFileTabs();
   if (isDocumentMirror && pendingMirrorBuffer) applyMirrorBuffer(pendingMirrorBuffer);
   if (!isDocumentMirror) scheduleDocumentPublish();
@@ -1925,6 +2044,38 @@ mountProjectFileRefresh({subscribe:fn=>window.nozeli.subscribe('agent',fn),getPr
 window.addEventListener('nozeli-report-exported',event=>{const project=ui.project;if(project?.id===event.detail?.projectId)void enqueue(async()=>{if(ui.project===project)await renderTree();}).catch(showFailure);});
 
 const projectMenu = mountContextMenu({id:'project-context-menu',label:'项目操作',onError:message=>workspace.toast(message)});
+function openProjectMenu(event,button) {
+  event.preventDefault();
+  const project=button._project, activeId=ui.project?.id, nativeMaintenance=window.nozeli.platform!=='win32';
+  const navigation=[
+    {id:'close',label:'关闭项目',hint:'保留项目与本机恢复内容'},
+    {id:'remove',label:'从 Nozeli 移除项目',hint:'保留磁盘文件、草稿及工作记录'},
+  ];
+  const access=[
+    {id:'retry',label:'重试原位置',hint:'只核验一次，不自动重连助手'},
+    {id:'force-recover',label:'保留状态并强制恢复访问…',enabled:nativeMaintenance,hint:nativeMaintenance?'保留当前元数据与旧实例，不合并或重放任务':'Windows 尚未提供全事务原写入者排除证明；请保留恢复记录并核查原位置'},
+  ];
+  projectMenu.open([
+    ...(project.available?navigation:access),{separator:true},...(project.available?access:navigation),{separator:true},
+    {id:'clean-local',label:'清理本机项目数据…',hint:'不删除原文件，保留恢复区'},
+    {id:'reset-project',label:'永久清除状态并重新打开…',enabled:nativeMaintenance,hint:nativeMaintenance?'删除全部关联 Nozeli 状态和恢复副本；保留实际文件与 Git':'Windows 原生状态重置尚不可用；不会删除 UNKNOWN 或恢复内容'},
+    {separator:true},{id:'delete-project',label:'删除磁盘项目…',hint:'整个目录移到回收站，需再次确认'},
+  ],{x:event.clientX,y:event.clientY,focus:button,run:async action=>{
+    if(!button.isConnected || button._project.id!==project.id || ui.project?.id!==activeId || projectSwitches.pending()){
+      return workspace.toast('项目已变化，请重新打开菜单。');
+    }
+    if(action==='retry'){
+      const result=await invoke('project.retry',{projectId:project.id});
+      if(!result.ok)return workspace.toast(result.error.message);
+      await renderRecent();
+    }else if(action==='close'){
+      const result=await invoke('workspace.closeProject',{projectId:project.id,operationId:crypto.randomUUID()});
+      if(!result.ok)return workspace.toast(result.error.message);
+      await clearProjectPage(project.id);
+    }else if(action==='remove')await removeProjectEntry(project.id);
+    else await manageProjectStorage(project,action);
+  }});
+}
 async function clearProjectPage(projectId) {
   if (ui.project?.id !== projectId) return;
   window.clearTimeout(ui.timer); window.clearTimeout(ui.maxTimer);
@@ -1992,6 +2143,12 @@ async function manageProjectStorage(project,action){
     try{
       const result=await invoke('project.lifecycle.execute',{token:value.token,allowDemoChanges:Boolean(!reset&&!force&&consent?.checked),...(reset?{confirmPermanentDelete:consent?.checked===true}:{}),...(force?{confirmForceRecovery:consent?.checked===true}:{})});
       if(!result.ok){error.textContent=result.error.message+'；请关闭此窗口，核对后重新操作。';return;}
+      if(reset){
+        for(const id of new Set([project.id,...(value.relatedProjectIds||[])])){
+          $('settings-dialog').discardProject?.(id);
+          $('local-resource-store')?.discardProject?.(id);
+        }
+      }
       dialog.close();dialog.remove();
       await clearProjectPage(project.id);await renderRecent();
       if(force||reset){
@@ -2009,7 +2166,9 @@ async function renderRecent() {
   const sequence=++recentSequence;
   const result = await invoke('project.recent');
   const host = $('recent');
-  if (sequence!==recentSequence||!result.ok) return;
+  if (sequence!==recentSequence) return;
+  workspaceGroups?.setRecentProjects(result.ok ? result.value.projects : [], activateProject);
+  if (!result.ok) return;
   const existing=new Map([...host.querySelectorAll('[data-project-id]')].map(button=>[button.dataset.projectId,button]));
   const projects = [...result.value.projects].sort((a, b) => String(a.openedAt ?? '').localeCompare(String(b.openedAt ?? '')) || a.id.localeCompare(b.id));
   const segmenter = new Intl.Segmenter(undefined,{granularity:'grapheme'});
@@ -2030,10 +2189,7 @@ async function renderRecent() {
       button.type='button';button.dataset.projectId=project.id;
       if(projectAttention)projectAttention.decorate(button);
       else {const initial=document.createElement('span');initial.dataset.projectInitial='';button.append(initial);}
-      button.addEventListener('contextmenu', event => {
-        const project=button._project;event.preventDefault();const nativeMaintenance=window.nozeli.platform!=='win32';
-        projectMenu.open([{id:'retry',label:'重试原位置',hint:'只核验一次，不自动重连Agent'},{id:'force-recover',label:'保留状态并强制恢复访问…',enabled:nativeMaintenance,hint:nativeMaintenance?'保留当前元数据与旧实例，不合并或重放任务':'Windows 尚未提供全事务原写入者排除证明；请保留恢复记录并核查原位置'},{id:'close',label:'关闭项目',hint:'保留项目与本机恢复内容'},{id:'remove',label:'从 Nozeli 移除项目',hint:'保留磁盘文件、草稿及工作记录'},{id:'reset-project',label:'永久清除状态并重新打开…',enabled:nativeMaintenance,hint:nativeMaintenance?'删除全部关联 Nozeli 状态和恢复副本；保留实际文件与 Git':'Windows 原生状态重置尚不可用；不会删除 UNKNOWN 或恢复内容'},{id:'clean-local',label:'清理本机项目数据…',hint:'不删除原文件，保留恢复区'},{id:'delete-project',label:'删除磁盘项目…',hint:'整个目录移到回收站，需再次确认'}],{x:event.clientX,y:event.clientY,focus:button,run:async action=>{if(action==='retry'){const result=await invoke('project.retry',{projectId:project.id});if(!result.ok)return workspace.toast(result.error.message);await renderRecent();}else if(action==='close'){const result=await invoke('workspace.closeProject',{projectId:project.id,operationId:crypto.randomUUID()});if(!result.ok)return workspace.toast(result.error.message);await clearProjectPage(project.id);}else if(action==='remove')await removeProjectEntry(project.id);else await manageProjectStorage(project,action);}});
-      });
+      button.addEventListener('contextmenu', event => openProjectMenu(event,button));
       button.addEventListener('click',()=>{const project=button._project;if(project.available&&!projectSwitches.pending()&&projectAttention?.reveal(project.id,button))return;return activateProject(project.id);});
     }
     button._project=project;
@@ -2135,8 +2291,11 @@ async function renderRecent() {
   await guidedDemo?.bindProject(projectId);
   if(!isSurface){await renderTree();await renderRecent();}
   await refreshOpenFileAvailability(ui.project);renderFileTabs();
-  if (isSurface && workspaceScope.relPath) await openFileNow(workspaceScope.relPath, workspaceScope.viewState || (isReviewDocument?{}:state.value.files?.[workspaceScope.relPath]));
-  else renderEmptyState();
+  if (isSurface && workspaceScope.relPath) {
+    // Keep the outcome for restoreLast: a view whose file is gone must not read as a project that never loaded.
+    const opened = await openFileNow(workspaceScope.relPath, workspaceScope.viewState || (isReviewDocument?{}:state.value.files?.[workspaceScope.relPath]));
+    restoredDocumentOpen = opened?.ok === false ? { relPath: workspaceScope.relPath, error: opened.error } : null;
+  } else renderEmptyState();
   const agentLoading=window.__agentProject?.(ui.project.id,{input:isConversation?{projectId:ui.project.id,frame:workspaceScope.viewState||{}}:undefined});
   if(workspaceScope.role==='shell'){
     // Agent configuration/connection is not part of the file-workspace receipt.
@@ -2149,13 +2308,15 @@ async function renderRecent() {
 }
 
 async function pickProject() {
-  const picked = await invoke('project.pick', {});
-  if (!picked.ok) {
-    setStatus('error', picked.error.message);
-    return;
-  }
-  if (picked.value.canceled) return;
-  await activateProject(picked.value.project.id);
+  if(pickingProject||projectSwitches.pending())return;
+  const intent=++navigationIntent;
+  pickingProject=true;renderProjectPending();
+  try{
+    const picked=await invoke('project.pick',{});
+    if(intent!==navigationIntent){await renderRecent();return;}
+    if(!picked.ok){setStatus('error',picked.error.message);return;}
+    if(!picked.value.canceled)await activateProject(picked.value.project.id);
+  }finally{pickingProject=false;renderProjectPending();}
 }
 
 $('pick-project').addEventListener('click', pickProject);
@@ -2166,7 +2327,6 @@ if (workspaceScope.role === 'shell') {
   const recoveryNav=document.querySelector('[data-settings-section="settings-recovery"]'),recoverySection=$('settings-recovery'),recoveryList=$('settings-recovery-list'),recoveryCount=$('settings-recovery-count');
   let recoveryGeneration=0,recoveryCursor=null,recoveryLoading=false,recoveryLoaded=0,recoveryRefresh=false,recoveryDetail=null,recoveryDetailToken=0;
   let recoveryDetailFlight=null,recoveryDetailPending=null;
-  const download=(name,bytes,type)=>{const url=URL.createObjectURL(new Blob([bytes],{type})),link=document.createElement('a');link.href=url;link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
   const binding=entry=>({projectId:entry.project.id,id:entry.id,revision:entry.revision,version:entry.version});
   const addButton=(parent,label,run)=>{const button=document.createElement('button');button.type='button';button.textContent=label;button.onclick=async()=>{button.disabled=true;try{await run();}catch(error){workspace.toast(error.message);}finally{button.disabled=false;}};parent.append(button);return button;};
   const checked=async(op,payload)=>{const result=await invoke(op,payload);if(!result.ok)throw Error(result.error.message);return result.value;};
@@ -2182,8 +2342,10 @@ if (workspaceScope.role === 'shell') {
     const value=got.value,body=document.createElement('div'),actions=document.createElement('div');parent.replaceChildren(body,actions);
     if(typeof value?.candidate?.text==='string')showText(body,value.candidate.text);
     else {const technical=document.createElement('details'),summary=document.createElement('summary'),raw=document.createElement('pre');summary.textContent='技术详情';raw.textContent=JSON.stringify({kind:value?.kind,status:value?.status,relPath:value?.relPath,sourceDigest:value?.sourceDigest,retainedAt:value?.retainedAt,byteLength:got.byteLength,hasModel:!!value?.candidate?.model,sourceRead:value?.candidate?.sourceRead===true,...(entry.id.startsWith('tree-operation:')?{phase:value?.phase,operationId:value?.operationId,destination:value?.destination,effect:value?.effect,error:value?.error,automaticReplay:false}:{})},null,2);technical.append(summary,raw);body.append(technical);}
+    if(value?.candidate?.sheetRecoveryPath){const location=document.createElement('p');location.textContent='原文件未修改。完整表格编辑快照已保留：'+value.candidate.sheetRecoveryPath;body.append(location);}
     if(value?.candidate?.bytes)addButton(actions,'导出文档副本',()=>download((value.relPath||'recovery-document').split('/').pop(),decodeRecoveryBytes(value.candidate.bytes),'application/octet-stream'));
     if(value?.candidate?.sheetSnapshot)addButton(actions,'导出完整表格编辑快照',()=>download((value.relPath||'recovery-sheet').split('/').pop()+'.recovery.json',decodeRecoveryBytes(value.candidate.sheetSnapshot),'application/json'));
+    if(value?.candidate?.sheetObject)addButton(actions,'导出 XLSX 副本',()=>checked('workspace.recovery.export',{...binding(entry),reference:'object'}));
     if(typeof value?.candidate?.text==='string')addButton(actions,'导出文本副本',()=>download((value.relPath||'recovery.txt').split('/').pop(),value.candidate.text,'text/plain;charset=utf-8'));
     const reports=value?.collections?.managed_receipts?.map(row=>({id:row.id,report:row.value?.report,reference:'receipt'}))??[];
     if(value?.report)reports.push({id:value.receiptId,report:value.report,reference:'report'});
@@ -2203,6 +2365,8 @@ if (workspaceScope.role === 'shell') {
     if(!recoveryDetailFlight)recoveryDetailFlight=(async()=>{while(recoveryDetailPending){const item=recoveryDetailPending;recoveryDetailPending=null;try{await readDetails(item.entry,item.parent,item.generation,item.token);}catch(error){if(item.token===recoveryDetailToken){item.parent.textContent='未读取正文：'+error.message+'；原始记录保留，可完整导出。';workspace.toast(error.message);}}}})().finally(()=>{recoveryDetailFlight=null;if(recoveryDetailPending){const item=recoveryDetailPending;recoveryDetailPending=null;return showDetails(item.entry,item.parent);}});
     return recoveryDetailFlight;
   };
+  const recordKinds=new Map(Object.entries({business:'项目记录',object:'成果对象',publication:'发布记录',record:'恢复记录','local-view-backup':'布局备份',workspace:'工作区',draft:'草稿',file:'文件'}));
+  const recordStates=new Map(Object.entries({prepared:'已准备',pending:'待处理',committed:'已提交',reconciled:'已核对',discarded:'已放弃',complete:'已完成',interrupted:'处理中断',retained:'仅本机保留'}));
   const renderRecovery=async({reset=true}={})=>{
     if(recoveryLoading){if(reset){recoveryRefresh=true;recoveryGeneration++;}return;}
     recoveryLoading=true;const generation=++recoveryGeneration;
@@ -2217,8 +2381,13 @@ if (workspaceScope.role === 'shell') {
         const value=entry.value??{},section=document.createElement('section'),heading=document.createElement('h3'),preview=document.createElement('p'),detailBody=document.createElement('div');
         section.dataset.recoveryId=entry.id;
         section.dataset.recoveryProjectId=entry.project.id;
-        heading.textContent=`${entry.project.name||entry.project.id}${entry.project.removed?'（已移除）':''} · ${value.relPath||value.kind||value.recoveryKind||'恢复记录'}${value.relPathTruncated?'（路径预览）':''}`;
-        preview.textContent=value.recoveryKind==='tree-operation'?'文件操作尚待核对，已保留现场；核对前暂停继续修改文件树，可查看详情和导出记录。':value.needsCheck?'原始记录保留，状态或格式需核查；较大记录可直接完整导出。':`${value.status||'仅本机保留'} · ${entry.byteLength??0} 字节${value.retainedAt?' · 保留于 '+new Date(value.retainedAt).toLocaleString():''} · 不自动重放`;
+        const lifecycle=value.recoveryKind==='lifecycle';
+        const operation=value.recoveryKind==='tree-operation';
+        const name=lifecycle?'项目操作':value.relPath||recordKinds.get(value.kind)||'恢复记录';
+        heading.textContent=`${entry.project.name||entry.project.id}${entry.project.removed?'（已移除）':''} · ${name}${value.relPathTruncated?'（路径预览）':''}`;
+        const state=lifecycle?'需核查项目是否已停止':operation?'文件操作尚待核对，已保留现场；核对前暂停继续修改文件树，可查看详情和导出记录。':value.needsCheck?'原始记录保留，状态或格式需核查':recordStates.get(value.status)||'仅本机保留';
+        const date=new Date(value.retainedAt??value.createdAt??NaN);
+        preview.textContent=Number.isFinite(date.getTime())?`${state} · ${date.toLocaleString()}`:state;
         section.append(heading,preview,detailBody);
         if(value.recoveryKind==='lifecycle')addButton(section,'核查停稳状态',async()=>{const result=await checked('project.lifecycle.reconcile',{projectId:entry.project.id,operationId:value.operationId});showText(detailBody,JSON.stringify(result,null,2));});
         else{
@@ -2245,10 +2414,17 @@ if (workspaceScope.role === 'shell') {
         recoveryList.append(section);
       }
       if(recoveryCursor){const more=addButton(recoveryList,'加载更多',async()=>{more.remove();await renderRecovery({reset:false});});}
-    }catch(error){if(generation===recoveryGeneration)workspace.toast('恢复记录读取失败：'+error.message);}
+    }catch(error){
+      if(generation===recoveryGeneration){
+        const notice=document.createElement('p');notice.setAttribute('role','alert');
+        notice.textContent='恢复记录读取失败：'+error.message;
+        if(reset){recoveryCount.hidden=true;recoveryNav.title='恢复记录读取失败';}
+        addButton(notice,'重新读取',()=>renderRecovery());recoveryList.append(notice);
+      }
+    }
     finally{recoveryLoading=false;if(recoveryRefresh){recoveryRefresh=false;if($('settings-dialog').open&&!recoverySection.hidden)void renderRecovery();}}
   };
-  recoveryNav.addEventListener('click',()=>void renderRecovery());
+  recoverySection.addEventListener('settings-selected',()=>void renderRecovery());
   $('settings-dialog').addEventListener('close',()=>{recoveryGeneration++;recoveryDetailToken++;recoveryDetailPending=null;recoveryDetail?.replaceChildren();recoveryDetail=null;recoveryRefresh=false;});
 } else { for(const section of ['settings-recovery','settings-update']){document.querySelector('[data-settings-section="'+section+'"]')?.setAttribute('hidden','');$(section)?.setAttribute('hidden','');} }
 window.__nozeliUpdateState=async()=>{
@@ -2256,7 +2432,12 @@ window.__nozeliUpdateState=async()=>{
   const admin=adminAgent?.getState();
   const materials=window.__composerMaterials?.snapshotPersist?.();
   const unsent=Boolean($('composer')?.value?.length||!$('note-form')?.hidden&&$('note-input')?.value?.length||materials?.pending?.length||materials?.quote);
-  return {ready:window.__nozeliReady===true,dirty:Boolean(unsent||admin?.dirty||ui.dirty||ui.wordDirty||ui.maxFlushPending||projectComposing()||managedReviewComposing()||regionDrawing.active()||projectSwitches.pending()),blocked:Boolean(admin?.blocked||ui.conflict||ui.file?.sourceChanged||ui.viewBlocked||ui.sourceMissing||ui.documentHolds.size||[...document.querySelectorAll('dialog[open],[aria-modal="true"]')].some(node=>node.getClientRects().length>0))};
+  const pendingSettings=$('settings-dialog').dirtySection?.()||$('local-resource-store')?.dirtyProject?.();
+  return {
+    ready:window.__nozeliReady===true,
+    dirty:Boolean(pendingSettings||unsent||admin?.dirty||ui.dirty||ui.wordDirty||textSaves.pending()||projectComposing()||managedReviewComposing()||regionDrawing.active()||projectSwitches.pending()),
+    blocked:Boolean(admin?.blocked||ui.conflict||ui.file?.sourceChanged||ui.viewBlocked||ui.sourceMissing||ui.documentHolds.size||[...document.querySelectorAll('dialog[open],[aria-modal="true"]')].some(node=>node.getClientRects().length>0)),
+  };
 };
 $('pdf-prev').addEventListener('click', () => enqueue(async () => { await ui.pdf?.go((ui.pdf.current() || 1) - 1); }));
 $('pdf-next').addEventListener('click', () => enqueue(async () => { await ui.pdf?.go((ui.pdf.current() || 1) + 1); }));
@@ -2346,18 +2527,25 @@ $('pdf-page').addEventListener('change', () => {
     }, true);
   });
   $('note-input').addEventListener('input', () => rememberCurrentNote());
-$('recover-sheet-close').addEventListener('click',()=>enqueue(async()=>{
- if(ui.file?.kind!=='sheet'||!ui.word?.snapshot)return;
- try{
-  const project=ui.project,file=ui.file,revision=ui.wordRevision;
-  const bytes=await ui.word.snapshot();const result=await invoke('sheet.recover',{projectId:ui.project.id,relPath:ui.file.relPath,bytes});
-  if(!result.ok)return showFailure(result.error);
-  if(project!==ui.project||file!==ui.file||revision!==ui.wordRevision)return showFailure({code:'RECOVERY_CHANGED',message:'有更新的编辑尚未保留，请重试关闭。'});
-  workspace.toast('未覆盖原文件。完整编辑快照已保留：'+result.value.recoveryPath);
-  await closeCurrentSubject();
- }catch(error){showFailure(error);}
+$('recover-sheet-close').addEventListener('click',()=>enqueue(()=>ui.file?.kind==='sheet'&&closeFileTab(ui.file.relPath),true));
+$('export-sheet-draft').addEventListener('click',()=>enqueue(async()=>{
+  const file=ui.file,sheet=ui.word;
+  if(file?.kind!=='sheet'||!sheet)return;
+  try{
+    const bytes=await sheet.export();
+    download(file.relPath.split('/').at(-1).replace(/\.xlsx$/i,'-恢复副本.xlsx'),bytes,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    workspace.toast('已请求导出当前表格副本；原文件未修改。');
+  }catch(error){workspace.toast('无法导出 XLSX：'+error.message+'；编辑仍保留在表格中。');}
 }));
-$('retry-save').addEventListener('click', () => { if (ui.viewBlocked) retryViewRead(); else flushCurrent(); });
+// After a failed restore, "重试" runs the whole restore again; a save flush would reload nothing.
+$('retry-save').addEventListener('click', () => {
+  if (!restoreRetry) { if (ui.viewBlocked) retryViewRead(); else flushCurrent(); return; }
+  const run = restoreRetry;
+  restoreRetry = null;
+  projectReady = false;
+  clearFailure();
+  void run();
+});
 async function exportCurrentTextCopy(){
   if(ui.composing)throw Error('输入法组合尚未结束，请结束输入后导出副本。');
   const file=ui.file,editor=ui.editor;if(file?.kind!=='text'||!editor)throw Error('当前文档没有可导出的文本。');
@@ -2385,6 +2573,7 @@ function settleNoteEdit(projectId, id, submitted, text, saved) {
 }
 function noteActions(projectId) {
   return {
+    annotationNavigation,
     filePath: () => ui.file?.relPath || '', sourceText: () => ui.editor?.adapter.getText() || '',
     draw: id => editSavedDrawing(id),
     legacyView: workspace.legacyTagView,
@@ -2472,6 +2661,12 @@ function activeTags() {
   if (!ui.project || !ui.file) return [];
   return [...ui.threads.values()].filter(tag => !tag.removed && tag.projectId === ui.project.id && tag.relPath === ui.file.relPath && tag.resolution?.anchor && tag.resolution.targetDigest === ui.materialDigest);
 }
+function textTagMarks(tags) {
+  return tags.filter(tag => ['text-selection','text-point'].includes(tag.anchorKind)).map(tag => ({
+    ...tag.resolution.anchor, tag, point:tag.anchorKind === 'text-point',
+    locationStatus:tag.resolution.locationStatus, contentStatus:tag.resolution.contentStatus,
+  }));
+}
 function renumberTags() {
   if (!ui.file || !ui.project) return;
   const conversations = [...ui.threads.values()].filter(tag => tag.projectId === ui.project.id && tag.relPath === ui.file.relPath);
@@ -2490,7 +2685,7 @@ function projectTags() {
   const editingId = focused?.classList?.contains('tag-editor') ? focused.closest('[data-annotation]')?.dataset.annotation : null;
   const selection = editingId ? [focused.selectionStart, focused.selectionEnd] : null;
   const tags = activeTags();
-  ui.editor?.setTags?.(tags.filter(tag => ['text-selection','text-point'].includes(tag.anchorKind)).map(tag => ({ ...tag.anchor, tag, point: tag.anchorKind === 'text-point', locationStatus: tag.resolution.locationStatus, contentStatus: tag.resolution.contentStatus })));
+  ui.editor?.setTags?.(textTagMarks(tags));
   ui.pdf?.setTags?.(tags.filter(tag => ['pdf-selection','pdf-point','pdf-region','image-region','image-point'].includes(tag.anchorKind)));
   ui.word?.setTags?.(tags.filter(tag=>['word-selection','word-region','ppt-selection','ppt-region','ppt-point'].includes(tag.anchorKind)));
   if (!$('text-preview').hidden && ui.file?.kind === 'text') projectPreviewTags();
@@ -2512,7 +2707,7 @@ function projectPreviewTags() {
   const seen=new Set();
   const projections=[
     ...visibleNotes(ui.file,ui.annotations||[]).filter(note=>['text-selection','text-point'].includes(note.kind)).map(note=>({note,anchor:note.anchor,point:note.kind==='text-point'})),
-    ...activeTags().filter(tag=>['text-selection','text-point'].includes(tag.anchorKind)).map(tag=>({tag,anchor:tag.anchor,point:tag.anchorKind==='text-point'})),
+    ...activeTags().filter(tag=>['text-selection','text-point'].includes(tag.anchorKind)).map(tag=>({tag,anchor:tag.resolution.anchor,point:tag.anchorKind==='text-point'})),
   ].filter(p=>{const id=p.tag?.id||p.note?.id;if(!id||seen.has(id))return false;seen.add(id);return true;});
   const preview=$('text-preview');
   let layer=preview.querySelector('.markdown-annotations');
@@ -2538,6 +2733,7 @@ function projectPreviewTags() {
     if(root&&root._projectionVersion!==version&&projection.tag&&root.updateConversation?.(projection.tag))root._projectionVersion=version;
     if(!root||root._projectionVersion!==version){root?.remove();root=projection.tag?makeAnchorTag(projection.tag,{...tagActions,autoEdit:id=>consumeInitialTagEdit(id,'preview')}):makeNoteTag(projection.note,{...noteActions(ui.project.id),autoEdit:()=>false});root._projectionVersion=version;layer.append(root);}
     root.updateAnchor?.(projection.anchor);
+    root.quoteBounds=()=>range.getBoundingClientRect();
     retained.add(data.id);
     const positionKey=Math.round(rect.left)+':'+Math.round(rect.top),slot=positions.get(positionKey)||0;positions.set(positionKey,slot+1);
     root.style.left=(rect.left-base.left+slot*20)+'px';root.style.top=(rect.top-base.top)+'px';root.relayout?.();
@@ -2575,6 +2771,7 @@ function persistTag(tag) {
 const discussionDrafts = createDiscussionDrafts();
 const tagTaskSubmissions = new Map();
 const tagActions = {
+  annotationNavigation,
   draw: id => editSavedDrawing(id),
   filePath: () => ui.file?.relPath || '', sourceText: () => ui.editor?.adapter.getText() || '',
   legacyView: workspace.legacyTagView,
@@ -2823,15 +3020,34 @@ const documentMenu = mountDocumentContextMenu({
   status: message => workspace.toast(message),
   surfaceAt(target) {
     if (target.closest('.document-diff')) {
-      const diff = beside.diff;
-      const editor = diff?.merge.a.dom.contains(target) ? diff.merge.a : diff?.merge.b.dom.contains(target) ? diff.merge.b : null;
+      const getComparison=()=>target.closest('.frozen-change-reader')?frozenChangeReader.diffSelection:beside.diffSelection;
+      const comparison=getComparison();
+      const diff=comparison?.diff;
+      const left=diff?.merge.a.dom.contains(target);
+      const editor=left?diff.merge.a:diff?.merge.b.dom.contains(target)?diff.merge.b:null;
       if (!editor) return null;
       const adapter = codeMirrorAdapter(editor, { readOnly: true });
       adapter.offsetAtPoint = (x, y) => editor.posAtCoords({ x, y });
       adapter.command = () => openSearchPanel(editor);
+      const editorSelection=adapter.getSelection.bind(adapter);
+      adapter.getSelection=()=>{
+        let selection=editorSelection();
+        const native=document.getSelection();
+        if(native&&!native.isCollapsed&&editor.contentDOM.contains(native.anchorNode)&&editor.contentDOM.contains(native.focusNode)){
+          const anchor=editor.posAtDOM(native.anchorNode,native.anchorOffset),head=editor.posAtDOM(native.focusNode,native.focusOffset);
+          selection={anchor,head,from:Math.min(anchor,head),to:Math.max(anchor,head)};
+        }
+        return selection;
+      };
       return { adapter, snapshot: () => {
-        const selection = adapter.getSelection(), text = adapter.getText();
-        return { kind: 'text', secondary: true, editable: false, adapter, selection, text, copyText: text.slice(selection.from, selection.to), selected: selection.from !== selection.to, fontSize:workspace.snapshot().fontSize,canChangeComparison:true,diffVisible:true,current: () => beside.diff === diff };
+        const selection=adapter.getSelection();
+        const excerpt=editor.state.sliceDoc(selection.from,selection.to);
+        const projectId=ui.project?.id;
+        const bounds=editor.coordsAtPos(selection.to);
+        const quote=projectId&&excerpt.trim()?{projectId,side:left?'left':'right',relPath:left?comparison.leftPath:comparison.rightPath,version:left?comparison.leftVersion:comparison.rightVersion,from:selection.from,to:selection.to,excerpt,bounds}:null;
+        const local=diff===beside.diff;
+        if(quote){quote.sourceDocument=editor.state.doc;quote.sourceNamespace=left?comparison.leftSource:comparison.rightSource;}
+        return {kind:'text',secondary:true,editable:false,adapter,selection,copyText:excerpt,selected:selection.from!==selection.to,diffQuote:quote,fontSize:workspace.snapshot().fontSize,canChangeComparison:local,diffVisible:true,current:()=>getComparison()?.diff===diff&&ui.project?.id===projectId};
       } };
     }
     const secondary = Boolean(target.closest('#secondary-text,#secondary-pdf,#secondary-scroll'));
@@ -2937,6 +3153,14 @@ const documentMenu = mountDocumentContextMenu({
     };
   },
   async run(command, s) {
+    if (command.startsWith('annotation-open:')) return annotationNavigation.run(command);
+    if(command==='discuss-diff-selection'&&s.diffQuote){
+      const {sourceDocument,sourceNamespace,version,...quote}=s.diffQuote;
+      const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(`${sourceNamespace??JSON.stringify(version)}\n${sourceDocument.toString()}`));
+      if(!s.current())return;
+      const sourceIdentity=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+      return openDiffSelectionDiscussion({invoke:window.nozeli.invoke,subscribe:window.nozeli.subscribe,sourceIdentity,version:typeof version==='string'?version:JSON.stringify(version),...quote});
+    }
     if (documentReadOnly() && ['cut','paste','undo','redo','format','annotate','exportPpt'].includes(command)) return;
     if(command==='exportTextCopy'){if(s.current())await exportCurrentTextCopy();return;}
     if (command === 'note-here' || command === 'discuss-here' || command === 'explain-selection') {
@@ -2971,8 +3195,12 @@ const documentMenu = mountDocumentContextMenu({
     if(command==='text-mode')return $('text-mode-toggle').click();
     if(command==='openBeside')return $('open-beside').click();
     if(command==='comparison-change')return comparisonChange.click();
+    if(command.startsWith('tex-diff-control-'))return beside.diffHost?.querySelectorAll('.frozen-change-pdf-controls button')[Number(command.at(-1))]?.click();
     if(command==='comparison-diff')return setDiffMode(!s.diffVisible);
     if(command==='exportPpt')return $('ppt-export')?.click();
+    if(command==='document-layout')return openDocumentLayout($('document-more'));
+    if(command==='diff-previous'||command==='diff-next')return $(command).click();
+    if(command==='image-pan')return $('image-pan').click();
     if(command==='tex-log'){ $('tex-diagnostics').open=!$('tex-diagnostics').open; return; }
     if(command==='tex-cancel')return $('tex-cancel').click();
     if(command.startsWith('tex-root-')||command.startsWith('tex-engine-')){
@@ -2988,7 +3216,6 @@ const documentMenu = mountDocumentContextMenu({
     if(command==='authorship-history')return authorship.history();
     if(command==='compareFile'||command==='compareHistory')return comparison.open(command==='compareFile'?'file':'history');
     if(command==='texBuild')return $('tex-build').click();
-    if(command==='preview-refresh')return $('tex-refresh').click();
     if(command==='preview-toggle')return $(s.preview.kind==='markdown'?'markdown-preview-toggle':'tex-preview').click();
     if(command==='preview-link')return $(s.preview.kind==='markdown'?'markdown-sync':'tex-sync').click();
     if(command==='linkOpen')return s.link?.click();
@@ -3021,7 +3248,10 @@ const documentMenu = mountDocumentContextMenu({
     const stillSame = () => s.current() && (!adapter || (adapter.getText() === s.text && adapter.getSelection().anchor===s.selection.anchor && adapter.getSelection().head===s.selection.head));
     const clipboard = async (action, text) => { const result = await invoke('document.clipboard', { action, text }); if (!result.ok) throw new Error(result.error.message); return result.value; };
     if (command === 'copy') return clipboard('write', s.copyText);
-    if (command === 'pageReference') return clipboard('write', `${s.relPath}${s.preview?.kind==='tex'?'（编译PDF · '+s.buildId.slice(0,8)+'）':''} · 第 ${s.page} 页`);
+    if (command === 'pageReference') {
+      if (s.generated && s.buildId !== beside.texFile?.buildId) return workspace.toast('预览已更新，请重新选择要引用的页面。');
+      return clipboard('write', pdfPageReference(s));
+    }
     if (command === 'cut' || command === 'paste') {
       const insert = command === 'paste' ? await clipboard('read') : (await clipboard('write', s.copyText), '');
       if (!stillSame()) return workspace.toast('文档内容已变化，未应用剪贴板操作。');
@@ -3037,16 +3267,34 @@ const documentMenu = mountDocumentContextMenu({
       return findInReadingSurface(s.element, message => workspace.toast(message));
     }
     if (command === 'edit') { setTextMode(isMarkdownPath(s.relPath)?'split':'edit'); return writeView(); }
-    if(['fit','fitPage','actual'].includes(command)){if(s.kind==='word')return ui.word?.zoom?.(command==='fit'?'fit':'reset');const view=s.secondary?beside.pdf:ui.pdf;await view?.zoom(command==='fit'?null:command==='fitPage'?'page':'actual');if(s.preview?.kind==='tex')await texWorkspace.persist();return;}
+    if(['fit','fitPage','actual'].includes(command)){if(s.kind==='word')return ui.word?.zoom?.(command==='fit'?'fit':'reset');const view=s.secondary?beside.pdf:ui.pdf;await view?.zoom(command==='fit'?'width':command==='fitPage'?'page':'actual');if(s.preview?.kind==='tex')await texWorkspace.persist();return;}
   },
 });
 
 // Header menus inspect the current surface without moving its live caret.
 function primaryMenuTarget(){return [$('text-host'),$('text-preview'),$('pdf-host'),$('image-host'),$('word-host'),$('unsupported')].find(node=>!node.hidden);}
-function openContentTools() {
-  const target=beside.diff?.merge.a.dom||primaryMenuTarget();
-  if(target)documentMenu.openMore(target,$('document-content-tools-anchor'));
+async function openDocumentLayout(trigger){
+  const rect=trigger.getBoundingClientRect();
+  const result=await invoke('workspace.control',{type:'document-layout-menu',projectId:workspaceScope.projectId,x:rect.left,y:rect.bottom});
+  if(!result.ok)throw Error(result.error?.message||'分区菜单未打开');
 }
+function openContentTools(trigger) {
+  const target=beside.diff?.merge.a.dom||primaryMenuTarget();
+  if(!target)return;
+  const extra=[{id:'document-layout',label:'分区与窗口…'}];
+  extra.push(...annotationNavigation.directory());
+  if(beside.diff){
+    if(!$('diff-count').parentElement.hidden){
+      for(const [id,label] of [['diff-previous','上一处差异'],['diff-next','下一处差异']])extra.push({id,label,enabled:!$(id).disabled});
+      extra.push({notice:$('diff-count').textContent});
+    }
+    beside.diffHost.querySelectorAll('.frozen-change-pdf-controls button').forEach((button,index)=>{
+      if(!button.hidden&&!button.getClientRects().length)extra.push({id:`tex-diff-control-${index}`,label:button.textContent,enabled:!button.disabled});
+    });
+  }
+  documentMenu.openMore(target,trigger,extra);
+}
+$('document-more')?.addEventListener('click',event=>openContentTools(event.currentTarget));
 $('secondary-more').addEventListener('click',()=>{const target=beside.diff?.merge.b.dom||(beside.pdf?$('secondary-pdf'):$('secondary-text'));documentMenu.openMore(target,$('secondary-more'));});
 // A driver can notify the host asynchronously after its own menu is visible.
 // Close the current native menu directly when any host menu takes ownership.
@@ -3088,10 +3336,24 @@ async function closeCurrentSubject(preserveDraft=false) {
     window.clearTimeout(ui.timer);
     const saved=await invoke('file.retain',{projectId:ui.project.id,relPath:ui.file.relPath,baseDigest:ui.baseDigest,text:ui.editor.adapter.getText(),...(isReviewDocument?{expectedDraftRevision:ui.file.review.draftRevision}:{})});
     if(!saved.ok){showFailure(saved.error);return false;}
-  }else if (!(await flushNow()).ok) return false;
-  const viewed = await writeView();
-  if (!viewed.ok) return false;
-  await destroySurface(); closeBeside(); ui.file = null; ui.dirty = false;
+  }else if(ui.file?.kind!=='sheet'&&!(await flushNow()).ok)return false;
+  const closeDocument=async()=>{
+    if(!(await writeView()).ok)return false;
+    await destroySurface();return true;
+  };
+  if(ui.file?.kind==='sheet'){
+    if(projectComposing()){workspace.toast('输入法组合尚未结束，未关闭。');return false;}
+    const app=$('app'),wasInert=app.inert;
+    app.inert=true;
+    try{
+      rememberCurrentNote();
+      const retained=await retainWorkspace();
+      if(!retained.ok){workspace.toast(retained.error?.message||'表格未关闭；编辑仍保留。');return false;}
+      if(!await closeDocument())return false;
+      if(retained.sheetRecovery)workspace.toast(sheetRecoveryMessage(retained.sheetRecovery));
+    }finally{app.inert=wasInert;}
+  }else if(!await closeDocument())return false;
+  closeBeside(); ui.file = null; ui.dirty = false;
   clearFailure();
   window.dispatchEvent(new Event('nozeli-content-closed'));
   ui.managedReport = null;
@@ -3106,8 +3368,16 @@ async function closeCurrentSubject(preserveDraft=false) {
 $('close-subject').addEventListener('click', () => enqueue(()=>ui.file?closeFileTab(ui.file.relPath):closeCurrentSubject(), true));
 $('retain-file-close').addEventListener('click',()=>enqueue(async()=>{if(ui.file?.kind==='text'&&await closeCurrentSubject(true)){renderFileTabs();workspace.toast('文本副本已保留，仍可从已打开列表查看；未重建原路径。');}},true));
 document.addEventListener('keydown',event=>{if(!(event.ctrlKey||event.metaKey)||document.body.classList.contains('provider-console-open')||document.querySelector('dialog[open]'))return;if(event.key.toLowerCase()==='w'&&ui.file){event.preventDefault();enqueue(()=>closeFileTab(ui.file.relPath),true);}});
-document.addEventListener('keydown', event => { if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); if (!$('guided-agent-lesson')?.open) flushCurrent(); } });
-for (const [id, factor] of [['pdf-zoom-in', 1.2], ['pdf-zoom-out', 1/1.2], ['pdf-fit', null]]) $(id).addEventListener('click', () => enqueue(() => ui.pdf?.zoom(factor)));
+document.addEventListener('keydown', event => {
+  if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return;
+  event.preventDefault();
+  if ($('guided-agent-lesson')?.open) return;
+  if (ui.file?.kind === 'text') textSaves.request();
+  else flushCurrent();
+});
+for (const [id, factor] of [['pdf-zoom-in', 1.2], ['pdf-zoom-out', 1/1.2], ['pdf-fit', 'width']]) $(id).addEventListener('click', () => enqueue(() => ui.pdf?.zoom(factor)));
+setUiHint($('pdf-fit'),'适应宽度');
+setUiHint($('secondary-fit'),'适应整页');
 $('pdf-outline-toggle').addEventListener('click', () => enqueue(async () => {
   if (!ui.pdf) return;
   const opening = $('pdf-outline').hidden;
@@ -3156,7 +3426,7 @@ $('secondary-prev').addEventListener('click', () => enqueue(() => beside.pdf?.go
 $('secondary-next').addEventListener('click', () => enqueue(() => beside.pdf?.go(beside.pdf.current() + 1)));
 $('secondary-zoom-out').addEventListener('click', () => enqueue(async () => { await beside.pdf?.zoom(1 / 1.15); await texWorkspace.persist(); }));
 $('secondary-zoom-in').addEventListener('click', () => enqueue(async () => { await beside.pdf?.zoom(1.15); await texWorkspace.persist(); }));
-$('secondary-fit').addEventListener('click', () => enqueue(async () => { await beside.pdf?.zoom(null); $('secondary-scroll').scrollTop = 0; $('secondary-scroll').scrollLeft = 0; await texWorkspace.persist(); }));
+$('secondary-fit').addEventListener('click', () => enqueue(async () => { await beside.pdf?.zoom('page'); $('secondary-scroll').scrollTop = 0; $('secondary-scroll').scrollLeft = 0; await texWorkspace.persist(); }));
 async function openBesideSnapshot(file, diff=false, left=null) {
     if(!ui.project)return;
     const previousMode=beside.previousMode||ui.textMode;
@@ -3204,28 +3474,34 @@ async function openBesideSnapshot(file, diff=false, left=null) {
       return view.adapter.getText();
     },
   };
-  mountSearchSurface({current:()=>({projectId:ui.project?.id,file:ui.file,editor:ui.editor,pdf:ui.pdf,office:ui.word,review:isReviewDocument,dirty:ui.dirty||ui.wordDirty,composing:ui.composing||projectComposing(),blocked:ui.conflict||ui.sourceMissing||ui.viewBlocked||ui.file?.sourceChanged}),setTextMode});
+  const searchSurface = mountSearchSurface({
+    current:()=>({projectId:ui.project?.id,file:ui.file,editor:ui.editor,pdf:ui.pdf,office:ui.word,review:isReviewDocument,
+      readOnly:documentReadOnly(),dirty:ui.dirty||ui.wordDirty,composing:ui.composing||projectComposing(),
+      blocked:ui.conflict||ui.sourceMissing||ui.viewBlocked||ui.file?.sourceChanged}),
+    setTextMode,
+    showSearchSelection(rect) {
+      if (documentMenu.isOpen()) return;
+      documentMenu.resumeSelection();
+      showSelectionMenu(rect);
+    },
+  });
   mountDemoSurface({invoke,subscribe:window.nozeli.subscribe,scope:workspaceScope,getCurrent:()=>({project:ui.project,file:ui.file,editor:ui.editor,pdf:ui.pdf,office:ui.word,officeRevision:ui.wordRevision||0,tags:[...ui.threads.values()]}),setTextMode,flush:flushCurrent,beginNote,addTag,persistTag,tagActions,regionDrawing,startDrawing,workspaceGroups:()=>workspaceGroups});
-  window.nozeli.subscribe('session.flush', async detail => {
+  window.nozeli.subscribe('session.flush', detail => textSaves.retain(async () => {
     // The global assistant retains its own draft across project bindings.
     if(adminAgent&&detail?.purpose!=='project-switch'){const saved=await adminAgent.flush();if(!saved.ok)return saved;}
     const drawingSaved=await workspaceSnapshot.flush();if(!drawingSaved.ok)return drawingSaved;
     // Detached roots own layout chrome only; their content surfaces flush separately.
     if(workspaceScope.role==='detached')return Promise.resolve({ok:true});
     if(projectComposing())return Promise.resolve({ok:false,composing:true,error:{code:'COMPOSING',message:'输入法组合尚未结束，未移动工作面。'}});
-    // A close/barrier flush must not race a debounced save that already fired:
-    // its digest/dirty transitions read as RECOVERY_CHANGED and fail the close
-    // behind a save that actually succeeded. Stop new autosaves, then drain
-    // this renderer's own in-flight save chain before retention. Only
-    // renderer-started save promises are awaited — never a host flush receipt
-    // of this surface — so barrier and lifecycle flows cannot self-wait.
-    window.clearTimeout(ui.timer);window.clearTimeout(ui.maxTimer);ui.maxTimer=0;
+    // Only drain renderer-started saves, never the action queue: an action
+    // can itself be awaiting the host barrier that requested this flush.
+    window.clearTimeout(ui.timer);
     await saveDrain.drain();
     // Retention captures and validates its source identity across every await.
     rememberCurrentNote();
     if(isReviewDocument){const saved=await flushNow();if(!saved.ok)return saved;}
     return retainWorkspace();
-  });
+  }));
   window.nozeli.subscribe('document.sync',request=>{
     void enqueue(async()=>{
       if(!ownsDocumentEvent(request))return {ok:true};
@@ -3245,6 +3521,29 @@ async function openBesideSnapshot(file, diff=false, left=null) {
   });
   window.nozeli.subscribe('document.release',requestId=>{ui.documentHolds.delete(requestId);$('text-host').inert=ui.documentHolds.size>0;});
   window.nozeli.subscribe('workspace.control', event => {
+    if (event.type==='search-write' && workspaceScope.role==='shell' && event.projectId===ui.project?.id) {
+      window.dispatchEvent(new CustomEvent('nozeli-search-write',{detail:event}));
+      return;
+    }
+    if(event.type==='file-permissions-changed'){
+      const file=ui.file;
+      if(event.projectId!==ui.project?.id||file?.kind!=='sheet'||file.relPath!==event.relPath||isDocumentMirror||isReviewDocument||documentSource.type!=='project')return;
+      const readOnly=event.sourceReadOnly===true;
+      if(Boolean(file.sourceReadOnly)===readOnly)return;
+      file.sourceReadOnly=readOnly;
+      window.clearTimeout(ui.timer);
+      ui.word?.setReadOnly(documentReadOnly());
+      if(readOnly){
+        if(ui.wordDirty&&!ui.conflict)showFailure({code:'READONLY',message:'原文件已设为只读。未保存编辑仍在表格中。'});
+        setStatus('readonly',ui.wordDirty?'原文件只读 · 未保存编辑已保留在窗口':'原文件只读');
+      }else{
+        if(ui.conflict?.code==='READONLY')clearFailure();
+        if(ui.wordDirty){setStatus('dirty','电子表格 未保存');void flushCurrent();}
+        else if(!ui.conflict)setStatus('saved','电子表格 · 本地编辑');
+      }
+      return;
+    }
+    if(event.type==='sheet-draft-retained'&&event.projectId===ui.project?.id){workspace.toast(sheetRecoveryMessage(event));return;}
     if(event.type==='review-barrier'){applyManagedReviewBarrier(event);return;}
     if(event.type==='review-document-state'&&isReviewDocument&&ownsDocumentEvent(event)&&ui.file){
       // A permission change must not replace the buffer, selection or undo.
@@ -3260,10 +3559,13 @@ async function openBesideSnapshot(file, diff=false, left=null) {
     if(event.type==='project-closed'&&!isSurface){void clearProjectPage(event.projectId);return;}
     if(event.type==='project-unavailable'&&event.projectId===ui.project?.id){ui.project.available=false;ui.sourceMissing=true;window.clearTimeout(ui.timer);window.clearTimeout(ui.maxTimer);$('file-tree').replaceChildren();$('file-tree').textContent='项目目录不可用；未保存内容可保留在本机。';setStatus('error','项目不可用 · 可关闭或移除入口');return;}
     if(event.type === 'document-buffer') { applyMirrorBuffer(event); return; }
-    if(event.type==='content-tools'&&isSurface&&!isConversation&&event.projectId===workspaceScope.projectId&&event.viewId===workspaceScope.viewId){openContentTools();return;}
     if(event.type==='content-command'&&event.command!=='report-tools'&&isSurface&&!isConversation&&event.projectId===workspaceScope.projectId&&event.viewId===workspaceScope.viewId){void documentMenu.execute(event.command,beside.diff?.merge.a.dom||primaryMenuTarget());return;}
     if(event.type==='tex-source-locate'&&isSurface&&!isReviewDocument&&event.viewId===workspaceScope.viewId){void texWorkspace.revealSource(event).catch(showFailure);return;}
     if(event.type==='focus-content'&&isSurface){if(isConversation)$('composer').focus({preventScroll:true});else if(ui.editor&&!$('text-host').hidden)ui.editor.adapter.focus();else{$('reader-scroll').tabIndex=-1;$('reader-scroll').focus({preventScroll:true});}}
+    if(event.type==='focus-document-layout-trigger'&&isSurface){
+      const trigger=diffSurface?document.querySelector('.frozen-change-reader .document-diff-head [aria-haspopup="menu"]'):$('document-more');
+      trigger?.focus({preventScroll:true});
+    }
     if(event.type==='settings'&&event.projectId===ui.project?.id){
       workspace.inheritSettings(event.workspace);
       {const shared=workspace.snapshot();workspaceScope.settingsKey=JSON.stringify([{fontSize:shared.fontSize,conversationFontSize:shared.conversationFontSize,readingWidth:shared.readingWidth},event.projectSettings??ui.projectSettings]);}
@@ -3291,7 +3593,13 @@ async function openBesideSnapshot(file, diff=false, left=null) {
       $('app').inert=treeTransferHeld&&!ui.sourceMissing&&!treeRecoveryState;
       $('documents').inert=Boolean(ui.sourceMissing||treeRecoveryState);
     }
-    if(event.windowId)workspaceScope.windowId=event.windowId;
+    if(event.windowId){
+      workspaceScope.windowId=event.windowId;
+      const windowButton=$('document-window-toggle');
+      if(windowButton)updateDocumentWindowButton(windowButton);
+      if(diffSurface)document.querySelector('.frozen-change-reader .document-diff-head')?.classList.toggle('nozeli-draggable',event.windowId!=='main'&&!usesNativeWindowChrome());
+      beside.diffHost?.querySelector('.document-comparison-header')?.classList.toggle('nozeli-draggable',event.windowId!=='main'&&!usesNativeWindowChrome());
+    }
     if(event.type==='open-file' && !isSurface && event.projectId){
       void (async()=>{
         await requireProjectSwitch(activateProject(event.projectId));
@@ -3344,7 +3652,7 @@ async function openBesideSnapshot(file, diff=false, left=null) {
     authorship.saved(event.authorship, event.text);
     if (ui.dirty) authorship.changed({ before: event.text, text: adapter.getText(), changes: rebased.pending });
     else {
-      window.clearTimeout(ui.timer); window.clearTimeout(ui.maxTimer); ui.maxTimer = 0; ui.dirtySince = 0;
+      textSaves.cancel();
       clearFailure(); setStatus('saved', '已保存 · Agent 修改已合入');
     }
     renderFileTabs();
@@ -3354,7 +3662,11 @@ async function openBesideSnapshot(file, diff=false, left=null) {
   window.nozeli.subscribe('document', event => { void enqueue(() => applyDocumentEvent(event)); });
   async function openManaged(report) {
     if (!isSurface) { const {isCurrent,...material}=report;return workspaceGroups?.open({kind:report.history?'history':'report',resourceId:report.id||report.objectId||crypto.randomUUID(),viewState:{report:material}}); }
-    if (workspaceScope.kind === 'conversation') { const {isCurrent,...material}=report;return invoke('workspace.control',{type:'report',projectId:ui.project?.id,report:{...material,projectId:ui.project?.id}}); }
+    if (workspaceScope.kind === 'conversation' || (workspaceScope.kind === 'report' && report.history)) {
+      const {isCurrent,...material}=report;
+      if((isCurrent&&!isCurrent())||(report.projectId&&report.projectId!==ui.project?.id))return {ok:false,error:{message:'项目已切换，原报告未打开。'}};
+      return invoke('workspace.control',{type:'report',projectId:ui.project?.id,report:{...material,projectId:ui.project?.id}});
+    }
     return enqueue(async () => {
       if(report.projectId&&report.projectId!==ui.project?.id)return {ok:false,error:{message:'项目已切换，原报告未打开。'}};
       if(report.isCurrent&&!report.isCurrent())return {ok:false};
@@ -3367,14 +3679,14 @@ async function openBesideSnapshot(file, diff=false, left=null) {
       renderFileTabs();
       $('close-subject').hidden = false;
       workspace.revealContent();
-      $('file-section-label').textContent = report.attention ? '待办对话' : '文件';
+      $('file-section-label').textContent = report.attention ? '待办' : '文件';
       $('empty').hidden = true;
       $('managed-doc').hidden = false;
       $('managed-doc').textContent = report.text || '';
-      $('file-path').textContent = report.attention ? '工作区待办对话 · 答案仅提交给来源原生交互' : report.history ? (report.historyMode==='offline'?'离线历史':'历史报告')+' · 原版本只读 · 原件保留' : report.objectId ? '外置报告 · 原件保留' : report.writtenBack === false ? '报告 · 未写回源文件' : report.writtenBack === true ? '报告 · 已检测到源文件变化' : '报告 · 写回未核验';
+      $('file-path').textContent = report.attention ? '待办详情 · 仅处理原事项' : report.history ? (report.historyMode==='offline'?'离线历史':'历史报告')+' · 原版本只读 · 原件保留' : report.objectId ? '外置报告 · 原件保留' : '报告';
       $('subject-title').textContent = report.title || '报告';
       $('save-status').dataset.state = 'idle';
-      $('save-status').textContent = report.attention ? '独立回答 · 不修改主对话草稿' : report.historyError ? '读取失败 · 原记录保留' : report.history ? '只读 · 可另存到项目目录' : report.objectId ? '可另存到项目目录' : report.writtenBack === false ? '未写回源文件' : report.writtenBack === true ? '源文件有变化' : '写回未核验';
+      $('save-status').textContent = report.attention ? '不修改主对话草稿' : report.historyError ? '读取失败 · 原记录保留' : report.history ? '只读 · 可另存到项目目录' : report.objectId ? '可另存到项目目录' : report.writtenBack === false ? '未写回源文件' : report.writtenBack === true ? '源文件有变化' : '写回未核验';
     });
   }
   if(workspaceScope.role!=='detached')agentPanel=mountAgent({invoke,getProjectId:()=>ui.project?.id??null,toast:text=>workspace.toast(text),attachment:()=>ui.managedReport || ui.file?.kind!=='text'?null:ui.file.relPath,openManaged,openFrozenChange,onMessages:applyAgentMessages,
@@ -3439,8 +3751,16 @@ async function openBesideSnapshot(file, diff=false, left=null) {
         await invoke('workspace.ready', {});
         if(workspaceScope.role==='detached'){const opened=await invoke('project.open',{projectId:workspaceScope.projectId});if(!opened.ok)throw Error(opened.error.message);ui.project=opened.value.project;await workspaceGroups.bindProject(workspaceScope.projectId);return;}
         if(isSurface){
-          await activateProject(workspaceScope.projectId);
-          if(ui.project?.id!==workspaceScope.projectId||ui.viewBlocked||(workspaceScope.kind==='document'&&ui.file?.relPath!==workspaceScope.relPath))throw new Error('原项目内容未能载入，未发布工作面就绪。');
+          const activated = await activateProject(workspaceScope.projectId);
+          // Say what failed. "Content never loaded" alone gives the user nothing to act on.
+          const notLoaded = (reason, code) => Object.assign(new Error('原项目内容未能载入：' + reason), { code });
+          if (!activated?.ok) throw notLoaded(activated?.error?.message || '项目未能激活。', activated?.error?.code || 'PROJECT_SWITCH_FAILED');
+          if (ui.project?.id !== workspaceScope.projectId) throw notLoaded('项目未能激活。', 'PROJECT_NOT_LOADED');
+          if (ui.viewBlocked) throw notLoaded('视图未能读取，未覆盖已保存的工作区。', 'VIEW_UNREADABLE');
+          if (workspaceScope.kind === 'document' && ui.file?.relPath !== workspaceScope.relPath) {
+            const failure = restoredDocumentOpen?.relPath === workspaceScope.relPath ? restoredDocumentOpen.error : null;
+            throw notLoaded(failure?.code === 'NOT_FOUND' ? '上次打开的文件已不存在（' + workspaceScope.relPath + '）。' : failure?.message || '上次打开的文档未能打开（' + workspaceScope.relPath + '）。', failure?.code || 'DOCUMENT_NOT_LOADED');
+          }
           const snapshot=await invoke('workspace.snapshot',{projectId:workspaceScope.projectId});
           const view=snapshot.ok?snapshot.value.layout.views[workspaceScope.viewId]:null;
           if(view?.viewState?.report&&!view.viewState.report.todoId){if(view.kind==='history'&&window.__workspaceOpenHistory)await window.__workspaceOpenHistory(view.viewState.report);else await openManaged(view.viewState.report);}
@@ -3457,10 +3777,18 @@ async function openBesideSnapshot(file, diff=false, left=null) {
         $('context-bar').textContent = '未打开项目';
         refreshConversationLauncher();
       }
-      restoreLast()
+      const runRestore = () => restoreLast()
         .catch(async (error) => {
-          showFailure(error);
+          // A load failure is not a save failure: keep the real reason, and leave a way out.
+          showFailure(error, { caption: '载入失败', exportDraft: Boolean(ui.file) });
           if (!isSurface) return;
+          restoreRetry = runRestore;
+          if (workspaceScope.kind === 'document') $('close-subject').hidden = false;
+          if(diffSurface&&!frozenChangeReader.active){
+            const close=document.createElement('button');close.type='button';close.textContent='关闭对比';
+            close.addEventListener('click',()=>void diffWorkspaceAction({type:'closeContent',viewId:workspaceScope.viewId}).catch(showFailure));
+            $('documents').prepend(close);
+          }
           // Terminal init failure: the host keeps the error and this surface stays
           // business-not-ready, while session.flush can still retain real content.
           try {
@@ -3469,4 +3797,5 @@ async function openBesideSnapshot(file, diff=false, left=null) {
           } catch (reportError) { workspace.toast('初始化失败状态未登记：' + (reportError?.message || error?.message)); }
         })
         .finally(() => { window.__nozeliReady = true; if(externalOpen)void externalOpen.drain(); });
+      runRestore();
 }

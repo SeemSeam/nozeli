@@ -96,7 +96,7 @@ try{
  const lastChat=chatRequests().at(-1);
  assert.equal(lastChat?.authorization,'Bearer '+expectedKey,'rotated key must reach the existing session without a new session (requires regenerated Pi dist: cd integrations/pi && npm run build)');
  const afterAgent=(await call(conversation,'managed.status',{projectId:project.id})).state.agents.find(row=>row.target==='frontdesk');assert.deepEqual({ownerId:afterAgent.ownerId,threadId:afterAgent.threadId},beforeIdentity);
- await shell.click('#open-settings');await shell.click('[data-settings-section="settings-models"]');
+ await shell.click('#open-settings');await shell.click('[data-settings-section="settings-provider"]');await shell.click('[data-settings-section="settings-models"]');
  await shell.waitForFunction(()=>{const roles=['frontdesk','orchestrator','worker'];return roles.every(role=>{const select=document.querySelector('[data-default-role="'+role+'"]');return select&&!select.disabled&&[...select.options].some(option=>option.value==='mgmt-local/scripted')&&[...select.options].some(option=>option.value==='mgmt-local/scripted-reasoner');});});
  const visibleDefaults=await shell.$$eval('[data-default-role]',selects=>Object.fromEntries(selects.map(select=>[select.dataset.defaultRole,select.value])));
  assert.deepEqual(visibleDefaults,{frontdesk:'mgmt-local/scripted',orchestrator:'mgmt-local/scripted-reasoner',worker:'mgmt-local/scripted'});

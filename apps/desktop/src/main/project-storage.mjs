@@ -70,12 +70,12 @@ export class ProjectStorage {
   }
  }
  async register(input,options={}){const root=await fs.realpath(input),previous=this.registrations.get(root)??Promise.resolve();const run=previous.catch(()=>{}).then(()=>this.initialize(root,options));this.registrations.set(root,run);try{return await run;}finally{if(this.registrations.get(root)===run)this.registrations.delete(root);}}
- async initialize(input,options={}){
-  this.io.requireInitialization();await this.io.authorizeProject?.(input);const lease=this.io.pinDirectory(input);
-  try{const project=await this.#initializePinned(input,options,lease);try{lease?.verify();}catch(error){error.committed=true;error.durability='uncertain';error.initialization={root:project.root,projectId:project.id};throw error;}return project;}finally{lease?.close();}
- }
- async #initializePinned(input,{confirmRecovery}={},rootLease){
-  await this.ready();const root=await fs.realpath(input),identity=await this.io.directoryIdentity(root),all=await this.list();
+  async initialize(input,options={}){
+    this.io.requireInitialization();await this.io.authorizeProject?.(input);const lease=this.io.pinDirectory(input);
+    try{const project=await this.#initializePinned(input,options,lease);try{lease?.verify();}catch(error){error.committed=true;error.durability='uncertain';error.initialization={root:project.root,projectId:project.id};throw error;}return project;}finally{lease?.close();}
+  }
+  async #initializePinned(input,{confirmRecovery,deferVisit=false}={},rootLease){
+    await this.ready();const root=await fs.realpath(input),identity=await this.io.directoryIdentity(root),all=await this.list();
   if([...this.lifecycleHolds.values()].some(hold=>hold.action==='reset-project'&&hold.root===root))throw fail('PROJECT_LIFECYCLE_ACTIVE','该根目录永久清除尚未完成，禁止重建身份');
   for(const prior of all)if(prior.root===root&&same(prior.identity,identity))this.assertActive(prior.id);
   let existing=all.filter(p=>p.root===root&&same(p.identity,identity)).sort((a,b)=>Number(a.removed)-Number(b.removed)||String(b.openedAt).localeCompare(String(a.openedAt)))[0];
@@ -118,7 +118,7 @@ export class ProjectStorage {
     if(!existing.removed){await this.requireOnline(existing.id);return existing;}
     // Explicit re-add has already verified the root, metadata and database identity.
     // Publish the active registration before the normal online admission check.
-    const value={...existing,removed:false,lastOpenedAt:new Date().toISOString()};
+    const value={...existing,removed:false,lastOpenedAt:deferVisit?existing.lastOpenedAt:new Date().toISOString()};
     await this.db.request(this.catalog,'put',{collection:'instances',id:value.id,value});this.bindings.set(value.id,value);
     try{await this.requireOnline(value.id);return value;}
     catch(error){if(existing.removed){await this.db.request(this.catalog,'put',{collection:'instances',id:existing.id,value:existing});this.bindings.set(existing.id,existing);}throw error;}
@@ -139,7 +139,7 @@ export class ProjectStorage {
     await this.io.directoryIdentity(root,identity);await this.io.directoryIdentity(metadataRoot,metadataIdentity);
     const confirmed=await this.io.checkedMetadata(metadataRoot,this.db);
     if(confirmed.projectId!==source.projectId||confirmed.operationId!==source.operationId)throw fail('PROJECT_IDENTITY_CONFLICT','登记期间项目身份已变化');
-    const value={id:source.projectId,instanceId:randomUUID(),semanticInitializationEligible:false,root,metadataRoot,identity,metadataIdentity,lineage:source.lineage?[source.lineage].flat():[],name:path.basename(root),openedAt:now,lastOpenedAt:now,removed:false};
+    const value={id:source.projectId,instanceId:randomUUID(),semanticInitializationEligible:false,root,metadataRoot,identity,metadataIdentity,lineage:source.lineage?[source.lineage].flat():[],name:path.basename(root),openedAt:now,lastOpenedAt:deferVisit?'':now,removed:false};
     await this.db.request(this.catalog,'put',{collection:'instances',id:value.id,value});this.bindings.set(value.id,value);
     await this.requireOnline(value.id);return value;
    }
@@ -210,7 +210,7 @@ export class ProjectStorage {
   if(this.io.retainsPartialTrees){await checkedClose(this.db,path.join(metadataRoot,'project.sqlite'));await this.io.assertTree(metadataRoot,intent.candidateTree);}
   await verify();await candidate(metadataRoot);
   const metadataIdentity=await this.io.directoryIdentity(metadataRoot);
-  const p={id:intent.id,instanceId:intent.instanceId,semanticInitializationEligible:true,root,metadataRoot,identity,metadataIdentity,lineage:[...new Set([intent.source?.projectId,...(Array.isArray(intent.source?.lineage)?intent.source.lineage:[intent.source?.lineage])].filter(Boolean))],name:path.basename(root),openedAt:intent.now,lastOpenedAt:new Date().toISOString(),removed:false,...(this.io.qualification?{persistenceQualification:this.io.qualification}:{})};
+  const p={id:intent.id,instanceId:intent.instanceId,semanticInitializationEligible:true,root,metadataRoot,identity,metadataIdentity,lineage:[...new Set([intent.source?.projectId,...(Array.isArray(intent.source?.lineage)?intent.source.lineage:[intent.source?.lineage])].filter(Boolean))],name:path.basename(root),openedAt:intent.now,lastOpenedAt:deferVisit?'':new Date().toISOString(),removed:false,...(this.io.qualification?{persistenceQualification:this.io.qualification}:{})};
   await this.db.request(this.catalog,'put',{collection:'instances',id:p.id,value:p});
   if(intent.source&&await present(intent.swap)){
    const backup=await this.io.checkedMetadata(intent.backup,this.db);if(backup.projectId!==intent.source.projectId)throw fail('PROJECT_INITIALIZATION_CONFLICT','来源保留副本身份冲突');await checkedClose(this.db,path.join(intent.backup,'project.sqlite'));

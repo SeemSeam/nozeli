@@ -80,14 +80,15 @@ export function publicationIsCurrent(state,workId,objectId,kind='result'){
 }
 // One eligibility boundary for list, badge, notifications and opening actions.
 // Backstage records remain durable, but are not questions for the reader.
+const isQuestion=todo=>todo.destination?.kind==='conversation'&&todo.destination.question?.method==='askDialog';
 export function userTodoEligible(todo){
  if(!todo||todo.userActionable===false)return false;
- if(todo.kind==='result')return true;
+ if(todo.kind==='result'||todo.kind==='deviation')return true;
  if(todo.kind==='recovery'&&todo.userRecoveryRequired===true)return true;
  const destination=todo.destination;
  if(destination?.kind==='effect-permission')return true;
  if(todo.kind==='merge-consent'&&['merge-conflict-override','never-commit-override'].includes(todo.permissionPurpose))return true;
- return destination?.kind==='conversation'&&destination.question?.method==='approve';
+ return destination?.kind==='conversation'&&(destination.question?.method==='approve'||destination.target==='frontdesk'&&destination.question?.method==='askDialog');
 }
 // A read-only inbox: backend identities and lifecycle remain authoritative.
 export function managedReviewTodos(state){
@@ -110,7 +111,7 @@ export function managedReviewTodos(state){
   return true;
  }).map(todo=>{
   const work=works.find(w=>w.id===todo.workId),receipt=receipts.find(r=>r.objectId===todo.objectId&&todo.objectId),settlementIssue=todo.kind==='result'?resultSettlementIssue(state,work):null;
-  const label=settlementIssue?'已保存结果 · 完成状态待核查':todo.kind==='frontdesk-route'?'前台去向决定':todo.kind==='deviation'?'任务偏离决定':todo.kind==='result'?'完成报告':todo.kind==='problem'?'待回答问题':todo.kind==='routing'?'主控澄清':todo.kind==='git'?'Git 事项':todo.kind==='closure'?'收尾异常':todo.kind==='merge-constraint'?'合入策略决定':todo.kind==='recovery'?'执行恢复':'系统异常';
+  const label=settlementIssue?'已保存结果 · 完成状态待核查':todo.kind==='deviation'?'任务偏离决定':todo.kind==='result'?'完成报告':todo.kind==='recovery'?'执行恢复':isQuestion(todo)?'前台提问':todo.kind==='merge-consent'?'一次性本地合入批准':'操作授权';
  const publicationLabel=publicationVersionLabel(state,todo);
  return {...todo,title:todo.title||[work?.name||recordExcerpt(work?.request,56),label,publicationLabel].filter(Boolean).join(' · '),excerpt:receipt?.report?.excerpt||reviewExcerpt(todo.text),phase:settlementIssue?'结果已保存 · 完成状态待核查':todoPhases[todo.kind]||'待处理',actionableKind:todo.kind,publicationVersion:todo.kind==='result'||todo.kind==='problem'?publicationOrdinal(state,todo.workId,todo.objectId,todo.kind):null,publicationLabel,humanEdited:publicationHumanEdited(state,todo),...(settlementIssue?{settlementIssue}:{})};
  });
@@ -134,7 +135,8 @@ export function managedInboxTodos(state){
   const historical=!pending&&!finalizing&&(report?historicalResultReminder(state,todo)||todo.status!=='open':true);
   const finalPublication=ended&&(work.result?.objectId===todo.objectId||work.closure?.binding?.objectId===todo.objectId);
   let statusLabel;
-  if(pending)statusLabel=report?(live.settlementIssue?'结果已保存 · 状态待核查':'待审阅'):todo.kind==='recovery'?'待核查原任务':'待授权';
+  const question=isQuestion(todo);
+  if(pending)statusLabel=report?(live.settlementIssue?'结果已保存 · 状态待核查':'待审阅'):todo.kind==='recovery'?'待核查原任务':todo.kind==='deviation'?'待确认范围':question?'待回答':'待授权';
   else if(finalizing)statusLabel=(work.outcome==='discard'?'已丢弃':work.outcome==='accept'?'已接受':'审核决定已记录')+(work.closure?.phase==='blocked'?' · 收尾受阻，尚未结束':' · 收尾未完成');
   else if(report&&todo.status==='iterating')statusLabel='已续改 · 原结果保留';
   else if(report&&todo.status==='superseded')statusLabel='已被新版替代';
@@ -142,9 +144,10 @@ export function managedInboxTodos(state){
   else statusLabel=({closed:'提醒已关闭',resolved:'已处理',cancelled:'事项已取消'})[todo.status]||(historical?'历史结果':'处理中 · 结果已保存');
   if(todo.status==='closed'&&finalPublication)statusLabel+=' · 提醒已关闭';
   if(historical&&todo.status==='open'&&todo.reopenedAt)statusLabel+=' · 历史提醒已重开';
-  const actionLabel=report?(hasReport?'查看报告':'报告暂不可读取'):pending?(todo.kind==='recovery'?'核查原任务':'查看授权详情'):'查看处理记录';
+  const actionLabel=report?(hasReport?'查看报告':'报告暂不可读取'):pending?(todo.kind==='recovery'?'核查原任务':todo.kind==='deviation'?'查看范围变更':question?'回答问题':'查看授权详情'):'查看处理记录';
  const humanEdited=report&&publicationHumanEdited(state,todo);
- return {...todo,title:report?(work?.name||receipt?.report?.title||todo.title||'结果报告'):(todo.title||live?.title||'操作授权'),excerpt:receipt?.report?.excerpt||reviewExcerpt(todo.text),pending,historical,statusLabel,actionLabel,versionLabel:report?publicationVersionLabel(state,todo):'',publicationVersion:report?publicationOrdinal(state,todo.workId,todo.objectId,'result'):null,publicationLabel:report?publicationVersionLabel(state,todo):'',humanEdited,editLabel:humanEdited?'已保存人工改稿':'',icon:report?'file-text':pending?'shield-check':'archive',hasReport};
+ const icon=report?'file-text':!pending?'archive':question?'circle-help':'shield-check';
+ return {...todo,title:report?(work?.name||receipt?.report?.title||todo.title||'结果报告'):(todo.title||live?.title||(question?'前台提问':'操作授权')),excerpt:receipt?.report?.excerpt||reviewExcerpt(todo.text),pending,historical,statusLabel,actionLabel,versionLabel:report?publicationVersionLabel(state,todo):'',publicationVersion:report?publicationOrdinal(state,todo.workId,todo.objectId,'result'):null,publicationLabel:report?publicationVersionLabel(state,todo):'',humanEdited,editLabel:humanEdited?'已保存人工改稿':'',icon,hasReport};
  });
 }
 // Host-authored merge-constraint decision todos gate ended-Work closure retry.

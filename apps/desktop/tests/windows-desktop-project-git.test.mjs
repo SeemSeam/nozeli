@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import {existsSync} from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {ProjectStorage} from '../src/main/project-storage.mjs';
@@ -23,7 +24,26 @@ test('default Windows Git initialization remains unsupported before any reposito
 });
 test('native shared initialization captures exact baseline bytes and conservative exclusions with one commit',native,async t=>{
  const f=await fixture(t);await fs.writeFile(path.join(f.root,'paper.txt'),'exact\r\n中文 🧭\r\n');await fs.writeFile(path.join(f.root,'.gitignore'),'*.cache\r\n');await fs.writeFile(path.join(f.root,'generated.cache'),'ignored');await fs.writeFile(path.join(f.root,'.env.local'),'synthetic excluded');await fs.mkdir(path.join(f.root,'nested'));await git(path.join(f.root,'nested'),['init','-q']);await fs.writeFile(path.join(f.root,'nested/file'),'nested excluded');
+ const objects=path.join(f.root,'.git','objects');
+ const factory=f.options.ioFactory;
+ f.options.ioFactory=root=>{
+  const io=factory(root);
+  return {...io,async ensureInitialLayout(...args){
+   let turns=0,beat;
+   const started=performance.now();
+   function sample(){
+    if(existsSync(path.join(objects,'00'))&&!existsSync(path.join(objects,'ff')))turns++;
+    beat=setImmediate(sample);
+   }
+   beat=setImmediate(sample);
+   try{await io.ensureInitialLayout(...args);}finally{clearImmediate(beat);}
+   t.diagnostic(`private Git layout: ${Math.round(performance.now()-started)} ms, ${turns} event loop turns during object fanout`);
+   assert.ok(turns>0,'the main loop must service IPC during object directory creation');
+  }};
+ };
  const acl=security('inspect',path.join(f.root,'.gitignore')),result=await ensureProjectGit(f.root,f.options);assert.equal(result.status,'ready');assert.equal(result.createdRepository,true);assert.deepEqual(result.baseline.included,['.gitignore','paper.txt']);assert.equal(result.baseline.excluded.find(row=>row.path==='.env.local').reason,'sensitive-name');assert.equal(result.baseline.excluded.find(row=>row.path==='nested/').reason,'nested-repository');
+ assert.deepEqual((await fs.readdir(objects)).filter(name=>/^[a-f0-9]{2}$/.test(name)).sort(),Array.from({length:256},(_,i)=>i.toString(16).padStart(2,'0')));
+ const leaf=security('inspect',path.join(objects,'ff'));assert.equal(leaf.protected,true);assert.deepEqual(leaf.rules.map(rule=>rule.sid),[leaf.currentSid]);
  assert.equal(await git(f.root,['show','HEAD:paper.txt']),'exact\r\n中文 🧭\r\n');assert.equal(await fs.readFile(path.join(f.root,'.gitignore'),'utf8'),'*.cache\r\n/.nozeli/\r\n');const after=security('inspect',path.join(f.root,'.gitignore'));for(const key of ['owner','group','protected','rules'])assert.deepEqual(after[key],acl[key]);assert.equal(await git(f.root,['status','--porcelain','--untracked-files=no']),'');
  assert.deepEqual(await ensureProjectGit(f.root,f.options),result);assert.equal((await git(f.root,['rev-list','--count','HEAD'])).trim(),'1');assert.deepEqual(await fs.readdir(path.join(f.root,'.nozeli/git-initialization')),[]);
 });
@@ -37,8 +57,41 @@ test('a parent repository gets only the exact project-scoped ignore rule and kee
 test('existing effective ignore bytes remain untouched and tracked metadata produces a warning',native,async t=>{
  const f=await fixture(t);await git(f.root,['init','-q']);const original=Buffer.from('# custom\r\n.nozeli\r\n');await fs.writeFile(path.join(f.root,'.gitignore'),original);await git(f.root,['add','-f','.nozeli/project.json']);const index=await fs.readFile(path.join(f.root,'.git/index')),result=await ensureProjectGit(f.root,f.options);assert.equal(result.ignore.changed,false);assert.deepEqual(await fs.readFile(path.join(f.root,'.gitignore')),original);assert.equal(result.warnings[0].code,'PROJECT_METADATA_TRACKED');assert.deepEqual(await fs.readFile(path.join(f.root,'.git/index')),index);
 });
-test('an independent ignore lock is retained and explicit retry succeeds after its owner removes it',native,async t=>{
- const f=await fixture(t);await fs.writeFile(path.join(f.root,'.gitignore.lock'),'external winner');await assert.rejects(ensureProjectGit(f.root,f.options),{code:'PROJECT_GIT_IGNORE_BUSY'});assert.equal(await fs.readFile(path.join(f.root,'.gitignore.lock'),'utf8'),'external winner');await fs.unlink(path.join(f.root,'.gitignore.lock'));assert.equal((await ensureProjectGit(f.root,f.options)).status,'ready');
+test('interrupted native layout and independent ignore lock retain competing entries until explicit retry',native,async t=>{
+ // Stop after the exclusive allocation and leave a competing entry in the
+ // unfinished layout. A retry cannot trust the marker alone or start Git.
+ const f=await fixture(t),ownGit=path.join(f.root,'.git'),objects=path.join(ownGit,'objects'),winner=path.join(objects,'20');
+ await fs.writeFile(path.join(f.root,'.gitignore.lock'),'external winner');
+ const ioFactory=root=>{
+  const io=createWindowsDesktopProjectGitIO(root);
+  return {...io,async allocateRepository(...args){
+   await io.allocateRepository(...args);
+   await ensureExperimentalPrivateDirectory(root,objects);
+   await fs.writeFile(winner,'not a directory',{flag:'wx'});
+  }};
+ };
+ await assert.rejects(ensureProjectGit(f.root,{...f.options,ioFactory}),error=>error.committed&&error.durability==='uncertain'&&error.createdDirectories.some(row=>row.relative==='.git/objects/1f'));
+ assert.equal((await f.journal.read()).phase,'prepared');
+ await assert.rejects(ensureProjectGit(f.root,f.options));
+ assert.equal(await fs.readFile(winner,'utf8'),'not a directory');
+ await assert.rejects(fs.stat(path.join(ownGit,'HEAD')),{code:'ENOENT'});
+ await fs.unlink(winner);
+ // Cancel on the first turn of an explicit retry. Existing names are
+ // revalidated, but the later shards must not be created after close.
+ const interrupted=createWindowsDesktopProjectGitIO(f.root);
+ try{
+  await interrupted.directoryIdentity(f.root);await interrupted.exists(ownGit);
+  const shutdown=setImmediate(()=>interrupted.close());
+  try{await assert.rejects(interrupted.ensureInitialLayout(ownGit,f.options.operationId),{code:'PROJECT_GIT_CLOSED'});}
+  finally{clearImmediate(shutdown);}
+ }finally{interrupted.close();}
+ await assert.rejects(fs.stat(path.join(objects,'ff')),{code:'ENOENT'});
+ // Renaming the parent exercises release of every retained native chain.
+ await fs.rename(ownGit,ownGit+'.released');await fs.rename(ownGit+'.released',ownGit);
+ await assert.rejects(ensureProjectGit(f.root,f.options),{code:'PROJECT_GIT_IGNORE_BUSY'});
+ assert.equal((await fs.stat(path.join(objects,'ff'))).isDirectory(),true);
+ assert.equal(await fs.readFile(path.join(f.root,'.gitignore.lock'),'utf8'),'external winner');await fs.unlink(path.join(f.root,'.gitignore.lock'));assert.equal((await ensureProjectGit(f.root,f.options)).status,'ready');
+ assert.equal((await git(f.root,['rev-list','--count','HEAD'])).trim(),'1');
 });
 for(const phase of ['initialized','ignored','commit-prepared','committed','complete'])test(`native durable ${phase} checkpoint resumes the same shared Git initialization`,native,async t=>{
  const f=await fixture(t);await fs.writeFile(path.join(f.root,'paper.txt'),'prepared baseline');let stopped=false;

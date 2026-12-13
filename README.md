@@ -68,11 +68,27 @@ Agent 交付得快，不代表人已经理解。Nozeli 希望让你看清成果�
 
 ## 当前状态
 
-- **[Beta.10 三平台候选](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.10)**：Linux x64、macOS arm64、Windows x64，待同一提交的 CI 与各平台最终包验收。当前公开版为 [Beta.9](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.9)。
-- 分发审计未完成，六项再分发义务仍未签核，详见[发布说明](docs/release.md)。Beta.9 的公开预发行例外不适用于 Beta.10。
-- 已有阅读、批注、编辑、真实文件与后台协作工作流；具体格式、版本和能力边界见[当前状态与能力边界](docs/status.md)。
+**R3 · [v0.1.0-beta.11 预发行候选](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.11)**（[上一版 Beta.10](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.10)）。本版可续读未改动的文本、在成果差异中选段讨论、用方向键找回已发送的文字，并在 XLSX 中创建和编辑常用图表。详见[更新记录](CHANGELOG.md)和[能力边界](docs/status.md)。是否已公开及可下载的附件以 [GitHub Releases](https://github.com/SeemSeam/nozeli/releases) 为准。
+
+### 安装与升级
+
+能否自动升级取决于**正在运行的旧版和安装位置**。在设置的“应用更新”中查看；源码运行不自动替换。手动升级请先保存并正常退出，按对应平台说明操作，不覆盖运行中的程序。
+
+| 平台 | 适用范围 |
+| --- | --- |
+| Linux x64 | 已带更新器、通过归属和权限检查的用户级安装或便携目录。手动升级请把 `.tar.gz` 解压到新目录，保留旧目录。 |
+| macOS arm64 | Apple Silicon 上由本人拥有、目录可写的本地 `Nozeli.app`，如 `~/Applications`。Beta.7 及更早版本须先手动安装完整应用包。仅 ad-hoc 签名，无 Developer ID、未经公证，Gatekeeper 可能阻止打开。 |
+| Windows x64 | **Beta.10 不能自动升至 Beta.11**。首次按 `USAGE-windows.zh-CN.md` 手动升级或独立安装。仅从已登记、带 `native-windows-health-v1` 的安装启动后，才支持后续自动更新；直接运行解压的 `Nozeli.exe` 不算安装。未做 Authenticode 签名，SmartScreen 可能阻止运行。 |
+
+启用自动更新后，程序会在校验完成、没有未保存输入或在途任务且系统空闲时重启。启动失败时只回退程序，不回退文档、配置或会话。校验和不是发行者签名，请勿关闭系统安全检查。
+
+**分发审计未完成。** SuperDoc/PPTist 对应源码、Git 对应源码及通告、私有 OMP 对应源码及 Bun 通告、Electron/Chromium 通告、PPTist 传递依赖、Pi 运行时来源与依赖闭包六项均未签收。2026-12-13 用户获知上述缺口后，仅授权 `v0.1.0-beta.11` 三平台公开 Beta 预发行例外；`--public` 仍阻断。这不是合规认证，不适用于其他版本，不标 stable/latest。详见[发布说明](docs/release.md)。
+
+### 历史版本
+
+- [Beta.9](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.9) 与 Beta.10 的记录见[更新日志](CHANGELOG.md)，历史授权不沿用。
 - **Beta8 双平台预发行 `v0.1.0-beta.8`**（[发行页](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.8)，公开状态及下载以发行页为准）：Linux打包仅清除发行副本特殊权限，保持宿主sandbox与旧更新器安全拒绝不变；macOS arm64新增原生更新签名验证、同卷原子交换、独立helper、新renderer健康确认、失败回退／中断恢复与父进程退出竞态修复。扩展市场及官网仍为原型。
-- **升级边界**：Linux旧版可更新至beta.8；没有新更新器的旧Mac版首次须手动安装beta.8，此后才支持未来自动升级，不声称旧Mac版能自动更新到beta.8。
+- **Beta.8 当时的升级边界**：带更新器的合格 Linux 安装可升级至 Beta.8；没有新更新器的旧 Mac 版首次须手动安装 Beta.8，此后才支持未来自动升级，不声称旧 Mac 版能自动更新到 Beta.8。
 - Beta.8 的历史例外不构成 Beta.9 或后续版本的合规签收。
 - 上一版 [Beta7](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.7)、[Beta6](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.6)及更早发行的tag与附件不变；草稿、CI、技术验收与合规签收互不替代。
 

@@ -1,10 +1,28 @@
+import {setTimeout as delay} from 'node:timers/promises';
 import {installFileTreeClicks} from './file-tree-clicks.fixture.mjs';
 
-export async function waitForDesktopPage(browser) {
-  const target = await browser.waitForTarget(target => target.type() === 'page' && target.url().startsWith('http://127.0.0.1:'));
-  const page = await target.page();
-  if (!page) throw new Error('Desktop page target has no page');
-  return page;
+export async function waitForWorkspacePage(browser, expected) {
+  const deadline = Date.now() + 30_000;
+  do {
+    for (const page of await browser.pages()) {
+      const matches = await page.evaluate(expected => {
+        const scope = window.__workspaceScope;
+        return window.__nozeliReady === true && scope &&
+          Object.entries(expected).every(([key, value]) => scope[key] === value);
+      }, expected).catch(() => false);
+      if (matches) return page;
+    }
+    await delay(50);
+  } while (Date.now() < deadline);
+  throw new Error(`Timed out waiting for workspace page ${JSON.stringify(expected)}`);
+}
+
+export function waitForDesktopPage(browser) {
+  return waitForWorkspacePage(browser, {role: 'shell'});
+}
+
+export function waitForDocumentPage(browser, projectId, relPath) {
+  return waitForWorkspacePage(browser, {role: 'surface', kind: 'document', projectId, relPath, readOnly: false});
 }
 
 export async function waitForReadingDocument(browser, projectId, relPath) {
@@ -42,26 +60,12 @@ export async function waitForReadingProject(page, directory) {
 }
 
 export async function prepareReading(page) {
-  await page.waitForFunction(()=>window.__nozeliReady===true);
-  const status=await page.evaluate(()=>window.nozeli.invoke('config.status',{}));
-  if(!status.ok)throw Error(status.error.message);
-  // The one-time setup dialog may (re)open while its own config.status probe is
-  // still resolving, so a single cancel can race a second showModal. Dismiss
-  // deterministically: wait open===true, cancel, wait open===false, and repeat
-  // while the dialog reappears; end by proving no modal remains to block clicks.
-  for(let round=0;round<10;round++){
-    const open=await page.$eval('#configuration-setup',node=>node.open).catch(()=>false);
-    if(!open){
-      if(status.value.initialized)break;
-      await page.waitForFunction(()=>document.querySelector('#configuration-setup')?.open===true||window.__readingSetupDismissed===true,{timeout:5000}).catch(()=>{});
-      if(!(await page.$eval('#configuration-setup',node=>node.open).catch(()=>false)))break;
-    }
-    await page.waitForSelector('#configuration-setup[open]',{timeout:5000});
-    await page.click('#configuration-cancel');
-    await page.waitForFunction(()=>document.querySelector('#configuration-setup').open===false,{timeout:5000});
-    await page.evaluate(()=>{window.__readingSetupDismissed=true;});
-    await new Promise(resolve=>setTimeout(resolve,250));
+  await page.waitForFunction(() => window.__nozeliReady === true);
+  // Configuration now opens only through an explicit entry. Dismiss an open
+  // dialog without opening it or configuring a provider for reading tests.
+  if (await page.evaluate(() => document.querySelector('#configuration-setup')?.open === true)) {
+    await page.locator('#configuration-cancel').click();
+    await page.waitForSelector('#configuration-setup[open]', {hidden: true});
   }
-  await page.waitForFunction(()=>!document.querySelector('#configuration-setup[open]'),{timeout:5000});
   installFileTreeClicks(page,message=>console.log('reading smoke: '+message));
 }

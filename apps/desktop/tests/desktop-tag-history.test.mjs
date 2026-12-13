@@ -36,8 +36,13 @@ try{
  const shell=await surface(s=>s.role==='shell');await prepareReading(shell);await shell.locator('#pick-project').click();await shell.locator('#file-tree button[data-path="a.txt"]').click();
  const page=await surface(s=>s.role==='surface'&&s.kind==='document'&&s.relPath==='a.txt');await page.waitForFunction(()=>window.__nozeliInput?.text().startsWith('A selected'));
  const noManualReaderControls=async()=>{for(const label of ['分段读取完整原文','下一段','返回首段','收起原文','载入更多原文'])assert(!(await page.$('xpath/.//button[contains(normalize-space(.), "'+label+'")]')),'manual original-read control must stay removed: '+label);};
- await page.evaluate(()=>window.__nozeliInput.select(2,10));await page.locator('#selection-discuss').click();await page.waitForSelector('.tag-editor');
- const send=async text=>{await page.locator('.tag-composer .tag-editor').click();await page.keyboard.type(text);await page.keyboard.down('Control');await page.keyboard.press('Enter');await page.keyboard.up('Control');await page.waitForFunction(text=>[...document.querySelectorAll('.tag-message-user')].some(e=>e.textContent.includes(text)),{},text);};
+ const tagWindow='.local-window.tag-discuss';
+ const tagEditor=`${tagWindow} .tag-editor`;
+ const fold=`${tagWindow} [data-local-window-collapse]`;
+ await page.evaluate(()=>{window.__nozeliInput.focus();window.__nozeliInput.select(2,10);});
+ await page.locator('#selection-menu:not([hidden]) #selection-discuss').click();
+ await page.waitForSelector(tagEditor,{visible:true});
+ const send=async text=>{await page.locator(tagEditor).click();await page.keyboard.type(text);await page.keyboard.press('Enter');await page.waitForFunction(text=>[...document.querySelectorAll('.tag-message-user')].some(e=>e.textContent.includes(text)),{},text);};
  const msg=(id,round,text,extra={})=>({id,requestId:'round-'+round,role:'qa',sequence:round*10+(id.endsWith('b')?2:1),text,durable:true,jobStatus:'completed',...extra});
  // Transcript shape contract: ONE assistant bubble per request ([data-request-id]),
  // one .tag-markdown[data-message-id] segment per canonical message inside it.
@@ -45,23 +50,38 @@ try{
  await send('Question one');const first=[msg('one-a',1,'First complete paragraph.\n\n'+('OLD_PARAGRAPH\n\n'.repeat(80))),msg('one-b',1,'Final paragraph of the first answer.')];await page.evaluate(rows=>__tagHistory.deliver(rows),first);await page.waitForFunction(()=>document.querySelector('.tag-transcript').textContent.includes('Final paragraph of the first answer.'));
  const firstShape=await shape();assert.equal(firstShape.filter(b=>b.role==='assistant').length,1,'same-request canonical messages render as ONE assistant bubble');const firstAssistant=firstShape.find(b=>b.role==='assistant');assert.equal(firstAssistant.requestId,'round-1','one bubble carries the request id');assert.deepEqual(firstAssistant.segments.map(s=>s.messageId),['one-a','one-b'],'both canonical messages keep their own segment inside the single bubble');assert(firstAssistant.segments.some(s=>s.text.includes('First complete paragraph.'))&&firstAssistant.segments.some(s=>s.text.includes('Final paragraph of the first answer.')),'both texts retained in the one bubble');
  await send('Question two');await page.evaluate(rows=>__tagHistory.deliver(rows),[...first,msg('two-a',2,'Second partial',{streaming:true,durable:false,jobStatus:'running'})]);
- await page.evaluate(()=>{window.__retainedTag=document.querySelector('.tag-discuss');window.__retainedEditor=document.querySelector('.tag-editor');window.__retainedTranscript=document.querySelector('.tag-transcript');window.__retainedBubble=document.querySelector('.tag-transcript .tag-message-assistant[data-request-id="round-1"]');const t=window.__retainedTranscript;t.scrollTop=30;window.__oldScroll=t.scrollTop;});
+ await page.evaluate(selector=>{window.__retainedTag=document.querySelector(selector);window.__retainedEditor=__retainedTag.querySelector('.tag-editor');window.__retainedTranscript=__retainedTag.querySelector('.tag-transcript');window.__retainedBubble=__retainedTranscript.querySelector('.tag-message-assistant[data-request-id="round-1"]');const t=window.__retainedTranscript;t.scrollTop=30;window.__oldScroll=t.scrollTop;},tagWindow);
  for(let i=0;i<5;i++)await page.evaluate(rows=>__tagHistory.deliver(rows),[...first,msg('two-a',2,'Second partial '+i,{streaming:true,durable:false,jobStatus:'running'})]);
- assert(await page.evaluate(()=>__retainedTag===document.querySelector('.tag-discuss')&&__retainedEditor===document.querySelector('.tag-editor')&&__retainedTranscript===document.querySelector('.tag-transcript')));
+ assert(await page.evaluate(selector=>{const tag=document.querySelector(selector);return __retainedTag===tag&&__retainedEditor===tag.querySelector('.tag-editor')&&__retainedTranscript===tag.querySelector('.tag-transcript');},tagWindow),'stream updates preserve the discussion window, editor and transcript');
  assert(await page.evaluate(()=>__retainedBubble===document.querySelector('.tag-transcript .tag-message-assistant[data-request-id="round-1"]')&&__retainedBubble.isConnected),'the same one-bubble node is reused while another round streams');
  assert.equal(await page.$eval('.tag-transcript',e=>e.scrollTop),await page.evaluate(()=>window.__oldScroll));
  const second=[...first,msg('two-a',2,'Second final answer.')];await page.evaluate(rows=>__tagHistory.deliver(rows),second);const secondShape=await shape();assert.equal(secondShape.filter(b=>b.role==='assistant').length,2,'second request renders its own SEPARATE assistant bubble');const secondAssistant=secondShape.find(b=>b.role==='assistant'&&b.requestId==='round-2');assert.deepEqual(secondAssistant.segments.map(s=>s.messageId),['two-a'],'second bubble keeps only its own request messages');assert(secondAssistant.text.includes('Second final answer.')&&!secondAssistant.text.includes('Final paragraph of the first answer.'),'second bubble holds only the second request texts');await send('Question three');
  const all=[...second,msg('three-a',3,'',{availability:'read-required',read:{version:'frozen-v1'}})];await page.evaluate(rows=>__tagHistory.deliver(rows),all);
  // --- AUTO original reader (Design 1): the VISIBLE reader loads its first
  // page with NO manual control; hidden/offscreen readers must stay idle.
- await page.waitForSelector('.tag-discuss .tag-original[data-tag-original]',{timeout:20000});
+ await page.waitForSelector(`${tagWindow} .tag-original[data-tag-original]`,{timeout:20000});
  await noManualReaderControls();
  await page.evaluate(()=>document.querySelector('.tag-original').scrollIntoView({block:'center'}));
  await page.waitForFunction(()=>document.querySelector('.tag-original-body')?.textContent.includes('Long original page 0 with unique start.'),{timeout:20000});
  const descriptorReads=await page.evaluate(()=>__tagHistory.reads);
+ // Fold while the first page is visible and the next page is still unread.
+ // Count from the completed visibility transition: a pointer click can yield
+ // to an already scheduled read before the window actually collapses.
+ await page.locator(fold).click();
+ const collapsed=await page.waitForFunction(selector=>{
+   const tag=document.querySelector(selector);
+   return tag?.classList.contains('is-collapsed')&&tag.querySelector('.local-window-body').hidden
+     ? {reads:__tagHistory.reads} : null;
+ },{},tagWindow);
+ const {reads:readsAtCollapse}=await collapsed.jsonValue();
+ await collapsed.dispose();
+ await new Promise(r=>setTimeout(r,800));
+ assert.equal(await page.evaluate(()=>__tagHistory.reads),readsAtCollapse,'collapsed/offscreen reader starts no additional reads');
  // --- Version guard: a page answering a DIFFERENT immutable version is
  // rejected inline (never spliced into the accumulated buffer).
  await page.evaluate(()=>{__tagHistory.shiftVersion=1;});
+ await page.locator(fold).click();
+ await page.waitForSelector(`${tagWindow}:not(.is-collapsed) .tag-transcript`,{visible:true});
  await page.evaluate(()=>document.querySelector('.tag-original-sentinel').scrollIntoView({block:'center'}));
  await page.waitForFunction(()=>document.querySelector('.tag-original-status')?.dataset.state==='error',{timeout:20000});
  assert(await page.$eval('.tag-original-body',e=>e.textContent.includes('Long original page 0 with unique start.')),'version-shifted page is never spliced into the accumulated original');
@@ -76,13 +96,6 @@ try{
  // --- Scroll-driven page 2 of the SAME immutable version (multi-scroll path).
  await page.evaluate(()=>document.querySelector('.tag-original-sentinel').scrollIntoView({block:'center'}));
  await page.waitForFunction(()=>document.querySelector('.tag-original-body')?.textContent.includes('Long original page 1 middle marker.'),{timeout:20000});
- // --- Collapse suspends fetching: no reads while the card is collapsed, and
- // loading resumes on expand + visibility instead of eagerly completing.
- const readsBeforeCollapse=await page.evaluate(()=>__tagHistory.reads);
- await page.evaluate(()=>document.querySelector('.tag-discuss .tag-close')?.click());await page.waitForFunction(()=>document.querySelector('.tag-discuss .note-projection')?.classList.contains('is-collapsed'));
- await new Promise(r=>setTimeout(r,800));
- assert.equal(await page.evaluate(()=>__tagHistory.reads),readsBeforeCollapse,'collapsed/offscreen reader suspends fetching');
- await page.evaluate(()=>document.querySelector('.tag-discuss .tag-close')?.click());await page.waitForFunction(()=>!document.querySelector('.tag-discuss .note-projection')?.classList.contains('is-collapsed'));
  await page.evaluate(()=>document.querySelector('.tag-original').scrollIntoView({block:'start'}));
  await page.evaluate(()=>document.querySelector('.tag-original-sentinel').scrollIntoView({block:'center'}));
  await page.waitForFunction(()=>document.querySelector('.tag-original-body')?.textContent.includes('Final original tail sentence.'),{timeout:20000});
@@ -97,7 +110,7 @@ try{
  await noManualReaderControls();
  // --- Offscreen history reader stays IDLE (no eager first page for hidden
  // messages); bringing it into view starts its own automatic first page.
- const tallFiller=msg('three-c',3,'OFFSCREEN_FILLER_PARAGRAPH\n\n'.repeat(160),{durable:true});
+ const tallFiller=msg('three-c',3,'OFFSCREEN_FILLER_PARAGRAPH\n\n'.repeat(160),{durable:true,sequence:33});
  const allWithSecondReader=[...all,msg('three-b',3,'',{availability:'read-required',read:{version:'frozen-v1'}}),tallFiller];
  const offscreenProof=()=>page.evaluate(()=>{const t=document.querySelector('.tag-transcript');const readers=[...document.querySelectorAll('.tag-original')];const last=readers[readers.length-1];const clip=t.getBoundingClientRect();const box=last?.getBoundingClientRect();return {transcriptScrollTop:t.scrollTop,readerRects:last?.getClientRects().length??0,readerTop:box?.top??null,clipBottom:clip.bottom,distance:(box&&clip)?box.top-clip.bottom:null};});
  await page.evaluate(()=>{const t=document.querySelector('.tag-transcript');t.scrollTop=0;});
@@ -127,26 +140,24 @@ try{
  assert.deepEqual(thirdShape.find(b=>b.role==='assistant'&&b.requestId==='round-3').segments.map(s=>s.messageId),['three-a','three-b','three-c'],'every round-3 message keeps its own segment (read-required readers plus the offscreen filler) — no message is dropped');
  for(const text of ['Question one','Question two','Question three','First complete paragraph.','Final paragraph of the first answer.','Second final answer.','Long original page 0 with unique start.','Final original tail sentence.'])assert(await page.$eval('.tag-transcript',(e,text)=>e.textContent.includes(text),text),text);
  assert.equal(descriptorReads>=2,true,'descriptor plus at least one page read were issued automatically');
- // Deterministic flush through production code: the projection persists
- // asynchronously behind the page's enqueue chain; collapse + reopen runs the
- // real onOpen persist with the complete in-memory history (message ids
- // included), so the sidecar cannot stay stale before the reload below.
- await page.evaluate(()=>document.querySelector('.tag-discuss .tag-close')?.click());await page.waitForFunction(()=>document.querySelector('.tag-discuss .note-projection')?.classList.contains('is-collapsed'));
- await page.evaluate(()=>document.querySelector('.tag-discuss .note-index')?.click());await page.waitForFunction(()=>!document.querySelector('.tag-discuss .note-projection')?.classList.contains('is-collapsed'));
+ // Wait for the canonical message projection to persist every round before reloading.
  let persisted=null;
  for(let i=0;i<200;i++){persisted=await page.evaluate(async()=>{try{const projectId=window.__workspaceScope.projectId;const a=await nozeli.invoke('annotation.list',{projectId,relPath:'a.txt'});if(!a.ok)throw Error(a.error?.message||'annotation.list failed');return {ok:true,projectId,annotations:(a.value?.annotations||[]).map(n=>({id:n.id,kind:n.kind,hasProjection:Boolean(n.projection),history:(n.projection?.history||[]).map(r=>({requestId:r.requestId,status:r.status,messageIds:r.messageIds||[]}))}))};}catch(error){return {error:String(error&&error.message||error)};}});
   if(persisted.annotations?.some(n=>n.history.length===3&&n.history.every(r=>r.messageIds.length)))break;
   await new Promise(r=>setTimeout(r,300));}
  const liveShape=await shape();
  assert(persisted.annotations?.some(n=>n.history.length===3&&n.history.every(r=>r.messageIds.length)),'persisted annotation projection must carry every round\'s message ids; annotation.list='+JSON.stringify(persisted)+' transcript='+JSON.stringify(liveShape.map(b=>({role:b.role,requestId:b.requestId,segments:b.segments.map(s=>s.messageId)}))));
- await page.reload();await prepareReading(page);await page.waitForSelector('.tag-discuss');await page.evaluate(rows=>__tagHistory.deliver(rows),allWithSecondReader);
+ await page.reload();await prepareReading(page);await page.waitForSelector(tagEditor,{visible:true});await page.evaluate(rows=>__tagHistory.deliver(rows),allWithSecondReader);
  for(const text of ['Question one','Question two','Question three','Final paragraph of the first answer.','Second final answer.'])assert(await page.$eval('.tag-transcript',(e,text)=>e.textContent.includes(text),text),'Reload: '+text);
  const reloaded=await shape();assert.deepEqual(reloaded.filter(b=>b.role==='assistant').map(b=>b.requestId),['round-1','round-2','round-3'],'reload restores exactly one assistant bubble per persisted request');assert.deepEqual(reloaded.find(b=>b.role==='assistant'&&b.requestId==='round-1').segments.map(s=>s.messageId),['one-a','one-b'],'raw history message ids drive the reloaded per-request grouping');
  // Long original access after reopen: bringing the reader into view loads the
  // first page again with no manual controls, same immutable frozen version.
  await page.waitForSelector('.tag-original[data-tag-original]',{timeout:20000});
- await page.evaluate(()=>document.querySelector('.tag-original').scrollIntoView({block:'center'}));
- await page.waitForFunction(()=>document.querySelector('.tag-original-body')?.textContent.includes('Long original page 0 with unique start.'),{timeout:20000});
+ await page.waitForFunction(()=>{
+   const reader=document.querySelector('.tag-original[data-tag-original]');
+   reader?.scrollIntoView({block:'center'});
+   return reader?.querySelector('.tag-original-body')?.textContent.includes('Long original page 0 with unique start.');
+ },{timeout:20000});
  await noManualReaderControls();
  // --- Dedicated >window acceptance (Design 1): a 384KiB original (6 pages,
  // > the 256K window budget) with a fence split across pages 0–1, a table

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';import fs from 'node:fs/promises';import
 // conversation history, the exact next HTTP request model, and a cold reopen
 // that must not revert the saved frontdesk model. All model traffic goes to a
 // loopback-only synthetic server: no real provider, no paid request.
+import {DesktopHost} from '../src/main/host.mjs';
 const GPT='gpt-paratera/gpt-6.1-sol',GLM='glm-bingxing/GLM-5.3-Flash';
 const reply=model=>'Native verified reply from '+model+'.';
 const appRoot=path.resolve(import.meta.dirname,'..'),root=await fs.mkdtemp(path.join(os.tmpdir(),'nozeli-defaults-electron-')),project=path.join(root,'paper');await fs.mkdir(project);await fs.writeFile(path.join(project,'paper.md'),'# Keep original paper\n');
@@ -14,6 +15,12 @@ const requests=[];let held=true,pending=[];const answer=(res,model)=>{res.writeH
 const server=http.createServer((req,res)=>{let body='';req.on('data',b=>body+=b);req.on('end',()=>{const data=JSON.parse(body);requests.push(data);if(held)pending.push([res,data.model]);else answer(res,data.model);});});await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const port=await new Promise(r=>{const s=net.createServer();s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>r(p));});});
 let log='',browser,page,projectId,thread;const env={...process.env,NOZELI_TEST_INSTANCE:'1',NOZELI_TEST_PICK:project,NOZELI_CONFIG_ROOT:path.join(root,'.Nozeli'),NOZELI_USER_DATA:path.join(root,'.Nozeli','desktop'),NOZELI_DEBUG_PORT:String(port),NOZELI_HIDDEN:'0'};
+// The two HTTP turns below belong to the front desk; the orchestrator must be idle.
+const host=new DesktopHost(env.NOZELI_USER_DATA),existing=await host.registerDirectory(project);
+const registered=await host.storage.requireRegistered(existing.id);
+registered.semanticInitializationEligible=false;
+await host.storage.db.request(host.storage.catalog,'put',{collection:'instances',id:existing.id,value:registered});
+await host.storage.db.close();
 async function startApp(){
  const child=spawn(createRequire(import.meta.url)('electron'),[path.join(appRoot,'src/main/main.cjs'),'--ozone-platform='+(process.env.NOZELI_OZONE||'wayland')],{cwd:appRoot,env,stdio:['ignore','pipe','pipe']});
  for(const stream of [child.stdout,child.stderr])stream.on('data',c=>log+=c);
@@ -39,8 +46,19 @@ let app;try{
  await invoke('config.initialize',{mode:'independent'});
  if(await page.$eval('#configuration-setup',node=>node.open).catch(()=>false)){await page.click('#configuration-cancel');await page.waitForFunction(()=>!document.querySelector('#configuration-setup').open);}
  const add=async(provider,model)=>{await invoke('settings.providers.save',{operation:'create',provider,baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',api:'openai-completions',models:[{id:model}],credential:{action:'replace',value:'synthetic-local-only'}});};
- const openModels=async()=>{await page.click('#open-settings');await page.waitForSelector('#settings-dialog[open]');await page.click('[data-settings-section="settings-models"]');};
- const choose=async selector=>{await page.waitForSelector('[data-default-role="frontdesk"] option[value="'+selector+'"]');for(const role of ['frontdesk','orchestrator','worker'])await page.select('[data-default-role="'+role+'"]',selector);await page.click('[data-role-model-form] button[type="submit"]');await page.waitForFunction(()=>document.querySelector('[data-model-status]').textContent.includes('已保存'));};
+ const openModels=async()=>{await page.click('#open-settings');await page.waitForSelector('#settings-dialog[open]');await page.click('[data-settings-section="settings-provider"]');await page.click('[data-settings-section="settings-models"]');};
+ const choose=async selector=>{
+  const provider=selector.split('/')[0];
+  for(const role of ['frontdesk','orchestrator','worker']){
+   const source=`[data-default-provider="${role}"]`,model=`[data-default-role="${role}"]`;
+   await page.waitForSelector(`${source} option[value="${provider}"]`);
+   await page.select(source,provider);
+   await page.waitForSelector(`${model} option[value="${selector}"]`);
+   assert.deepEqual(await page.select(model,selector),[selector]);
+  }
+  await page.click('[data-role-model-form] button[type="submit"]');
+  await page.waitForFunction(()=>document.querySelector('[data-model-status]').textContent.includes('已保存'));
+ };
  const state=async()=>(await invoke('managed.status',{projectId})).state;
  const conversationPage=async()=>{for(const candidate of await browser.pages()){if(!candidate.url().startsWith('http://127.0.0.1:'))continue;const scope=await candidate.evaluate(()=>window.__workspaceScope).catch(()=>null);if(scope?.kind==='conversation'&&scope.projectId===projectId)return candidate;}throw Error('conversation surface unavailable');};
  const send=async text=>{const chat=await conversationPage();await chat.waitForFunction(()=>!document.querySelector('#send-message').disabled);await chat.$eval('#composer',(e,text)=>{e.value=text;e.dispatchEvent(new Event('input',{bubbles:true}));},text);await chat.click('#send-message');};
@@ -72,6 +90,7 @@ let app;try{
  // Read-only session facts (会话管理) must report the live model, not the
  // pre-switch one, without waking or mutating the session.
  await chat.click('#chat-more');await chat.click('#conversation-context-menu:not([hidden]) [data-command="chat-session-runtime"]');await chat.waitForSelector('.session-runtime-dialog[open]');
+ await chat.locator('.session-runtime-dialog [data-management-key="session-diagnostics"] > summary').click();
  await until(async()=>(await chat.$eval('.session-runtime-dialog pre',e=>e.textContent)).includes(GLM),'session facts report the GLM model');
  const facts=await chat.$eval('.session-runtime-dialog pre',e=>e.textContent);assert.ok(!facts.includes(GPT),'session facts must not report the stale GPT model');await chat.screenshot({path:path.join(root,'session-runtime-model-facts.png')});
  await chat.click('.session-runtime-dialog [data-session-command="close"]');await chat.waitForFunction(()=>!document.querySelector('.session-runtime-dialog')?.open);

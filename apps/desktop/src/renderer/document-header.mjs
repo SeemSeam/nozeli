@@ -1,6 +1,7 @@
 import {uiIcon} from './ui-icons.mjs';
 import {setActionButton} from './ui-actions.mjs';
 import './document-header.css';
+import './panel-menu.css';
 import {mountPopupMenu} from './popup-menu.mjs';
 import {decorateFileTitle} from './file-icons.mjs';
 import {panelButton, observePanelWidth} from './panel-menu.mjs';
@@ -16,6 +17,20 @@ export function mountDocumentHeader() {
   const status = document.getElementById('save-status');
   const mode = document.getElementById('text-mode-toggle');
   const tools = header.querySelector('.desk-tools');
+  const nativeDocument = document.documentElement.dataset.workspaceKind === 'document';
+  if(nativeDocument){
+    bar.classList.add('workspace-pane-header','document-content-header');
+    path.classList.add('workspace-pane-title');
+    tools.insertBefore(panelButton('document-more'),close);
+    for(const id of ['open-beside','toggle-focus','word-zoom','word-region'])document.getElementById(id)?.classList.add('document-menu-only');
+    for(const id of ['pdf-outline-toggle','pdf-search-toggle','pdf-region','image-out','image-in','image-actual','image-pan','image-size','image-zoom-value'])document.getElementById(id)?.classList.add('document-menu-only');
+    document.getElementById('pdf-fit').classList.add('panel-overflow-first');
+    document.getElementById('pdf-toolbar').classList.add('panel-overflow-third');
+    document.getElementById('markdown-preview-toggle').classList.add('panel-overflow-second');
+    bar.dataset.sourceView=window.__workspaceScope.viewId;
+    const updateDrag=()=>bar.classList.toggle('nozeli-draggable',window.__workspaceScope.windowId!=='main'&&window.nozeli.platform!=='darwin');
+    window.nozeli.subscribe('workspace.control',()=>queueMicrotask(updateDrag));updateDrag();
+  }
   const secondaryRow = document.getElementById('secondary-pane').querySelector('.reader-bar');
   secondaryRow.insertBefore(document.getElementById('secondary-tools'),document.getElementById('secondary-close'));
   secondaryRow.append(panelButton('secondary-more'));
@@ -28,6 +43,7 @@ export function mountDocumentHeader() {
   const fontControl=document.createElement('span');fontControl.id='font-control';
   const fontButton=document.createElement('button');fontButton.type='button';fontButton.id='font-settings';fontButton.title='字号与阅读行宽';
   fontButton.append(document.getElementById('font-size-label'),uiIcon('chevron-down'));fontControl.append(fontButton);
+  if(nativeDocument)fontControl.classList.add('document-menu-only');
   tools.insertBefore(fontControl,document.getElementById('font-smaller'));
   const fontMenu=document.createElement('div');fontMenu.id='font-menu';fontMenu.className='surface-menu';
   const fontCaption=document.createElement('span');fontCaption.className='menu-caption';fontCaption.textContent='正文大小';
@@ -41,20 +57,18 @@ export function mountDocumentHeader() {
   document.body.append(fontMenu);mountPopupMenu(fontButton,fontMenu);
   const metadata = document.createElement('div');
   metadata.className = 'document-meta';
-  metadata.append(status, mode);
+  // The status is the last item before the fixed window actions, even when
+  // editing adds a mode switch or a format toolbar mounts asynchronously.
+  if (nativeDocument) metadata.append(mode, status);
+  else metadata.append(status, mode);
   // Shared command handlers and state stay available to the document menu.
   // A permanently hidden owner keeps these infrequent controls off the header.
   const viewCommands = document.createElement('div');
   viewCommands.id = 'document-view-commands'; viewCommands.hidden = true;
-  viewCommands.append(document.getElementById('markdown-preview-toggle'), document.getElementById('markdown-sync'));
+  if(nativeDocument)bar.append(document.getElementById('markdown-preview-toggle'));
+  else viewCommands.append(document.getElementById('markdown-preview-toggle'));
+  viewCommands.append(document.getElementById('markdown-sync'));
   document.body.append(viewCommands);
-  // Native pane chrome owns the title and tools button. Its menu is rendered
-  // inside this content WebContents, anchored independently of hidden rows.
-  const contentToolsAnchor = document.createElement('span');
-  contentToolsAnchor.id = 'document-content-tools-anchor';
-  contentToolsAnchor.setAttribute('aria-hidden', 'true');
-  contentToolsAnchor.style.cssText = 'position:fixed;right:8px;top:0;width:1px;height:1px;visibility:hidden;pointer-events:none';
-  document.body.append(contentToolsAnchor);
   const definitions = [
     ['open-beside', 'layout', '在旁边打开文件'],
     ['toggle-focus', 'maximize-content', null],
@@ -69,20 +83,27 @@ export function mountDocumentHeader() {
   function render() {
     const dual = documents.classList.contains('dual');
     reader.classList.toggle('document-dual', dual);
-    const parent = dual ? bar : header;
+    const parent = nativeDocument || dual ? bar : header;
     if(tools.parentElement!==parent)parent.append(tools);
     const texTools=document.getElementById('tex-toolbar');
     if(texTools){
       if(!texTools.dataset.panelObserved){texTools.dataset.panelObserved='true';observer.observe(texTools,{attributes:true,attributeFilter:['hidden']});}
-      if(document.documentElement.dataset.workspaceRole==='surface'){
+      if(nativeDocument){
+        if(texTools.parentElement!==bar)bar.insertBefore(texTools,tools);
+        const feedback = document.getElementById('tex-status');
+        if(feedback.parentElement===texTools)bar.after(feedback);
+      }else if(document.documentElement.dataset.workspaceRole==='surface'){
         if(texTools.parentElement!==document.getElementById('primary-pane'))document.getElementById('reader-scroll').before(texTools);
       }else if(!texTools.hidden&&texTools.parentElement!==parent)parent.insertBefore(texTools,tools);
       else if(texTools.hidden&&texTools.parentElement!==document.getElementById('primary-pane'))document.getElementById('reader-scroll').before(texTools);
     }
     const pdf = !pdfTools.hidden;
     // Image navigation is a visible content toolbar, not part of hidden native pane chrome.
-    if(imageTools&&imageTools.parentElement!==document.getElementById('primary-pane'))document.getElementById('reader-scroll').before(imageTools);
-    if (document.documentElement.dataset.workspaceRole==='surface') {
+    if(nativeDocument){
+      if(imageTools&&imageTools.parentElement!==bar)bar.insertBefore(imageTools,tools);
+      if(pdfTools.parentElement!==bar)bar.insertBefore(pdfTools,tools);
+    }else if (document.documentElement.dataset.workspaceRole==='surface') {
+      if(imageTools&&imageTools.parentElement!==document.getElementById('primary-pane'))document.getElementById('reader-scroll').before(imageTools);
       const scroll=document.getElementById('reader-scroll');
       if(pdfTools.parentElement!==scroll.parentElement)scroll.before(pdfTools);
     } else {
@@ -93,12 +114,19 @@ export function mountDocumentHeader() {
         else pdfParent.insertBefore(pdfTools, document.getElementById('pdf-search'));
       }
     }
-    if (metadata.parentElement !== parent) {
-      if (dual) bar.append(metadata);
-      else header.insertBefore(metadata, tools);
+    if (nativeDocument) {
+      // app creates this action next to the hidden legacy title on a mirror.
+      const owner = header.querySelector('#document-owner-focus');
+      if (owner) bar.insertBefore(owner, tools);
+      if (metadata.nextElementSibling !== tools) bar.insertBefore(metadata, tools);
+    } else {
+      if (metadata.parentElement !== parent) {
+        if (dual) bar.append(metadata);
+        else header.insertBefore(metadata, tools);
+      }
+      if (parent.lastElementChild !== tools) parent.append(tools);
     }
     metadata.hidden = close.hidden;
-    if(parent.lastElementChild!==tools)parent.append(tools);
     const markdown=/\.(md|markdown)$/i.test(path.textContent);
     for(const node of fontMenu.querySelectorAll('[data-reading-width]'))node.hidden=!markdown;
     widthCaption.hidden=!markdown;
@@ -107,8 +135,13 @@ export function mountDocumentHeader() {
     decorateFileTitle(path,fullPath,!close.hidden);
     const secondary=document.getElementById('secondary-path');
     decorateFileTitle(secondary,secondary.dataset.iconPath||secondary.textContent.split(' · ')[0],dual);
-    if (title.title !== fullPath) title.title = fullPath;
-    if (path.title !== fullPath) path.title = fullPath;
+    // A generated TeX preview reuses the comparison label, not its snapshot hint.
+    if (dual && secondaryRow.querySelector('.compare-switch')?.hidden && secondary.title !== secondary.textContent) {
+      secondary.title = secondary.textContent;
+    }
+    const caption = nativeDocument && title.textContent.startsWith(fullPath) ? title.textContent : fullPath;
+    if (title.title !== caption) title.title = caption;
+    if (path.title !== caption) path.title = caption;
     const label = status.textContent;
     if (status.title !== label) status.title = label;
     if (status.getAttribute('aria-label') !== label) status.setAttribute('aria-label', label);

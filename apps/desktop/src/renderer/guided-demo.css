@@ -1,9 +1,14 @@
-.guided-start{box-sizing:border-box;width:min(100%,1000px);margin:auto;padding:32px;line-height:1.65;color:var(--ink);overflow:auto;font-family:var(--chrome-font-family,system-ui,sans-serif);container-type:inline-size}
+.guided-start{box-sizing:border-box;width:min(100%,1000px);min-width:0;min-height:0;max-height:100%;margin:auto;padding:32px;line-height:1.65;color:var(--ink);overflow:auto;overflow-wrap:anywhere;font-family:var(--chrome-font-family,system-ui,sans-serif);container-type:inline-size}
 .guided-start .guided-start-ideals{margin:0 0 20px;font-size:36px;line-height:48px;font-weight:500;letter-spacing:.1em;color:var(--muted)}
 .guided-start h2{margin:0 0 6px;font-size:22px;line-height:30px;font-weight:600}
 .guided-start-description{margin:0;color:var(--muted);font-size:14px;line-height:22px}
 .guided-start-actions{display:flex;flex-wrap:wrap;gap:8px;margin:18px 0 24px}
-.guided-start-actions button,.guided-start-viewer button{margin:0;min-height:36px;padding:6px 14px;font:500 13px/20px var(--chrome-font-family,system-ui,sans-serif);border:1px solid var(--line);border-radius:6px;background:var(--paper);color:var(--ink);cursor:pointer}
+.guided-start-actions button,.guided-start-viewer button{box-sizing:border-box;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;margin:0;min-height:36px;padding:6px 14px;font:500 var(--chrome-font-size,13px)/1.5 var(--chrome-font-family,system-ui,sans-serif);border:1px solid var(--line);border-radius:6px;background:var(--paper);color:var(--ink);cursor:pointer}
+.guided-start-welcome .guided-start-actions button:not(.guided-start-primary){border-color:transparent;background:transparent;color:var(--ui-control-ink,var(--ink));font-weight:400}
+.guided-start-welcome .guided-start-actions button:not(.guided-start-primary):enabled:hover{background:var(--ui-control-hover);color:var(--ink)}
+.guided-start-welcome .guided-start-actions{align-items:center}
+.guided-start-welcome .guided-start-actions button[data-start-resume]{border-color:var(--line);color:var(--green);font-weight:500;max-width:min(100%,32em);text-align:start}
+.guided-start-welcome .guided-start-actions button:disabled{cursor:wait;opacity:.65}
 .guided-start .guided-start-actions .guided-start-primary{background:var(--ui-action-bg,var(--green));border-color:var(--ui-action-bg,var(--green));color:var(--ui-action-ink,var(--paper))}
 .guided-start button:focus-visible,.guided-start-image-scroll:focus-visible{outline:2px solid var(--ui-control-focus,var(--green));outline-offset:3px}
 .guided-start-features{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px;margin:24px 0 0;padding-top:20px;border-top:1px solid var(--line)}
@@ -21,6 +26,7 @@
 .guided-start-image-scroll{background:var(--green);isolation:isolate}.guided-start-image-scroll img{filter:grayscale(1) invert(1);mix-blend-mode:luminosity}
 html[data-theme=dark] .guided-start-picture img,html[data-theme=dark] .guided-start-image-scroll img{filter:grayscale(1)}
 @container(max-width:600px){.guided-start-features{grid-template-columns:1fr;gap:24px}.guided-start .guided-start-ideals{font-size:24px;line-height:34px;letter-spacing:.04em}}
+@container(max-width:420px){.guided-start-welcome .guided-start-actions{flex-direction:column;align-items:stretch;gap:4px}.guided-start-welcome .guided-start-actions .guided-start-primary{margin-bottom:4px}}
 @media(max-width:600px){.guided-start,.workspace-pane-empty .guided-start{padding:24px 16px}}
 [data-demo-badge]{font-size:12px;color:var(--accent)}
 .guided-demo-target{position:fixed;width:18px;height:18px;border:2px solid var(--accent);border-radius:50%;pointer-events:none;z-index:10001;box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 25%,transparent)}[hidden].guided-demo-target,.guided-demo-target[hidden]{display:none}.guided-demo-content-badge{position:fixed;right:12px;bottom:12px;z-index:10000;padding:3px 8px;font-size:12px;color:var(--accent);border:1px solid var(--border);border-radius:8px;background:var(--paper,var(--surface));pointer-events:none}.guided-demo-content-badge[hidden]{display:none}

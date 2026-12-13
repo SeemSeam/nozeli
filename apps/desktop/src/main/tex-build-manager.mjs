@@ -7,6 +7,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import {spawnTool, stopTool} from './tool-process.mjs';
 import {decodeWindowsAnsi} from '../platform/windows/experimental-process-job.mjs';
 import { normalizedTexText, parseSynctexResults, syncSourcePath } from './tex-synctex.mjs';
+import { validateDocumentSource } from '../domain/document-source.mjs';
+import { readTexGitTree, unavailableTexTree } from './tex-comparison-tree.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const fail = (code, message) => Object.assign(new Error(message), { code });
@@ -95,6 +97,7 @@ export function parseTexDiagnostics(log, files, work, cwd) {
 }
 export class TexBuildManager {
   constructor({ host, onEvent = () => {}, timeout = 120000, findSynctex = () => executable('synctex'), findExecutable = executable, spawnImpl = spawnTool } = {}) { this.host = host; this.onEvent = onEvent; this.slots = new Map(); this.watchers = new Map(); this.watchEpochs = new Map(); this.syncJobs = new Set(); this.timeout = timeout; this.stopping = false; this.findSynctex = findSynctex; this.findExecutable = findExecutable; this.spawnImpl = spawnImpl; }
+  frozenJobs = new Set();
   async dir(projectId) { return path.join(await this.host.storage.localDirectory(projectId), 'tex'); }
   async slot(projectId) {
     await this.host.storage.requireRegistered(projectId);
@@ -293,6 +296,179 @@ export class TexBuildManager {
     const result = { ...base, durationMs: Date.now() - start, pdfDigest: hash(pdf), synctexDigest, diagnostics, log };
     await this.host.storage.putRecovery(projectId, 'tex:build:' + buildId, result); return result;
   }
+  async frozenCompare(projectId, loadInputs) {
+    if (this.stopping) throw fail('TEX_STOPPED', '应用正在退出。');
+    if (this.frozenJobs.size >= 2 || [...this.frozenJobs].some(job => job.projectId === projectId)) throw fail('TEX_BUSY', '同一项目已有 PDF 对比正在编译，请稍候。');
+    const job = {projectId, cancelled: false};
+    this.frozenJobs.add(job);
+    job.completion = this.compileFrozenPair(projectId, loadInputs, job);
+    try { return await job.completion; }
+    finally { this.frozenJobs.delete(job); }
+  }
+
+  compare({ projectId, before, after }, { scope, readReview, readArchive }) {
+    const sides = [before, after].map(side => {
+      if (!side || typeof side !== 'object' || Array.isArray(side) || Object.keys(side).some(key => !['relPath', 'text', 'version', 'documentSource'].includes(key))) throw fail('INVALID_PAYLOAD', 'PDF 对比文件身份无效。');
+      const current = relPath(side.relPath);
+      if (!/\.tex$/i.test(current) || typeof side.text !== 'string' || Buffer.byteLength(side.text) > 8 * 1024 * 1024) throw fail('INVALID_PAYLOAD', 'PDF 对比需要两个有效的 TeX 源码版本。');
+      return { ...side, relPath: current, documentSource: validateDocumentSource(side.documentSource) };
+    });
+    const source = sides[0].documentSource;
+    const context = validateDocumentSource(scope?.documentSource);
+    const samePublication = (a, b) => a.type !== 'project' && b.type !== 'project' && a.workId === b.workId && a.objectId === b.objectId;
+    const isOwner = scope?.relPath === sides[0].relPath && (context.type === 'project' ? source.type === 'project' : samePublication(context, source));
+    const sameContext = source.type === 'project' ? sides[1].documentSource.type === 'project' : samePublication(source, sides[1].documentSource) && sides[0].relPath === sides[1].relPath;
+    if (!sameContext || scope && !isOwner) throw fail('IPC_DENIED', 'PDF 对比文件不属于当前阅读面。');
+
+    return this.frozenCompare(projectId, async () => {
+      const project = await this.host.requireProject(projectId);
+      let projectFiles;
+      const archives = new Map();
+      const load = async ({ relPath: current, text, documentSource, version }) => {
+        if (documentSource.type === 'project' && version == null) {
+          const located = await this.host.resolveFile(project, current);
+          if (located.missing) throw fail('TEX_ROOT', '当前项目文件已移除。');
+          projectFiles ??= this.comparisonProjectFiles(project);
+          const snapshot = await projectFiles;
+          const original = snapshot.files.find(file => file.relPath === current);
+          if (!original) throw fail('TEX_ROOT', '对比文件不在当前项目的编译文件树中。');
+          const bytes = Buffer.from(text, 'utf8');
+          if (snapshot.total - original.bytes.length + bytes.length > MAX_BYTES) throw fail('TEX_LIMIT', '编译资源超过 64 MiB 限制。');
+          const files = snapshot.files.map(file => file === original ? { relPath: current, bytes } : file);
+          return { files, current, live: true };
+        }
+
+        if (documentSource.type === 'project') {
+          const snapshot = await this.host.documentVersion(projectId, current, version, documentSource);
+          if (snapshot.kind !== 'text' || normalizedTexText(snapshot.text) !== normalizedTexText(text)) throw fail('TEX_SNAPSHOT_MISMATCH', '历史正文与所选版本不一致，请重新打开对比。');
+          return readTexGitTree(project.root, { commit: snapshot.version?.commit, selectedPath: current, selectedDigest: snapshot.version?.digest, checkPath: relPath, maxBytes: MAX_BYTES });
+        }
+
+        const ref = version ?? documentSource.version ?? { kind: 'candidate' };
+        const requested = { kind: ref.kind, ...(ref.kind === 'draft' ? { revision: ref.revision } : {}) };
+        const snapshot = await this.host.documentVersion(projectId, current, requested, documentSource);
+        if (snapshot.kind !== 'text' || normalizedTexText(snapshot.text) !== normalizedTexText(text)) {
+          if (version == null && !documentSource.version) throw unavailableTexTree();
+          throw fail('TEX_SNAPSHOT_MISMATCH', '冻结正文与所选版本不一致，请重新打开对比。');
+        }
+        if (ref.digest != null && ref.digest !== snapshot.version?.digest) throw fail('TEX_SNAPSHOT_MISMATCH', '冻结正文摘要与所选版本不一致，请重新打开对比。');
+        if (requested.kind === 'draft') throw unavailableTexTree();
+        const review = await readReview({ projectId, workId: documentSource.workId, objectId: documentSource.objectId, relPath: current });
+        const file = review.files.find(file => file.relPath === current);
+        const baseline = requested.kind === 'baseline';
+        const selectedDigest = baseline ? file?.baselineDigest : file?.candidateDigest;
+        if (!selectedDigest || selectedDigest !== snapshot.version.digest) throw unavailableTexTree();
+        if (review.changeSetId && file.changeFileId) {
+          const key = `${review.changeSetId}:${file.changeFileId}`;
+          if (!archives.has(key)) archives.set(key, readArchive(projectId, { changeSetId: review.changeSetId, fileId: file.changeFileId }));
+          const archive = await archives.get(key).catch(() => null);
+          if (archive) {
+            const files = baseline ? archive.before : archive.after;
+            const selected = baseline ? archive.beforePath : archive.afterPath;
+            const entry = files.find(file => file.relPath === selected);
+            if (entry && hash(entry.bytes) === selectedDigest) return { files, current: selected };
+          }
+        }
+        const selectedPath = baseline ? file.oldPath || current : current;
+        const commit = baseline ? review.baselineCommit : file.versions?.find(version => version.kind === 'candidate')?.commit;
+        return readTexGitTree(project.root, { commit, selectedPath, selectedDigest, checkPath: relPath, maxBytes: MAX_BYTES });
+      };
+
+      const inputs = {};
+      for (const [index, side] of ['before', 'after'].entries()) {
+        try { inputs[side] = await load(sides[index]); }
+        catch (error) { inputs[side] = { error: error.message }; }
+      }
+      return inputs;
+    });
+  }
+
+  async comparisonProjectFiles(project) {
+    const files = [];
+    let total = 0;
+    for (const rel of await walk(project.root)) {
+      const located = await this.host.resolveFile(project, rel);
+      // The selected document on each side gets that side's captured text.
+      // For every dependency, including the other selected file, use disk.
+      const stat = await fs.stat(located.abs);
+      if (stat.size > MAX_BYTES || total + stat.size > MAX_BYTES) throw fail('TEX_LIMIT', '编译资源超过 64 MiB 限制。');
+      const bytes = await fs.readFile(located.abs);
+      total += bytes.length;
+      if (total > MAX_BYTES) throw fail('TEX_LIMIT', '编译资源超过 64 MiB 限制。');
+      files.push({ relPath: rel, bytes });
+    }
+    return { files, total };
+  }
+
+  async compileFrozenPair(projectId, loadInputs, job) {
+    const inputs = await loadInputs();
+    if (job.cancelled) throw fail('TEX_CANCELLED', '编译已取消。');
+    if (inputs.before.error && inputs.after.error) return inputs;
+    const configured = await this.host.storage.getProject(projectId, 'settings', 'tex');
+    const supported = ['xelatex', 'pdflatex', 'tectonic'];
+    const tools = Object.fromEntries(await Promise.all(supported.map(async engine => [engine, await executable(engine)])));
+    const latexmk = await executable('latexmk');
+    if (job.cancelled) throw fail('TEX_CANCELLED', '编译已取消。');
+    const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'nozeli-frozen-tex-'));
+    try {
+      const compile = async side => {
+        try {
+          if (job.cancelled) throw fail('TEX_CANCELLED', '编译已取消。');
+          const source = inputs[side];
+          if (source.error) return source;
+          const { files, current } = Array.isArray(source)
+            ? { files: source, current: inputs[`${side}Path`] ?? inputs[side === 'before' ? 'afterPath' : 'beforePath'] }
+            : source;
+          const texts = new Map(files.filter(file => /\.tex$/i.test(file.relPath)).map(file => [file.relPath, file.bytes.toString('utf8')]));
+          const config = { engine: configured?.engine };
+          const inferred = inferTex({ texts, current, config, tools, hasConfig: Boolean(config.engine), requireReachableRoot: true });
+          const root = inferred.root;
+          if (!root) throw fail('TEX_ROOT', '无法确定此版本的 TeX 主文档。');
+          if (/["'`$;&|<>!]/.test(root)) throw fail('TEX_ROOT', '入口文件名含编译器不支持的特殊字符。');
+          if (!supported.includes(inferred.engine)) throw fail('TEX_ENGINE', 'PDF 对比支持 XeLaTeX、pdfLaTeX 和 Tectonic。请在项目中选择其中一种编译引擎。');
+          const engine = tools[inferred.engine];
+          const compiler = inferred.engine === 'tectonic' ? engine : latexmk;
+          if (!engine || !compiler) throw fail('TEX_TOOL_MISSING', `找不到 ${inferred.engine} 的编译工具。`);
+          const directory = path.join(temp, side);
+          await fs.mkdir(directory);
+          for (const file of files) {
+            if (job.cancelled) throw fail('TEX_CANCELLED', '编译已取消。');
+            const target = path.join(directory, relPath(file.relPath));
+            await fs.mkdir(path.dirname(target), {recursive:true});
+            await fs.writeFile(target, file.bytes, {flag:'wx'});
+          }
+          const cwd = path.join(directory, path.posix.dirname(root));
+          const filename = path.posix.basename(root);
+          const output = path.join(cwd, filename.replace(/\.tex$/i, '.pdf'));
+          await fs.rm(output, {force:true});
+          const args = inferred.engine === 'tectonic'
+            ? ['-X','compile','--only-cached','--untrusted','./'+filename]
+            : ['-norc','-bibtex-', inferred.engine === 'xelatex' ? '-xelatex' : '-pdf','-interaction=nonstopmode','-halt-on-error','-file-line-error','-no-shell-escape','./'+filename];
+          const env = Object.fromEntries(['SystemRoot','WINDIR','LANG','LC_ALL','USERPROFILE','LOCALAPPDATA','APPDATA','XDG_CACHE_HOME','HOME'].filter(key=>process.env[key]).map(key=>[key,process.env[key]]));
+          Object.assign(env,{PATH:[path.dirname(engine),path.dirname(compiler),process.env.PATH].filter(Boolean).join(path.delimiter),TMPDIR:directory,TMP:directory,TEMP:directory,openin_any:'p',openout_any:'p',shell_escape:'f'});
+          const result = await run(compiler,args,{cwd,env,timeout:this.timeout},job);
+          if (job.cancelled) throw fail('TEX_CANCELLED', '编译已取消。');
+          if (result.timedOut) throw fail('TEX_TIMEOUT', '对比版本编译超时。');
+          if (result.code !== 0) {
+            const diagnostic = parseTexDiagnostics(result.output,files.map(file=>file.relPath),path.posix.dirname(root))[0];
+            throw fail('TEX_COMPILE', diagnostic ? `${diagnostic.relPath}:${diagnostic.line} ${diagnostic.message}` : '对比版本编译失败。'+result.output.trim().slice(-1200));
+          }
+          const stat = await fs.lstat(output);
+          if (!stat.isFile() || stat.size > MAX_BYTES) throw fail('TEX_PDF', '编译产物无效或超过 64 MiB。');
+          const pdf = await fs.readFile(output);
+          if (pdf.toString('ascii',0,5) !== '%PDF-') throw fail('TEX_PDF', '编译未产生有效 PDF。');
+          return {pdf, root};
+        } catch (error) {
+          if (job.cancelled) throw fail('TEX_CANCELLED', '编译已取消。');
+          return {error:error.message};
+        }
+      };
+      const before = await compile('before');
+      const after = await compile('after');
+      return {before, after};
+    } finally { await fs.rm(temp,{recursive:true,force:true}); }
+  }
+
   async artifact({ projectId, buildId }) {
     await this.host.storage.requireRegistered(projectId);
     if (typeof buildId !== 'string' || !/^[0-9a-f-]{36}$/.test(buildId)) throw fail('TEX_BUILD', '无效编译版本。');
@@ -374,13 +550,13 @@ export class TexBuildManager {
     this.watchEpochs.set(projectId, Symbol()); this.watchers.get(projectId)?.close(); this.watchers.delete(projectId);
     const pending=this.slots.get(projectId);
     if(pending){await this.cancel({projectId});await (await pending).running;}
-    const jobs=[...this.syncJobs].filter(job=>job.projectId===projectId);
+    const jobs=[...this.syncJobs,...this.frozenJobs].filter(job=>job.projectId===projectId);
     for(const job of jobs){job.cancelled=true;if(process.platform==='win32')await stopTool(job.child);else terminate(job.child);}
     await Promise.allSettled(jobs.map(job=>job.completion)); this.slots.delete(projectId);
   }
   async stopAll() {
     this.stopping=true;
-    const syncJobs=[...this.syncJobs];
+    const syncJobs=[...this.syncJobs,...this.frozenJobs];
     for(const job of syncJobs){job.cancelled=true;if(process.platform==='win32')await stopTool(job.child);else terminate(job.child);}
     for(const watcher of this.watchers.values())watcher.close();this.watchers.clear();
     for(const [projectId] of this.slots)await this.cancel({projectId});

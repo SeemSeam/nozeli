@@ -135,6 +135,7 @@ try {
   if (await page.$('#configuration-setup[open]')) await page.click('#configuration-cancel');
   await page.click('#open-settings');
   await page.waitForSelector('#settings-dialog[open]');
+  await page.click('[data-settings-section="settings-help"]');
   await page.click('[data-settings-section="settings-update"]');
   await page.waitForSelector('#settings-update', {visible: true});
   releaseFeed();

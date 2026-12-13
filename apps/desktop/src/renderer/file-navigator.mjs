@@ -65,7 +65,21 @@ export function mountFileNavigator({invoke, projectId, open, revealHit, toast=()
       b.dataset.path=entry.relPath;b.dataset.hiddenRoot=String(entry.hiddenRoot===true);b.dataset.kind=entry.kind;b.draggable=true;b.setAttribute('role','treeitem');b.setAttribute('aria-level',String(depth+1));b.setAttribute('aria-selected',String(selected.has(entry.relPath)));b.title=entry.relPath;
       const arrow=document.createElement('span');arrow.className='tree-expander';arrow.setAttribute('aria-hidden','true');arrow.textContent=entry.kind==='dir'?(expanded.has(entry.relPath)?'▾':'▸'):'';const label=document.createElement('span');label.className='tree-label';label.textContent=entry.name;b.append(arrow,createFileIcon(entry.relPath,{directory:entry.kind==='dir',expanded:expanded.has(entry.relPath)}),label);
       if(entry.hidden){b.classList.add('tree-hidden-item');const badge=document.createElement('span');badge.className='tree-hidden-label';badge.textContent='已隐藏';b.append(badge);}
-      if(entry.kind==='dir'){b.classList.add('dir');b.setAttribute('aria-expanded',String(expanded.has(entry.relPath)));b.onclick=async()=>{if(entry.hiddenRoot){toast('隐藏文件夹不展开；请先恢复显示。');return;}if(expanded.has(entry.relPath)){expanded.delete(entry.relPath);persistExpanded();render();}else if(directories.has(entry.relPath)||await load(entry.relPath)){expanded.add(entry.relPath);watch(entry.relPath);persistExpanded();render();}};}else b.onclick=()=>Promise.resolve(open(entry.relPath)).catch(error=>toast(error.message||'文件打开失败'));fragment.append(b);
+      if(entry.kind==='dir'){
+        b.classList.add('dir');
+        b.setAttribute('aria-expanded',String(expanded.has(entry.relPath)));
+        b.onclick=async()=>{
+          if(entry.hiddenRoot){toast('隐藏文件夹不展开；请先恢复显示。');return;}
+          if(expanded.has(entry.relPath)) expanded.delete(entry.relPath);
+          else {
+            if(!await load(entry.relPath))return;
+            expanded.add(entry.relPath);
+            watch(entry.relPath);
+          }
+          persistExpanded();render();
+        };
+      }else b.onclick=()=>open(entry.relPath);
+      fragment.append(b);
     }
     canvas.replaceChildren(fragment);
     if(hadFocus){const node=focusedPath?rows().find(b=>b.dataset.path===focusedPath):tree.querySelector(`button[data-index="${activeIndex}"]`);node?.focus({preventScroll:true});}onRendered();

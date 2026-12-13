@@ -93,7 +93,7 @@ try {
   checks.push('Physical unsaved typing, exact retained DOM/selection/scroll/draft, read-only real MergeView and preserved undo chain');
 
   stage='read same history after worktree cleanup';await fixture.removeWorktree();
-  await openDiff();assert.equal(await page.$eval('.frozen-change-reader .document-diff-title',node=>node.textContent.includes('冻结变更')),true);
+  await openDiff();assert.equal(await page.$eval('.frozen-change-reader .document-diff-title',node=>node.textContent),path.basename(fixture.relPath));
   await screenshot('history-after-source-gc');await back();
   const historical=await invoke('managed.changes.read',{projectId:fixture.a.id,changeSetId:fixture.changeSetId,fileId:fixture.fileId});
   assert.equal(historical.availability,'available');

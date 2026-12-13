@@ -17,14 +17,15 @@
 .ui-action[data-ui-action=danger]:hover:not(:disabled){background:var(--ui-danger-bg);color:var(--ui-danger-ink)}
 .ui-action:focus-visible{outline:2px solid var(--ui-control-focus);outline-offset:2px}
 .ui-action:disabled{cursor:default}
-#reader.document-header-unified .desk-tools .ui-icon-button,#reader .reader-bar .ui-icon-button,#reader #secondary-tools .ui-icon-button{width:28px;min-width:28px;height:28px;min-height:28px;flex:0 0 28px;padding:5px;border:0;border-radius:6px;color:var(--ui-control-ink)}
-#reader.document-header-unified .desk-tools svg.ui-icon,#reader .reader-bar svg.ui-icon,.chat-window-controls .ui-icon,.panel-more .ui-icon{width:18px;height:18px;flex:0 0 18px}
-#reader :is(.reader-bar,header).panel-narrow .ui-icon-button,#reader :is(.reader-bar,header).panel-tiny .panel-more{width:26px!important;min-width:26px!important;flex:0 0 26px!important;padding:4px!important}
-#reader :is(.reader-bar,header).panel-tiny .ui-icon-button{width:24px!important;min-width:24px!important;flex:0 0 24px!important;padding:3px!important}
+#reader.document-header-unified .desk-tools .ui-icon-button,#reader .reader-bar .ui-icon-button,#reader #secondary-tools .ui-icon-button{width:var(--ui-hit-size);min-width:var(--ui-hit-size);height:var(--ui-hit-size);min-height:var(--ui-hit-size);flex:0 0 var(--ui-hit-size);padding:5px;border:0;border-radius:var(--ui-control-radius);color:var(--ui-control-ink)}
+#reader.document-header-unified .desk-tools svg.ui-icon,#reader .reader-bar svg.ui-icon,.panel-more .ui-icon{width:var(--ui-icon-size);height:var(--ui-icon-size);flex:0 0 var(--ui-icon-size)}
+/* Native document rows shed optional tools rather than shifting the end strip. */
+html:not([data-workspace-kind=document]) #reader :is(.reader-bar,header).panel-narrow .ui-icon-button,html:not([data-workspace-kind=document]) #reader :is(.reader-bar,header).panel-tiny .panel-more{width:26px!important;min-width:26px!important;flex:0 0 26px!important;padding:4px!important}
+html:not([data-workspace-kind=document]) #reader :is(.reader-bar,header).panel-tiny .ui-icon-button{width:24px!important;min-width:24px!important;flex:0 0 24px!important;padding:3px!important}
 #reader #word-region.ui-icon-button,#reader #image-region.ui-icon-button{width:28px!important;min-width:28px;flex:0 0 28px!important;padding:5px!important;font-size:inherit}
 #reader #word-region::after,#reader #image-region::after{content:none}
 #reader .document-meta{gap:5px}
-#reader .desk-tools,#reader #secondary-tools,.conversation-head .chat-window-controls{gap:2px}
+#reader .desk-tools,#reader #secondary-tools{gap:2px}
 .panel-more{border-radius:6px;padding:5px}
 .panel-font,#reader #font-settings{display:inline-flex;align-items:center;justify-content:center;gap:4px;height:28px;min-height:28px;min-width:58px;box-sizing:border-box;border:0;border-radius:6px;padding:3px 6px;font:12px system-ui;font-variant-numeric:tabular-nums;color:var(--ui-control-ink)}
 .panel-font .ui-icon,#reader #font-settings .ui-icon{width:12px;height:12px;flex:0 0 12px}
@@ -75,7 +76,7 @@
 .rail .rail-actions>.rail-action[aria-busy=true]{opacity:.65;cursor:progress}
 .rail .rail-actions>.rail-action.conversation-minimized{color:var(--green);border-color:var(--green);background:var(--green-soft)}
 .rail .rail-actions>.rail-action[data-state=error]{color:var(--red);border-color:var(--red)}
-@media(max-width:600px){.rail .rail-actions{position:fixed;bottom:12px;left:9px;z-index:30}.focus-mode .rail .rail-actions{display:none}}
+@media(max-width:600px){.focus-mode .rail .rail-actions{display:none}}
 /* Singleton delegated hint tooltip (ui-tooltip.mjs); themed by the existing
    palette variables, clamped inside the viewport for narrow windows. */
 .ui-tooltip{position:fixed;z-index:70;max-width:min(320px,calc(100vw - 16px));box-sizing:border-box;padding:6px 10px;border:1px solid var(--line,#dde3e4);border-radius:8px;background:var(--paper,#fff);color:var(--ink,#26343d);font:12px/1.55 system-ui,sans-serif;text-align:left;box-shadow:0 4px 16px #00000024;pointer-events:none}

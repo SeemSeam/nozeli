@@ -5,9 +5,11 @@ import {createHash} from 'node:crypto';
 import {ensureGit} from './git-runtime.mjs';
 import {PassThrough} from 'node:stream';
 import {createWorkChangesIO} from './work-changes-io.mjs';
+import {ignoredTexEntry} from '../../main/tex-source-watcher.mjs';
 
 // Only private evidence storage is writable. Git never receives renderer paths or refs.
 const MAX_OUTPUT = 64 * 1024 * 1024;
+const MAX_TEX_FILES = 3000;
 export const WORK_CHANGES_LIMITS = Object.freeze({page: 200, bytes: 1024 * 1024, lines: 20000});
 const hash = value => createHash('sha256').update(value).digest('hex');
 const reject = (code, message) => { throw Object.assign(new Error(message), {code}); };
@@ -51,6 +53,37 @@ const tokens = bytes => bytes.subarray(0, bytes.length && bytes.at(-1) === 0 ? -
 const pathBytes = value => Buffer.from(value, 'binary');
 const displayPath = value => pathBytes(value).toString('utf8');
 const zero = value => /^0+$/.test(value);
+const fileIdFor = (id, before, after) => 'f_' + hash(id + '\0' + before + '\0' + after);
+function manifestFile(record, fileId) {
+ const file = record.files.find(value => value.fileId === fileId);
+ if (!file) reject('CHANGES_FILE', 'File handle does not belong to change set');
+ return file;
+}
+
+const utf8Path = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
+const deviceName = /^(?:con|prn|aux|nul|clock\$|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³])$/i;
+// An explicit DOS short name can alias a different, longer sibling on NTFS.
+const dosAlias = /^(?=[^.]{2,8}(?:\.|$))[^.]+~\d+(?:\.[^.]{1,3})?$/;
+function portableTexPath(raw, paths) {
+ let relPath;
+ try {relPath = utf8Path.decode(pathBytes(raw));} catch {reject('TEX_PATH', '冻结 TeX 文件路径不是有效的 UTF-8');}
+ if (raw.length > 1024) reject('TEX_PATH', '冻结 TeX 文件路径过长');
+ let prefix = '', folded = '';
+ const parts = relPath.split('/');
+ for (let index = 0; index < parts.length; index++) {
+  const part = parts[index];
+  if (!part || Buffer.byteLength(part) > 255 || /[<>:"\\|?*\x00-\x1f\x7f]|[. ]$/.test(part) || deviceName.test(part.split('.')[0].replace(/ +$/, '')) || dosAlias.test(part)) {
+   reject('TEX_PATH', '冻结 TeX 文件路径无法跨平台使用：' + relPath);
+  }
+  const directory = index < parts.length - 1;
+  prefix += '/' + part;
+  folded += '/' + part.normalize('NFC').toUpperCase().toLowerCase().normalize('NFC');
+  const known = paths.get(folded);
+  if (known && (!directory || !known.directory || known.prefix !== prefix)) reject('TEX_PATH', '冻结 TeX 文件路径冲突：' + relPath);
+  if (!known) paths.set(folded, {prefix, directory});
+ }
+ return relPath;
+}
 
 export class WorkChanges {
  constructor(options) {
@@ -165,7 +198,7 @@ export class WorkChanges {
    };
    const before = await side(beforeMode, beforeOid), after = await side(afterMode, afterOid), binary = stat[1] === '-';
    const unsupported = [before, after].some(value => value && value.type !== 'blob');
-   files.push({fileId: 'f_' + hash(id + '\0' + old + '\0' + current), path: displayPath(current), oldPath: status === 'R' || status === 'C' ? displayPath(old) : null, pathBase64: pathBytes(current).toString('base64'), oldPathBase64: pathBytes(old).toString('base64'), status, similarity: score ? Number(score) : null, before, after, binary, added: binary ? null : Number(stat[1]), deleted: binary ? null : Number(stat[2]), availability: unsupported || binary ? 'unsupported' : 'available', reason: unsupported ? 'special-file' : binary ? 'binary' : null});
+   files.push({fileId: fileIdFor(id, old, current), path: displayPath(current), oldPath: status === 'R' || status === 'C' ? displayPath(old) : null, pathBase64: pathBytes(current).toString('base64'), oldPathBase64: pathBytes(old).toString('base64'), status, similarity: score ? Number(score) : null, before, after, binary, added: binary ? null : Number(stat[1]), deleted: binary ? null : Number(stat[2]), availability: unsupported ? 'unsupported' : binary ? 'unsupported' : 'available', reason: unsupported ? 'special-file' : binary ? 'binary' : null});
   }
   return files;
  }
@@ -264,8 +297,7 @@ export class WorkChanges {
  async read({changeSetId, fileId, maxBytes, maxLines, expectedBinding} = {}) {return this.locked(async () => {
   const byteBudget = integer(maxBytes, WORK_CHANGES_LIMITS.bytes, WORK_CHANGES_LIMITS.bytes, 1), lineBudget = integer(maxLines, WORK_CHANGES_LIMITS.lines, WORK_CHANGES_LIMITS.lines, 1);
   setId(changeSetId);
-  const record = await this.record(changeSetId, expectedBinding), file = record.files.find(value => value.fileId === fileId);
-  if (!file) reject('CHANGES_FILE', 'File handle does not belong to change set');
+  const record = await this.record(changeSetId, expectedBinding), file = manifestFile(record, fileId);
   const result = {changeSetId, binding: record.binding, file, before: null, after: null, availability: file.availability, reason: file.reason};
   if (file.availability !== 'available') return result;
   // Check both sizes before allocating either side. No partial text is presented as complete.
@@ -281,5 +313,71 @@ export class WorkChanges {
    result[side] = {...metadata, text: content, noFinalNewline: bytes.length > 0 && bytes.at(-1) !== 10};
   }
   return result;
+ });}
+ async texTree(tree, selectedPath, selected) {
+  const rows = tokens(await git(this.evidenceRepo, ['ls-tree', '-r', '-l', '-z', tree]));
+  const files = [], paths = new Map();
+  let total = 0, selectedFound = !selected, rootHint = null;
+  for (const row of rows) {
+   if (!row) continue;
+   const tab = row.indexOf('\t');
+   const entry = /^(\d{6}) (blob|commit) ([0-9a-f]+) +([0-9]+|-)$/.exec(row.slice(0, tab));
+   if (!entry || tab < 0) reject('CHANGES_CORRUPT', 'Invalid archived tree entry');
+   const [, mode, kind, object, sizeText] = entry, rawPath = row.slice(tab + 1);
+   const matches = selected && rawPath === selectedPath;
+   if (matches) {
+    if (selected.mode !== mode || selected.oid !== object) reject('CHANGES_CORRUPT', 'Archived file identity mismatch');
+    selectedFound = true;
+   }
+   if ((mode !== '100644' && mode !== '100755') || rawPath.split('/').some(ignoredTexEntry)) continue;
+   const size = Number(sizeText);
+   if (kind !== 'blob' || !Number.isSafeInteger(size) || size < 0 || object.length !== tree.length) reject('CHANGES_CORRUPT', 'Invalid archived blob entry');
+   total += size;
+   if (total > MAX_OUTPUT || files.length === MAX_TEX_FILES) reject('TEX_LIMIT', '冻结 TeX 快照超过 64 MiB 或 3000 个编译资源');
+   const relPath = portableTexPath(rawPath, paths);
+   if (matches) rootHint = relPath;
+   files.push({relPath, object, size});
+  }
+  if (!selectedFound) reject('CHANGES_CORRUPT', 'Archived file path is missing from its tree');
+  return {files, total, rootHint};
+ }
+
+ async texBlobs({files, total}, objectFormat) {
+  if (!files.length) return [];
+  const headers = files.map(({object, size}) => Buffer.from(`${object} blob ${size}\n`));
+  const limit = headers.reduce((size, header) => size + header.length + 1, total);
+  const input = files.map(({object}) => object).join('\n') + '\n';
+  const output = await collect(child(this.evidenceRepo, ['cat-file', '--batch']), input, limit);
+  if (output.length !== limit) reject('CHANGES_CORRUPT', 'Archived blob response size mismatch');
+  let offset = 0;
+  return files.map(({relPath, object, size}, index) => {
+   const header = headers[index], start = offset + header.length, end = start + size;
+   if (!output.subarray(offset, start).equals(header) || output[end] !== 10) reject('CHANGES_CORRUPT', 'Archived blob response mismatch');
+   const bytes = output.subarray(start, end);
+   if (createHash(objectFormat).update('blob ' + size + '\0').update(bytes).digest('hex') !== object) reject('CHANGES_CORRUPT', 'Archived blob digest mismatch');
+   offset = end + 1;
+   return {relPath, bytes};
+  });
+ }
+
+ async frozenTexInputs({changeSetId, fileId, expectedBinding} = {}, baseline) {return this.locked(async () => {
+  const record = await this.record(setId(changeSetId), expectedBinding), file = manifestFile(record, fileId);
+  const {binding} = record;
+  const oidLength = binding.objectFormat === 'sha1' ? 40 : binding.objectFormat === 'sha256' ? 64 : 0;
+  if (![binding.inputCommit, binding.candidateCommit, binding.inputTree, binding.candidateTree].every(value => oid(value).length === oidLength)) reject('CHANGES_CORRUPT', 'Invalid archived object format');
+  const beforeRaw = Buffer.from(file.oldPathBase64, 'base64').toString('binary');
+  const afterRaw = Buffer.from(file.pathBase64, 'base64').toString('binary');
+  if (fileIdFor(changeSetId, beforeRaw, afterRaw) !== fileId) reject('CHANGES_CORRUPT', 'Invalid archived file handle');
+  await this.closure(binding);
+  let before;
+  if(baseline){
+   const origin=await this.record(baseline.changeSetId,baseline.expectedBinding),entry=manifestFile(origin,baseline.fileId);
+   const candidate=baseline.side==='after';
+   await this.closure(origin.binding);
+   const raw=Buffer.from(candidate?entry.pathBase64:entry.oldPathBase64,'base64').toString('binary');
+   before=await this.texTree(candidate?origin.binding.candidateTree:origin.binding.inputTree,raw,entry[baseline.side]);
+  }else before=await this.texTree(binding.inputTree,beforeRaw,file.before);
+  const after = await this.texTree(binding.candidateTree, afterRaw, file.after);
+  return {before: await this.texBlobs(before, binding.objectFormat), after: await this.texBlobs(after, binding.objectFormat), beforePath: before.rootHint, afterPath: after.rootHint};
  });}
 }

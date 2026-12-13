@@ -1,12 +1,67 @@
 import {appendFrontdeskRouteContext} from './frontdesk-routes.mjs';
+import {mergeConsentBindingFields,sameDispositionBinding,sameMergeConsentBinding,mergeConsentBinding} from '../domain/work-disposition.mjs';
+
+// The inbox identifies a duty, never an approval object. Read that object anew
+// on every snapshot, and never combine an old binding with a new request.
+function consentTodo(todo,disposition){
+ const consent=disposition?.mergeConsent,request=consent?.request,b=consent?.binding;
+ if(!consent?.required||consent.status!=='pending'||request?.pending!==true||!request.id||!Number.isSafeInteger(request.version)||request.version<1||!/^[a-f0-9]{64}$/.test(request.effectHash)||
+    !sameMergeConsentBinding(b,mergeConsentBinding(b))||!sameDispositionBinding(b,disposition.binding)||b.workId!==todo.workId||b.revision!==todo.revision||
+    ![b.objectId,b.candidateCommit,b.repo,b.targetRef,b.targetHead].every(value=>typeof value==='string'&&value.trim()))throw Error('批准请求、候选或目标未核实，请重新核对。');
+ return {...todo,destination:{kind:'merge-consent',workId:todo.workId,requestId:request.id,expectedVersion:request.version,question:{method:'merge-consent',effectHash:request.effectHash,binding:b,candidateCommit:b.candidateCommit,reviewVersion:b.reviewVersion,repo:b.repo,targetRef:b.targetRef}}};
+}
+export function mountMergeConsentDialogue(container,{readDisposition,...options}){
+ const {document,todo,current,onRefresh}=options;
+ const note=document.createElement('p'),retry=document.createElement('button'),body=document.createElement('div');
+ note.setAttribute('role','status');retry.type='button';retry.dataset.attentionRecheck='';
+ retry.onclick=()=>{
+  if(!current()||retry.hidden)return;
+  if(replacement)return update(replacement,true);
+  return Promise.resolve().then(onRefresh).catch(error=>unavailable(error.message));
+ };
+ container.replaceChildren(note,retry,body);
+ let serial=0,ui=null,replacement=null;
+ function unavailable(message){
+  ++serial;if(!current())return;
+  ui?.update(null);note.hidden=false;note.textContent=message;retry.hidden=Boolean(ui);retry.textContent='重新核对';replacement=null;
+ }
+ async function update(next,reopen=false){
+  if(!current())return;
+  if(!next||next.status!=='open'||next.id!==todo.id||next.kind!==todo.kind||next.workId!==todo.workId||next.revision!==todo.revision){unavailable('原合入请求已结束或版本已变化。');return;}
+  const ticket=++serial;
+  ui?.update(null);retry.hidden=true;note.hidden=false;note.textContent='正在核对原合入请求…';
+  try{
+   const disposition=await readDisposition();if(ticket!==serial||!current())return;
+   const enriched=consentTodo(next,disposition);
+   note.hidden=true;
+   replacement=null;
+   if(ui&&!ui.matches(enriched)){
+    if(!reopen){
+     ui.update(enriched);replacement=next;retry.hidden=false;retry.textContent='重新核对新请求';return;
+    }
+    body.replaceChildren();ui=null;
+   }
+   if(ui)ui.update(enriched);
+   else{
+    let view;
+    view=mountAttentionDialogue(body,{...options,todo:enriched,current:()=>current()&&ui===view});
+    ui=view;ui.update(enriched);
+   }
+  }catch(error){if(ticket===serial&&current())unavailable('合入批准待核对：'+error.message);}
+ }
+ return {update,unavailable};
+}
+
 // Native answers stay bound to one source interaction, separate from conversation input.
-export function mountAttentionDialogue(container,{document,projectId,todo,invoke,current,onRefresh,openSettings,recover,drafts,confirm:confirmDialog,meta={}}){
+export function mountAttentionDialogue(container,{document,projectId,todo,invoke,current,onRefresh,openSettings,recover,drafts,confirm:confirmDialog,skipClarification,meta={}}){
  const destination=todo.destination||{},question=destination.question,isRoute=destination.kind==='frontdesk-route',isPermission=destination.kind==='effect-permission',isGrantRevoke=destination.kind==='effect-grant',isMergeConsent=destination.kind==='merge-consent',isDecision=isRoute||isPermission||isGrantRevoke||isMergeConsent,attentionId=isRoute?destination.proposalId:destination.requestId??destination.grantId;
  const isNativeApproval=destination.kind==='conversation'&&question?.method==='approve';
- const binding=entry=>{const d=entry?.destination||{},q=d.question||{};return JSON.stringify([projectId,entry?.id,d.target,d.ownerId,d.threadId,d.interactionId,...(['frontdesk-route','effect-permission','effect-grant','merge-consent'].includes(d.kind)?[d.kind,d.proposalId??d.requestId??d.grantId,d.expectedVersion,d.sourceJobId]:[]),...(d.kind==='effect-permission'?[q.command,q.args,q.cwd,q.elevation,q.effectHash]:[]),...(d.kind==='effect-grant'?[q.command,q.effectHash,q.grantedAt,q.expiresAt]:[]),...(d.kind==='merge-consent'?[q.effectHash,q.candidateCommit,q.reviewVersion,q.repo,q.targetRef]:[])]);};
+ const binding=entry=>{const d=entry?.destination||{},q=d.question||{};return JSON.stringify([projectId,entry?.id,d.kind,d.target,d.ownerId,d.threadId,d.interactionId,q.method,...(['frontdesk-route','effect-permission','effect-grant','merge-consent'].includes(d.kind)?[d.proposalId??d.requestId??d.grantId,d.expectedVersion,d.sourceJobId]:[]),...(d.kind==='effect-permission'?[q.command,q.args,q.cwd,q.elevation,q.effectHash]:[]),...(d.kind==='effect-grant'?[q.command,q.effectHash,q.grantedAt,q.expiresAt]:[]),...(d.kind==='merge-consent'?[d.workId,q.effectHash,...mergeConsentBindingFields.map(key=>q.binding?.[key])]:[])]);};
  const identity=binding(todo);
  const storageKey='nozeli-attention:'+identity;
- let saved=drafts.get(identity);
+ // An approval choice lives only on this page. A new binding or reopening
+ // starts with no selection, even if this request has appeared previously.
+ let saved=isMergeConsent?{}:drafts.get(identity);
  if(!saved){try{saved=JSON.parse(sessionStorage.getItem(storageKey)||'{}');}catch{saved={};}drafts.set(identity,saved);}
  let pending=false,latest=todo,phase='answering';
  const node=(tag,text)=>Object.assign(document.createElement(tag),text===undefined?{}:{textContent:text});
@@ -30,7 +85,7 @@ export function mountAttentionDialogue(container,{document,projectId,todo,invoke
  explanation.textContent=isDecision||isNativeApproval?'':destination.kind==='conversation'&&question?[question.detail].filter(value=>typeof value==='string'&&value).join('\n'):(todo.text||'');
  const form=node('form'),fields=node('fieldset'),actions=node('div');actions.className='managed-attention-actions';
  form.append(fields,actions);section.append(header,...(explanation.textContent?[explanation]:[]),form);container.append(section);
- const retain=()=>{drafts.set(identity,saved);try{sessionStorage.setItem(storageKey,JSON.stringify(saved));}catch{}};
+ const retain=()=>{if(isMergeConsent)return;drafts.set(identity,saved);try{sessionStorage.setItem(storageKey,JSON.stringify(saved));}catch{}};
  const setStatus=(text,state='')=>{status.textContent=text;if(state)status.dataset.state=state;else delete status.dataset.state;};
  const control=(text,run,variant)=>{const b=node('button',text);b.type='button';b.className='ui-action';if(variant)b.dataset.uiAction=variant;b.onclick=()=>Promise.resolve().then(run).catch(error=>{setStatus(error.message,'error');});return b;};
  const paragraph=text=>{const p=node('p',text);fields.append(p);return p;};
@@ -57,7 +112,7 @@ export function mountAttentionDialogue(container,{document,projectId,todo,invoke
    group.append(card);inputs.push(input);cards.push(card);});
   if(!matched&&recommended!=null&&recommended!==false){const note=node('span','推荐：'+(typeof recommended==='string'?recommended:JSON.stringify(recommended)));note.dataset.attentionRecommendation='';legend.append(note);}
   markAll();fields.append(group);return ()=>multi?inputs.filter(i=>i.checked).map(i=>i.value):inputs.find(i=>i.checked)?.value;};
- let readAnswer=null,allowCancel=question?.capability?.cancel!==false,draftPair=null,settingsButton=null,recoverButton=null;
+ let readAnswer=null,allowCancel=!skipClarification&&question?.capability?.cancel!==false,draftPair=null,settingsButton=null,recoverButton=null;
  const method=question?.method;
  if(isRoute){
   allowCancel=false;
@@ -115,15 +170,13 @@ export function mountAttentionDialogue(container,{document,projectId,todo,invoke
  }else if(isMergeConsent){
   allowCancel=false;
   const detail=(key,label,text)=>{const block=node('section');block.dataset.attentionPermissionDetail=key;block.append(node('h3',label),node('p',text||'未提供'));fields.append(block);};
-  detail('candidate','将合入的候选提交',String(question?.candidateCommit??''));
-  detail('review','人工审校版本',question?.reviewVersion==null?'未绑定':String(question.reviewVersion));
+  detail('candidate','本地合入候选',String(question?.candidateCommit??'').slice(0,12));
+  detail('review','版本','任务第 '+question?.binding?.revision+' 版 · 审校 '+(question?.reviewVersion??'未绑定')+' · 请求第 '+destination.expectedVersion+' 版');
   detail('repo','仓库 / 目标分支',[question?.repo,question?.targetRef].filter(Boolean).join(' · ')||'未提供');
-  const hash=node('details');hash.dataset.attentionPermissionDetail='hash';hash.append(node('summary','冻结授权哈希（防篡改绑定）'),node('pre',String(question?.effectHash??'')));fields.append(hash);
-  paragraph(question?.note||'仅授权把已审校候选提交到原仓库目标分支。');
-  paragraph('此批准只涉及本地 Git 合入，不是提权/root 执行授权；批准后宿主按原队列继续合入，不重放 Worker、不改写原请求。拒绝则保持阻断并保留现场。与提权/敏感执行授权是不同类别的待办，不会因本批准获得任何系统权限。');
-  const valid=typeof question?.candidateCommit==='string'&&question.candidateCommit.trim()&&typeof question?.effectHash==='string'&&/^[a-f0-9]{64}$/.test(question.effectHash)&&question?.binding&&typeof question.binding==='object'&&typeof destination.requestId==='string'&&Number.isSafeInteger(destination.expectedVersion);
+  const hash=node('details');hash.dataset.attentionPermissionDetail='hash';hash.append(node('summary','核对完整标识'),node('pre',JSON.stringify({...question?.binding,effectHash:question?.effectHash},null,2)));fields.append(hash);
+  const valid=question?.candidateCommit&&question?.repo&&question?.targetRef&&question?.binding?.workId===destination.workId&&sameMergeConsentBinding(question?.binding,mergeConsentBinding(question?.binding))&&/^[a-f0-9]{64}$/.test(question.effectHash)&&destination.requestId&&Number.isSafeInteger(destination.expectedVersion);
   if(valid){
-   const options=[{label:'仅此一次：批准该候选本地合入',action:'approve',description:'绑定当前候选、审校版本、仓库与目标分支；批准一次，按原队列合入。'},{label:'拒绝本次合入',action:'deny',description:'保持 MERGE_CONSENT_DENIED 阻断；成果与资源保留，可稍后重新处理。'}];
+   const options=[{label:'仅此一次：批准该候选本地合入',action:'approve',description:'按原队列合入上方目标，不重放任务、不改写原请求。'},{label:'拒绝本次合入',action:'deny',description:'保持阻断，保留成果和现场。'}];
    const read=choice('mergeConsent','请选择合入批准决定',options);
    for(const input of fields.querySelectorAll('input')){const option=options.find(option=>option.label===input.value);if(option)input.dataset.attentionMergeConsentAction=option.action;}
    readAnswer=()=>{const option=options.find(option=>option.label===read());if(!option)throw Error('请明确选择合入批准决定。');return option.action;};
@@ -180,28 +233,53 @@ export function mountAttentionDialogue(container,{document,projectId,todo,invoke
  if(pending||!same())throw Error('来源待办或会话已变化；答案草稿保留，请重新核对。');if(phase!=='answering')throw Error('本次请求已处理，不再重复提交；请刷新核对。');pending=true;fields.disabled=true;for(const b of actions.querySelectorAll('button'))b.disabled=true;section.setAttribute('aria-busy','true');setStatus(isDecision?'正在提交决定…':cancel?'正在向原生会话发送取消…':'正在提交给原生会话…','busy');
  try{
   const payload=isMergeConsent?{projectId,workId:destination.workId,requestId:destination.requestId,expectedVersion:destination.expectedVersion,decision:answer,requestKey:'attention:'+destination.requestId+':'+destination.expectedVersion+':'+answer,binding:question.binding}:isDecision?{projectId,attentionKind:destination.kind,attentionId,expectedVersion:destination.expectedVersion,action:answer,sourceJobId:destination.sourceJobId,requestKey:'attention:'+attentionId+':'+destination.expectedVersion+':'+answer}:{projectId,todoId:todo.id,answer,...(cancel?{cancel:true}:{})};
-  const result=await invoke(isMergeConsent?'managed.merge.consent':'managed.attention.respond',payload);if(!result.ok)throw Object.assign(Error(result.error?.message||'回答未受理'),{code:result.error?.code});if(isDecision&&result.value?.accepted!==true&&!(isMergeConsent&&result.value?.status))throw Error('宿主尚未确认本次决定。');
+  const result=await invoke(isMergeConsent?'managed.merge.consent':'managed.attention.respond',payload);if(!result.ok)throw Object.assign(Error(result.error?.message||'回答未受理'),{code:result.error?.code});
+  if(isMergeConsent?(result.value?.workId!==destination.workId||result.value.action!==answer||result.value.status!==(answer==='approve'?'approved':'denied')):isDecision&&result.value?.accepted!==true)throw Error('宿主尚未确认本次决定。');
   phase=cancel||isDecision&&['cancel','deny'].includes(answer)?'cancelled':'submitted';
   setStatus(isMergeConsent?(answer==='approve'?'已批准该候选的一次性本地合入；宿主按原队列继续，不重放 Worker。此批准不涉及任何提权执行。':'已拒绝本次合入；保持阻断并保留现场，未执行合入。'):isPermission?(answer==='approve-once'?'已批准执行一次；宿主将以真实系统认证执行该冻结命令，不扩大到其他命令或新任务。':answer==='approve-task'?'已批准本任务内该冻结命令；可再次执行同一条命令，随时可撤销，不覆盖未来命令。':'本次执行未授权；不执行该命令，不自动重试。'):isGrantRevoke?(answer==='revoke'?'已撤销本任务的执行授权；未来准入关闭，已执行效果不受影响。':'已保留授权；未提交撤销。'):isRoute?(answer==='cancel'?'已暂停本请求；保留已完成修改，不自动重试。':'处理方式决定已受理；只继续原范围剩余工作。'):cancel?'已向原生会话发送取消，本次请求已中断。':'回答已提交给原生会话。','ok');
-  if(!cancel&&answer?.kind!=='chat'){drafts.delete(identity);try{sessionStorage.removeItem(storageKey);}catch{}}else retain();try{await onRefresh();}catch{status.textContent+=' 状态刷新失败，可点击“刷新状态”重试。';}
+  if(!cancel&&answer?.kind!=='chat'){drafts.delete(identity);try{sessionStorage.removeItem(storageKey);}catch{}}else retain();if(current())try{await onRefresh();}catch{status.textContent+=' 状态刷新失败，可点击“刷新状态”重试。';}
  }
-  catch(error){setStatus((error.code?error.code+'：':'')+error.message+'；未提交草稿保留。','error');}
+  catch(error){if(isMergeConsent)latest=null;setStatus((error.code?error.code+'：':'')+error.message+(isMergeConsent?'；决定待核对，未自动重交。':'；未提交草稿保留。'),'error');}
   finally{pending=false;section.setAttribute('aria-busy','false');update(latest);}
  }
- if(readAnswer){const submit=node('button',isRoute?'提交处理方式':isPermission?'提交授权决定':'提交回答');submit.type='submit';submit.className='ui-action';submit.dataset.uiAction='primary';submit.dataset.attentionSubmit='';actions.append(submit);}
+ if(readAnswer){const submit=node('button',isRoute?'提交处理方式':isPermission||isGrantRevoke||isNativeApproval||isMergeConsent?'提交授权决定':'提交回答');submit.type='submit';submit.className='ui-action';submit.dataset.uiAction='primary';submit.dataset.attentionSubmit='';actions.append(submit);}
  if(allowCancel){const cancel=control('取消本次请求',async()=>{
   if(pending||!same())throw Error('来源待办或会话已变化；请刷新核对。');
   if(confirmDialog&&!await confirmDialog('取消会向原生会话发送中断，结束正在等待的本次请求；已填写的回答不再提交。仅关闭此视图不会取消请求。','确认取消本次请求'))return;
   if(!same())throw Error('确认期间原待办或会话已变化；未发送取消，请刷新核对。');
   await respond(undefined,true);
  },'danger');cancel.dataset.attentionCancel='';actions.append(cancel);}
- if(method==='askDialog'&&readAnswer){const more=node('details');more.className='attention-more';more.dataset.attentionMore='';const chat=control('转为原生对话',async()=>{if(pending||!same())throw Error('来源待办或会话已变化；请刷新核对。');await respond({kind:'chat'});});chat.dataset.attentionChat='';const note=node('p','转为原生对话：按“转为原生对话”提交本次交互；原生不再等待结构化答案，原会话转为自由对话，已选内容不会作为答案提交。');note.className='attention-more-note';more.append(node('summary','更多操作'),note,chat);actions.append(more);}
+ if(method==='askDialog'&&readAnswer){
+  if(skipClarification){
+   const skip=control('跳过此问题',async()=>{
+    if(pending||!same())throw Error('来源待办或会话已变化；请刷新核对。');
+    pending=true;update(latest);section.setAttribute('aria-busy','true');
+    try{
+     if(!await skipClarification())return;
+     phase='submitted';retain();setStatus('已跳过此问题。','ok');
+     await onRefresh();
+    }finally{pending=false;section.setAttribute('aria-busy','false');update(latest);}
+   });
+   skip.id='frontdesk-clarification-skip';actions.append(skip);
+  }else{
+   const more=node('details');more.className='attention-more';more.dataset.attentionMore='';const chat=control('转为原生对话',async()=>{if(pending||!same())throw Error('来源待办或会话已变化；请刷新核对。');await respond({kind:'chat'});});chat.dataset.attentionChat='';const note=node('p','转为原生对话：按“转为原生对话”提交本次交互；原生不再等待结构化答案，原会话转为自由对话，已选内容不会作为答案提交。');note.className='attention-more-note';more.append(node('summary','更多操作'),note,chat);actions.append(more);
+  }
+ }
  if(draftPair)actions.append(draftPair.load,draftPair.save);
  if(settingsButton)actions.append(settingsButton);
  if(recoverButton)actions.append(recoverButton);
  const refresh=control('刷新状态',onRefresh);refresh.dataset.attentionRefresh='';actions.append(refresh);
- form.onsubmit=event=>{event.preventDefault();if(!readAnswer)return;try{void respond(readAnswer()).catch(error=>{setStatus(error.message,'error');});}catch(error){setStatus(error.message,'error');}};
+ form.onsubmit=event=>{event.preventDefault();if(!readAnswer||pending||phase!=='answering'||!same())return;try{void respond(readAnswer()).catch(error=>{setStatus(error.message,'error');});}catch(error){setStatus(error.message,'error');}};
  setStatus(isRoute?'等待明确选择；此决定不授予额外安全权限。':isPermission?'等待明确决定；批准前不执行，拒绝或暂不授权不自动重试。':isGrantRevoke?'此授权生效中；可撤销未来准入或保留。':isMergeConsent?'请核对候选提交与审校版本后明确决定；这是本地 Git 合入授权，不是提权执行授权。':destination.kind==='conversation'?(readAnswer?'等待明确回答；选择或输入不会自动提交。':'此原生交互不支持在工作区结构化回答。'):destination.kind==='native-draft'?'先读取来源原生草稿，再明确保存；不会自动发送。':destination.kind==='settings'?'打开相关设置完成配置后刷新核对。':destination.kind==='connection'?'查看并恢复原会话后刷新核对。':destination.kind==='terminal'?'原生会话被外部占用；等待释放后刷新核对。':'请核对来源状态后刷新。');
- function update(next){latest=next;const available=same(),settled=phase!=='answering';fields.disabled=pending||!available||settled;for(const b of actions.querySelectorAll('button'))b.disabled=pending||b!==refresh&&(!available||settled);if(pending)return;if(settled)return;if(!available)setStatus('原待办已结束或来源已变化；未发送的回答仍保留，不会交给其他会话。','stale');}
- update(todo);return {update};
+ const initialStatus=status.textContent;
+ function update(next){
+  latest=next;const available=same(),settled=phase!=='answering';fields.disabled=pending||!available||settled;
+  for(const b of actions.querySelectorAll('button'))b.disabled=pending||b!==refresh&&(!available||settled);
+  if(pending||settled)return;
+  if(!available){
+   if(isMergeConsent&&!next&&status.dataset.state==='error')return;
+   setStatus(isMergeConsent?(next?'合入请求或候选已变化，请重新核对新请求，不会沿用旧决定。':'原授权未核实，不能提交。'):'原待办已结束或来源已变化；未发送的回答仍保留，不会交给其他会话。','stale');
+  }else if(status.dataset.state==='stale'||isMergeConsent&&status.dataset.state==='error')setStatus(initialStatus);
+ }
+ update(todo);return {update,matches:entry=>binding(entry)===identity};
 }

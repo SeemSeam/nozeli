@@ -157,16 +157,14 @@ async function ensureSidebar(){
 }
 async function openOverview(workId){
   await ensureSidebar();
-  await session.shell.waitForSelector(`.managed-work-entry[data-managed-work="${workId}"] .managed-work-open`,{visible:true,timeout:30000});
-  await session.shell.click(`.managed-work-entry[data-managed-work="${workId}"] .managed-work-open`);
+  await session.shell.locator(`.managed-work-entry[data-managed-work="${workId}"] .managed-work-more`).click();
+  await session.shell.locator('[data-command="details"]').click();
   await session.shell.waitForSelector(`[data-work-overview="${workId}"]`,{visible:true,timeout:30000});
 }
 async function openRetainedProgress(workId){
   await openOverview(workId);
-  await session.shell.waitForSelector(`[data-work-retained-progress="${workId}"]:not([disabled])`,{visible:true,timeout:30000});
-  await session.shell.click(`[data-work-retained-progress="${workId}"]`);
-  await session.shell.waitForSelector(`[data-retained-progress-dialog="${workId}"]`,{visible:true,timeout:30000});
-  await session.shell.waitForSelector(`[data-work-progress="${workId}"]`,{visible:true,timeout:30000});
+  await session.shell.locator(`[data-work-retained-progress="${workId}"]`).click();
+  await session.shell.waitForSelector(`.managed-work-progress[data-work-progress="${workId}"]`,{visible:true,timeout:30000});
 }
 async function openProblemDecision(workId,objectId){
   await openRetainedProgress(workId);
@@ -284,10 +282,8 @@ try{
   await openOverview(workId);
   result.stage='ui-navigation';
   result.screenshots.push(await shot('01-task-directory-overview'));
-  await session.shell.waitForSelector(`[data-work-retained-progress="${workId}"]:not([disabled])`,{visible:true,timeout:30000});
-  await session.shell.click(`[data-work-retained-progress="${workId}"]`);
-  await session.shell.waitForSelector(`[data-retained-progress-dialog="${workId}"]`,{visible:true,timeout:30000});
-  await session.shell.waitForSelector(`[data-work-progress="${workId}"]`,{visible:true,timeout:30000});
+  await session.shell.locator(`[data-work-retained-progress="${workId}"]`).click();
+  await session.shell.waitForSelector(`.managed-work-progress[data-work-progress="${workId}"]`,{visible:true,timeout:30000});
   result.screenshots.push(await shot('02-retained-progress'));
   await session.shell.waitForSelector(`[data-progress-open-report="${p1.objectId}"]:not([disabled])`,{visible:true,timeout:30000});
   await session.shell.click(`[data-progress-open-report="${p1.objectId}"]`);

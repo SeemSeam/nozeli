@@ -3,7 +3,7 @@ import {fieldRow, disclosure} from './management-presentation.mjs';
 const stateNames={sleeping:'休眠',waiting:'等待名额',reserved:'启动预留',starting:'启动中（已预留）',live:'存活',unconfirmed:'退出待确认（仍占用）',running:'运行中',idle:'空闲',closing:'关闭中'};
 const roleNames={frontdesk:'前台',orchestrator:'主控',admin:'管理助手'};
 
-export function mountAgentSettings({invoke,container,getProjectId=()=>null}) {
+export function mountAgentSettings({invoke,container,getProjectId=()=>null,openFrontdesk}) {
   const node=(tag,text=null,attrs={})=>{const el=document.createElement(tag);if(text!=null)el.textContent=text;for(const [key,value] of Object.entries(attrs))el.setAttribute(key,value);return el;};
   const form=node('form',null,{'data-agent-limits-form':''});
   const global=node('input',null,{'data-agent-global-limit':'',type:'number',min:'2',max:'64',required:'',autocomplete:'off'});
@@ -29,44 +29,23 @@ export function mountAgentSettings({invoke,container,getProjectId=()=>null}) {
     counting,occupancy,message,save,
   );
   container.replaceChildren(node('h3','Agent 资源'),form);
-  const skillCard=node('section',null,{class:'settings-card','data-frontdesk-skills-card':''});
-  const skillStatus=node('p',null,{role:'status','data-frontdesk-skills-status':''});
-  const enableSkills=node('button','启用项目分析与历史接续',{type:'button','data-frontdesk-skills-enable':''});
-  const refreshSkillsButton=node('button','刷新技能状态',{type:'button'});
-  skillCard.append(node('h4','前台内置技能'),node('p','批量启用当前项目的分析、进展和只读历史技能；逐项管理见「当前项目设置 → 技能与角色」。'),skillStatus,enableSkills,refreshSkillsButton);container.append(skillCard);
-  const projectSkillNames=['nozeli-frontdesk-project-analysis','nozeli-frontdesk-project-progress','nozeli-frontdesk-history-handoff'];
-  let skillSerial=0,skillState=null,skillProject=null,skillSaving=false;
-  const managedCall=async(op,payload)=>{const result=await invoke('managed.'+op,payload);if(!result?.ok)throw Error(result?.error?.message||'技能配置请求失败');return result.value;};
-  async function refreshSkills(){
-    if(skillSaving)return;
-    const serial=++skillSerial,id=getProjectId();skillProject=id;skillState=null;enableSkills.hidden=false;enableSkills.disabled=true;
-    if(!id){skillStatus.textContent='打开项目后可查看前台技能。';return;}
-    skillStatus.textContent='正在读取前台技能…';
-    try{
-      const status=await managedCall('status',{projectId:id});if(serial!==skillSerial||getProjectId()!==id)return;
-      const state=status.state,selected=state?.bindings?.frontdesk?.skills,available=state?.roleSkills?.frontdesk||[];
-      skillState=state;
-      if(!Array.isArray(selected)){skillStatus.textContent='当前项目尚未启用 AI；连接前台后可配置技能。';return;}
-      const enabled=projectSkillNames.every(name=>selected.includes(name));
-      const busy=(state.busyTargets||[]).includes('frontdesk')||(state.configuringTargets||[]).includes('frontdesk')||(state.jobs||[]).some(job=>job.target==='frontdesk'&&['queued','running','transferring'].includes(job.status));
-      skillStatus.textContent=enabled?'三项项目技能已启用，按需读取；打开页面不会触发分析。':busy?'前台仍有输入或操作未结束，请空闲后启用。':'有新的项目技能可启用；保留你原有的技能选择。';
-      enableSkills.hidden=enabled;enableSkills.disabled=enabled||busy||!projectSkillNames.every(name=>available.includes(name));
-    }catch(error){if(serial===skillSerial&&getProjectId()===id)skillStatus.textContent=error.message;}
-  }
-  enableSkills.onclick=async()=>{
-    const id=getProjectId();if(skillSaving||enableSkills.disabled||id!==skillProject||!skillState)return;
-    const skills=[...new Set([...(skillState.bindings.frontdesk.skills||[]),...projectSkillNames])];
-    skillSaving=true;enableSkills.disabled=true;skillStatus.textContent='正在空闲边界更新技能…';
-    try{await managedCall('binding',{projectId:id,role:'frontdesk',skills});}
-    catch(error){if(getProjectId()===id)skillStatus.textContent=error.message;return;}
-    finally{skillSaving=false;enableSkills.disabled=getProjectId()!==id;}
-    await refreshSkills();
-  };
-  refreshSkillsButton.onclick=()=>void refreshSkills();
+  const discard=node('button','放弃额度更改',{type:'button','data-agent-limits-discard':''});
+  discard.hidden=true;form.append(discard);
+  const skills=node('button','前往当前项目的前台技能',{type:'button','data-agent-skills-link':''});
+  skills.onclick=()=>{if(getProjectId())openFrontdesk();};
+  container.append(skills);
   let generation=0,loadedProject,loaded=false,dirty=false,editVersion=0,saving=false,refreshPending=false;
-  form.addEventListener('input',()=>{dirty=true;editVersion++;});
+  let baseline;
+  form.addEventListener('input',()=>{
+    if(!loaded)return;
+    dirty=global.validity?.badInput||project.validity?.badInput||String(global.value)!==String(baseline.globalLimit)||Boolean(loadedProject&&String(project.value)!==String(baseline.projectLimit));
+    discard.hidden=!dirty;editVersion++;
+    if(!saving)message.textContent=dirty?'额度更改尚未保存。':'';
+  });
+  discard.onclick=()=>{if(!saving){dirty=false;discard.hidden=true;void refresh();}};
   const call=async(op,payload)=>{const result=await invoke('settings.agents.'+op,payload);if(!result?.ok)throw Error(result?.error?.message||'Agent 额度请求失败');return result.value;};
   function render(status,id){
+    baseline=status;
     global.value=status.globalLimit;project.value=id?status.projectLimit:'';project.disabled=!id;
     const projectName=id?(document.getElementById('project-name')?.textContent||'').trim():'';
     projectScopeText.textContent=projectName?'当前项目：'+projectName:'仅当前打开的项目';
@@ -77,21 +56,48 @@ export function mountAgentSettings({invoke,container,getProjectId=()=>null}) {
     processStatus.textContent=agents.map(agent=>`${agent.projectName||'其他项目'} · ${roleNames[agent.target]||agent.workName||'工作助手'}：${stateNames[agent.state]||agent.state}${agent.blockedReason?'（'+agent.blockedReason+'）':''}`).join('；');
   }
   async function refresh(){
-    void refreshSkills();
+    const id=getProjectId()||null;
+    skills.disabled=!id;
+    if(loaded&&loadedProject!==id){global.disabled=project.disabled=save.disabled=true;}
     if(saving){refreshPending=true;return;}
-    if(dirty&&loaded){if(loadedProject!==getProjectId()){save.disabled=true;message.textContent='项目已切换；未保存输入保留在原项目，返回原项目后可继续保存。';}else save.disabled=false;return;}
-    const version=++generation,id=getProjectId()||null;loaded=false;save.disabled=true;project.disabled=true;message.textContent='正在读取 Agent 额度…';
-    try{const status=await call('status',id?{projectId:id}:{});if(version!==generation)return;loadedProject=id;loaded=true;render(status,id);message.textContent='';save.disabled=false;}
+    if(dirty&&loaded){
+      const switched=loadedProject!==id;
+      global.disabled=save.disabled=switched;project.disabled=switched||!id;
+      message.textContent=switched?'项目已切换；返回原项目继续编辑，或放弃更改后读取当前额度。':'额度更改尚未保存。';
+      return;
+    }
+    const version=++generation;loadedProject=id;loaded=false;global.disabled=save.disabled=project.disabled=true;message.textContent='正在读取 Agent 额度…';
+    try{const status=await call('status',id?{projectId:id}:{});if(version!==generation||id!==(getProjectId()||null))return;loaded=true;render(status,id);message.textContent='';global.disabled=save.disabled=false;}
     catch(error){if(version===generation)message.textContent=error.message;}
   }
   form.addEventListener('submit',async event=>{
     event.preventDefault();if(!loaded||saving||save.disabled)return;
     const id=getProjectId()||null;if(id!==loadedProject){await refresh();return;}
     if(!form.reportValidity())return;
-    const version=++generation,submittedEdit=editVersion;saving=true;save.disabled=true;message.textContent='正在保存…';
-    try{const status=await call('save',{globalLimit:Number(global.value),...(id?{projectId:id,projectLimit:Number(project.value)}:{})});if(version!==generation)return;if(editVersion===submittedEdit){dirty=false;if(id===(getProjectId()||null)){render(status,id);message.textContent='Agent 额度已保存。';}}else message.textContent='已保存上次提交；当前新输入尚未保存。';}
+    const version=++generation,submittedEdit=editVersion;saving=true;discard.disabled=save.disabled=true;message.textContent='正在保存…';
+    try{
+      const status=await call('save',{globalLimit:Number(global.value),...(id?{projectId:id,projectLimit:Number(project.value)}:{})});
+      if(version!==generation)return;
+      baseline=status;dirty=editVersion!==submittedEdit;
+      if(dirty)message.textContent='已保存上次提交；当前新输入尚未保存。';
+      else if(id===(getProjectId()||null)){render(status,id);message.textContent='Agent 额度已保存。';}
+    }
     catch(error){if(version===generation)message.textContent=error.message;}
-    finally{saving=false;if(version===generation)save.disabled=id!==(getProjectId()||null);if(refreshPending||id!==(getProjectId()||null)){refreshPending=false;await refresh();}}
+    finally{
+      if(version===generation){
+        saving=false;discard.disabled=false;discard.hidden=!dirty;save.disabled=id!==(getProjectId()||null);
+        if(refreshPending||save.disabled){refreshPending=false;await refresh();}
+      }
+    }
   });
-  return {refresh,projectChanged:refresh};
+  function discardProject(id){
+    if(!id||loadedProject!==id)return;
+    generation++;loadedProject=baseline=undefined;
+    loaded=dirty=saving=refreshPending=false;
+    global.disabled=project.disabled=save.disabled=discard.hidden=true;discard.disabled=false;
+    global.value=project.value='';
+    globalUsed.textContent=projectUsed.textContent=projectScopeText.textContent=processStatus.textContent=message.textContent='';
+    occupancy.hidden=true;
+  }
+  return {refresh,projectChanged:refresh,discardProject,dirtySection:()=>dirty||saving?'settings-agents':null};
 }

@@ -45,7 +45,10 @@ function createLessonStore(){
       const ids=params.sourceIds;
       if(!Array.isArray(ids)||!ids.length)throw Error('请先勾选至少一个来源。');
       const candidates=[];
-      for(const id of ids)for(const row of catalog[id]??[])candidates.push({id:row.id,name:row.name,sourceId:row.sourceId,compatibility:row.compatibility,bytes:row.bytes,reason:row.reason,resources:row.resources});
+      for(const id of ids)for(const row of catalog[id]??[])candidates.push({
+        id:row.id,name:row.name,sourceId:row.sourceId,compatibility:row.compatibility,bytes:row.bytes,reason:row.reason,resources:row.resources,
+        ...(row.compatibility==='blocked'?{}:{originalPreview:row.preview})
+      });
       const scanId='lesson-scan-'+ ++scanSeq;
       scans.set(scanId,{candidates});
       return {scanId,candidates};

@@ -1,6 +1,6 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mountFrozenChangeReader, frozenChangePresentation } from '../src/renderer/frozen-change-reader.mjs';
+import { mountFrozenChangeReader, frozenChangePresentation, mountTexPdfComparison } from '../src/renderer/frozen-change-reader.mjs';
 
 // Match the action-button primitives in surface-identity-state's DOM fixture;
 // MergeView remains injected, while action SVGs and accessibility stay real.
@@ -19,6 +19,8 @@ class Node {
     };
   }
   append(...children) { for (const child of children) { if (typeof child === 'object') child.parent = this; this.children.push(child); } }
+  prepend(child) { child.parent = this; this.children.unshift(child); }
+  insertBefore(child, next) { child.parent = this; this.children.splice(this.children.indexOf(next), 0, child); }
   replaceChildren(...children) { this.children = []; this.append(...children); }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this); this.isConnected = false; }
   setAttribute(name, value) { this.attributes.set(name, value); }
@@ -66,7 +68,7 @@ test('opens exact immutable before/after, navigates hunks and returns the retain
   assert.equal(f.reading.inert, true); assert.equal(f.reading.style.visibility, 'hidden');
   assert.equal(f.parent.children[0], f.reading);
   const overlay = f.parent.children[2], head = overlay.children[0];
-  const navigation = head.children[1].children[1];
+  const navigation = head.children[1].children[0];
   assert.deepEqual([navigation.children[0].dataset.action, navigation.children[2].dataset.action], ['diff-previous', 'diff-next']);
   for (const button of [navigation.children[0], navigation.children[2]]) {
     assert(button.getAttribute('aria-label'));
@@ -74,7 +76,7 @@ test('opens exact immutable before/after, navigates hunks and returns the retain
   }
   navigation.children[0].click(); navigation.children[2].click();
   assert.deepEqual(f.navigation, [-1, 1]);
-  head.children[0].children[0].click();
+  head.children[1].children.at(-1).click();
   assert.equal(f.reader.active, false); assert.equal(f.destroyed(), 1);
   assert.deepEqual(f.parent.children, [f.reading, f.comparison]);
   assert.equal(f.reading.editor, f.editor); assert.equal(f.editor.buffer, 'unsaved draft');
@@ -152,15 +154,12 @@ test('rename and copy retain both syntax paths, title and exact frozen modes', a
     const f=fixture(async()=>({ok:true,value}));await f.reader.open(target);
     assert.equal(f.mounts[0].leftPath,'old/module.py');assert.equal(f.mounts[0].rightPath,'new/module.ts');
     const head=f.parent.children[2].children[0];
-    assert.equal(head.children[0].children[1].textContent,'module.py → module.ts · 冻结变更');
-    const details = head.children[0].children[2];
-    assert.equal(details.tagName, 'details'); assert.equal(details.children[0].tagName, 'summary');
-    assert.equal(details.children[1].textContent, 'old/module.py → new/module.ts');
-    assert.equal(head.children[1].children[0].children[0].textContent,'输入版本 → 候选版本 · 只读');
-    assert.equal(head.children[1].children[0].children[1].textContent,'模式 100644 → 100755');
+    assert.equal(head.children[0].children[0].textContent,'module.py → module.ts');
+    assert.equal(head.children[0].children.some(child=>child.tagName==='details'),false);
+    assert.equal(head.children[0].children[1].textContent,'模式 100644 → 100755');
     f.mounts[0].onNavigate(-1,0);
-    assert.equal(head.children[1].children[1].children[1].textContent,'内容相同');
-    assert.equal(head.children[1].children[1].children[0].disabled,true);
+    assert.equal(head.children[1].children[0].children[1].textContent,'内容相同');
+    assert.equal(head.children[1].children[0].children[0].disabled,true);
     f.reader.restore();
   }
 });
@@ -175,8 +174,8 @@ test('dedicated exit awaits the host without removing its overlay or restoring a
   let finish, exits = 0;
   const f = fixture(async () => ({ok:true,value:available}), () => { exits++; return new Promise(resolve => { finish = resolve; }); });
   await f.reader.open(target);
-  const overlay = f.parent.children[2], back = overlay.children[0].children[0].children[0];
-  assert.equal(back.textContent, '关闭对比');
+  const overlay = f.parent.children[2], back = overlay.children[0].children[1].children.at(-1);
+  assert.equal(back.getAttribute('aria-label'), '关闭对比');
   const closing = back.click(); assert.equal(back.disabled, true);
   await back.click(); assert.equal(exits, 1);
   assert.equal(f.reader.active, true); assert.equal(f.destroyed(), 0); assert.equal(f.reading.inert, true);
@@ -194,12 +193,12 @@ test('host exit failures retain normal and unreadable evidence with an announced
         return failure === 'false' ? false : {ok:false,error:{message:'host close failed'}};
       });
       await f.reader.open(target);
-      const overlay = f.parent.children[2], head = overlay.children[0], back = head.children[0].children[0];
+      const overlay = f.parent.children[2], back = overlay.children[0].children[1].children.at(-1), feedback = overlay.children[2].children[0];
       await back.click();
       assert.equal(f.reader.active, true); assert.equal(f.parent.children[2], overlay);
       assert.equal(f.reading.inert, true); assert.equal(back.disabled, false);
-      assert.equal(head.children[2].hidden, false); assert.match(head.children[2].textContent, /关闭对比失败/);
-      assert.equal(head.children[2].getAttribute('role'), 'status');
+      assert.equal(feedback.hidden, false); assert.match(feedback.textContent, /关闭对比失败/);
+      assert.equal(feedback.getAttribute('role'), 'status');
       f.reader.restore({focus:false});
     }
   }
@@ -235,4 +234,51 @@ test('legacy real added file alone permits an absent baseline; version identity 
  assert.equal(added.mounts[0].leftText,'');assert.equal(added.mounts[0].rightText,'PUBLISHED FROZEN HTML');
  const mismatch=fixture(legacyInvoke([],{},{candidate:{kind:'text',digest:'wrong-publication',text:'WRONG'}}));await mismatch.reader.open(legacyTarget);
  assert.equal(mismatch.mounts.length,0);
+});
+
+test('a PDF render failure preserves the previously rendered side and its page navigation', async () => {
+  const { document } = fixture();
+  const overlay = document.createElement('section'), body = document.createElement('div');
+  const header = document.createElement('header'), navigation = document.createElement('nav');
+  overlay.append(header, body); header.append(navigation);
+  const disposed = [], pageTurns = [];
+  let result;
+  const preview = mountTexPdfComparison({ overlay, body, navigation, header, labels: ['左侧', '右侧'],
+    isCurrent: () => true, loadComparison: async () => ({ ok: true, value: result }),
+    async mountPdf({ parent, bytes, onPage }) {
+      if (bytes === 'unreadable') throw Error('unreadable PDF');
+      parent.append(document.createElement('canvas'));
+      const count = 3;
+      let page = 1;
+      onPage(page, count);
+      return {
+        current: () => page,
+        go(next) { page = next; pageTurns.push([bytes, page]); onPage(page, count); },
+        destroy() { disposed.push(bytes); },
+      };
+    },
+  });
+  const [compile, toggle] = header.children[0].children;
+  result = { before: { pdf: 'old left', root: 'left.tex' }, after: { pdf: 'old right', root: 'right.tex' } };
+  await compile.click();
+  const panel = overlay.children.at(-1), [left, right] = panel.children;
+  const nextPage = left.children[0].children[2].children[2];
+  await nextPage.click();
+  const previousStage = left.children[1].children[1];
+  assert.equal(body.hidden, true);
+
+  result = { before: { pdf: 'unreadable', root: 'failed.tex' }, after: { pdf: 'new right', root: 'new-right.tex' } };
+  await compile.click();
+  assert.deepEqual(disposed, ['new right']);
+  assert.equal(left.children[1].children[1], previousStage);
+  assert.match(overlay.children[1].children[0].textContent, /保留上次 PDF/);
+  assert.equal(left.children[0].children[1].textContent, 'left.tex');
+  assert.equal(right.children[0].children[1].textContent, 'right.tex');
+  await nextPage.click();
+  assert.deepEqual(pageTurns, [['old left', 2], ['old left', 3]]);
+
+  toggle.click();
+  assert.equal(body.hidden, false);
+  preview.destroy();
+  assert.deepEqual(disposed, ['new right', 'old left', 'old right']);
 });

@@ -3,8 +3,23 @@ import {createLocalWindowView} from './local-window-view.mjs';
 import {sourcePageWindowEnvironment} from './source-page-window-environment.mjs';
 const tagWindows = new Set();
 const tagSessions = new Map();
+function sessionId(path, id) {
+  return JSON.stringify([window.__workspaceScope?.projectId,window.__workspaceScope?.viewId,path,id]);
+}
+// Floating discussions outlive virtualized text widgets. Refresh location
+// without replacing the transcript or touching the draft.
+export function updateDiscussionLocation(path, id, resolution) {
+  tagSessions.get(sessionId(path, id))?.root.updateLocation(resolution);
+}
 const tagMounts = new Set();
-function sourceMarker(key, fallback) { const session=tagSessions.get(key);return session?.marker?.isConnected?session.marker:[...(session?.markers || [])].find(marker=>marker.isConnected) || session?.marker || fallback; }
+function sourceMarker(key,fallback){
+  const session=tagSessions.get(key);
+  if(!session)return fallback;
+  const visible=node=>node?.isConnected&&node.querySelector('.note-index')?.getBoundingClientRect().width>0;
+  if(visible(session.marker))return session.marker;
+  for(const marker of session.markers)if(visible(marker))return marker;
+  return session.marker?.isConnected?session.marker:fallback;
+}
 export async function disposeTagWindows(annotationId) {
   await Promise.all([...tagMounts]);
   for (const [key, session] of tagSessions) {
@@ -18,12 +33,15 @@ import {setActionButton} from './ui-actions.mjs';
 import { renderTagMarkdown, tagMarkdownSummary } from './tag-markdown.mjs';
 import { mountAnnotationComposer, describeAnnotationSource } from './annotation-composer.mjs';
 import { mountThreadTranscript, threadRounds } from './discussion-thread.mjs';
+import { mountCollaborationStatus } from './collaboration-status.mjs';
 import { panelButton, panelMenuPosition, observePanelWidth } from './panel-menu.mjs';
-import { menuShortcut, mountContextMenu } from './context-menu.mjs';
+import { mountContextMenu } from './context-menu.mjs';
+import { bindComposerKeys, composerShortcutHint } from './conversation-composer-keys.mjs';
+import { createDiscussionBinding, originalTextPosition } from './note-tag-source.mjs';
 // Tags are persistent view projections with two display states: open and closed-summary.
 // Compact card contract: ~28px header (number/title/more/collapse, no local font
-// control — conversation size stays a global setting), source shown through the
-// number + <details> instead of a persistent row, a bounded composer with
+// control — conversation size stays a global setting), short discussion binding
+// with the full source behind <details>, a bounded composer with
 // discussion and task actions, status lines only when they carry state, and
 // secondary actions (including removal behind confirmation) in the more menu.
 const mountedTagCleanups = new Map();
@@ -63,8 +81,8 @@ function tagCardMenu(doc = globalThis.document) {
 let tagSourceSeq = 0;
 
 
-export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAvailability, readReply, replyEntries = [], status = '', open = true, anchorDrift = false, resolution, history = [], draftText = '', anchor = {}, material = {}, relPath = '', displayLocation, information, executeStatus = '', anchorKind = '' }, { draw, filePath = () => '', sourceText = () => '', remove, save, execute = null, confirmTask = message => window.confirm(message), legacyView = () => null, onDraft, onOpen, autoEdit = () => false, inline = false, readOnly = false } = {}) {
-  const sessionKey = JSON.stringify([window.__workspaceScope?.projectId,window.__workspaceScope?.viewId,relPath || filePath(),id]);
+export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAvailability, readReply, replyEntries = [], status = '', open = true, anchorDrift = false, resolution, history = [], draftText = '', anchor = {}, originAnchor, material = {}, relPath = '', displayLocation, information, materialDigest, executeStatus = '', anchorKind = '', projectId: tagProjectId = '' }, { draw, filePath = () => '', sourceText = () => '', remove, save, execute = null, confirmTask = message => window.confirm(message), legacyView = () => null, onDraft, onOpen, autoEdit = () => false, inline = false, readOnly = false, annotationNavigation } = {}) {
+  const sessionKey = sessionId(relPath || filePath(), id);
   const existing = !inline && tagSessions.get(sessionKey);
   if (existing) {
     existing.root.updateReadOnly(readOnly);
@@ -76,7 +94,7 @@ export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAv
     for (const method of ['updateAnchor','updateConversation','relayout','fitConversation','updateExecuteStatus','refreshNote']) marker[method]=(...args)=>existing.root[method]?.(...args);
     marker.setOrdinal=value=>{button.textContent=String(value);existing.root.setOrdinal(value);};
     Object.defineProperty(marker,'localWindow',{get:()=>existing.root.localWindow});
-    if(kind!=='note')existing.root.updateConversation?.({text,replyText,replyAvailability,readReply,replyEntries,status,history,anchor,material,anchorKind,resolution,anchorDrift});
+    if(kind!=='note')existing.root.updateConversation?.({text,replyText,replyAvailability,readReply,replyEntries,status,history,anchor,originAnchor,material,anchorKind,resolution,anchorDrift,information,materialDigest,displayLocation});
     return marker;
   }
   const conversation = kind !== 'note';
@@ -91,6 +109,7 @@ export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAv
   index.setAttribute('aria-label', `打开${kind === 'note' ? '备注' : '对话'} ${ordinal}`);
   const card = document.createElement('span'); card.className = 'note-projection'; card.hidden = false;
   card.classList.add('tag-chat-window');
+  card.classList.toggle('tag-discussion', conversation);
   let collapsed = !open, controller = null, layoutDisposed = false, requestedOpen = false;
   let composer = null;
   const scope = globalThis.window?.__workspaceScope || {};
@@ -101,8 +120,7 @@ export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAv
   const head = document.createElement('span'); head.className = 'note-projection-head';
   const disposeHeader = observePanelWidth(head);
   const initialDraft = kind === 'note' && status && typeof status === 'object' ? status.value : conversation && status !== 'draft' ? draftText : text || '';
-  // The header number doubles as the source disclosure: material identity and
-  // the frozen quote live behind it in a <details>, never a persistent row.
+  // The number, menu and discussion preview share one disclosure.
   const sourceId = `tag-source-${String(id).replace(/[^\w-]/g, '')}-${++tagSourceSeq}`;
   const cardNumber = document.createElement('button');
   cardNumber.type = 'button'; cardNumber.className = 'tag-ordinal';
@@ -113,7 +131,7 @@ export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAv
   cardNumber.setAttribute('aria-expanded', 'false');
   const content = document.createElement('span'); content.className = 'note-projection-content';
   const sourceChange=document.createElement('span');sourceChange.className='note-source-change';
-  const renderAdvisory=()=>{const label=anchorKind==='file'?'':resolution?resolution.advisory||'':anchorDrift?'位置可能偏移':'';sourceChange.textContent=label;sourceChange.hidden=!label;sourceChange.title=label?'原引用与历史已保留；可继续讨论或提交后台任务，重新定位为可选。':'';};
+  const renderAdvisory=()=>{const label=anchorKind==='file'?'':resolution?.advisory||(resolution?.anchor===null?'原位置未找到':anchorDrift?'位置可能偏移':'');sourceChange.textContent=label;sourceChange.hidden=!label;sourceChange.title=label?'查看来源以核对原位置；重新定位为可选。':'';};
   renderAdvisory();
   const displayText = () => {
     if (kind === 'note') return initialDraft || '（无文字）';
@@ -136,7 +154,7 @@ export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAv
   };
   const disposeLayout = () => {
     if (layoutDisposed) return;
-    layoutDisposed = true; renderThread?.disposeOriginalReaders?.(); composer?.dispose(); disposeHeader(); tagWindows.delete(controller);
+    layoutDisposed = true; windowWatch?.disconnect(); windowWatch = null; disposeAgentModel(); renderThread?.disposeOriginalReaders?.(); composer?.dispose(); disposeHeader(); tagWindows.delete(controller);
   };
   const fitConversation = () => { if (!layoutDisposed) { autoGrow(); controller?.update(); } };
   // Content-sized composer: empty is one ~32px row, real multiline text grows
@@ -145,7 +163,7 @@ export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAv
   const editor = document.createElement('textarea'); editor.className = 'tag-editor'; editor.rows = 1;
   editor.setAttribute('aria-label', kind === 'note' ? '编辑本地备注' : '继续讨论');
   // scrollHeight is 0 while detached — never pin a bogus height then.
-  const autoGrow = () => { editor.style.height = 'auto'; const box = editor.scrollHeight; if (box > 0) editor.style.height = box + 'px'; };
+  const autoGrow = () => { binding?.syncDraft(); editor.style.height = 'auto'; const box = editor.scrollHeight; if (box > 0) editor.style.height = box + 'px'; };
   let editing = false, draftValue = initialDraft;
   editor.addEventListener('input', () => {
     draftValue = editor.value;
@@ -171,6 +189,60 @@ export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAv
     composerRow.hidden = composerActions.hidden && composerStatus.hidden;
   };
   const setDelivery = value => { delivery.textContent = value || ''; delivery.hidden = !delivery.textContent; syncComposerVisibility(); };
+  // Same footer as the Worker window: the frontdesk model entry sits on the
+  // left, send on the right, and transient status owns its own line. Opening a
+  // tag only READS state and never connects an Agent; a switch is admitted by
+  // the host only for this existing discussion tag on this document.
+  const composerProject = () => tagProjectId || window.__workspaceScope?.projectId || '';
+  let agentModel = null, stopAgentEvents = null, windowWatch = null;
+  const disposeAgentModel = () => { stopAgentEvents?.(); stopAgentEvents = null; agentModel?.dispose(); agentModel = null; };
+  // The window shell collapses or hides without a callback; its own marks on
+  // the node are the source of truth for "shown".
+  const agentWindowShown = () => { const node=controller?.node; return Boolean(node) && !node.hidden && !node.classList.contains('is-collapsed'); };
+  // The host decides read-only for a whole surface (document lease, review or
+  // historical documents). Its mark in the scope keeps the entry in step with
+  // what the host will actually admit.
+  const surfaceReadOnly = () => window.__workspaceScope?.readOnly === true;
+  // One watcher per tag window, alive as long as the window: removing the entry
+  // must not stop it from noticing that the window is shown again.
+  const watchAgentWindow = () => {
+    if (windowWatch || inline || !controller || typeof MutationObserver !== 'function') return;
+    windowWatch = new MutationObserver(() => {
+      // One collapsed state drives transcript, composer and entry. The shell's
+      // own control changes only the shell, so the tag follows it here.
+      const shellExpanded=!controller.node.classList.contains('is-collapsed');
+      if (!shellExpanded || controller.node.hidden) annotationNavigation?.closed(id);
+      if(shellExpanded!==!collapsed){ if(layoutDisposed)return; setOpen(shellExpanded,false); if(!readOnly)onOpen?.(id,shellExpanded); return; }
+      const want=!readOnly&&!collapsed&&agentWindowShown()&&!surfaceReadOnly();
+      if(want!==Boolean(agentModel)) syncAgentModel();
+    });
+    windowWatch.observe(controller.node, {attributes:true, attributeFilter:['hidden','class']});
+  };
+  // The entry exists only while this tag window is shown and writable. It
+  // follows the tag's own project and host state changes, like the Worker.
+  const syncAgentModel = () => {
+    if (inline || layoutDisposed || !controller) return;
+    if (!conversation || readOnly || surfaceReadOnly() || collapsed || !agentWindowShown()) { disposeAgentModel(); return; }
+    if (agentModel) { agentModel.update({model:true}); return; }
+    // The entry needs the real host channel; stub pages carry only identity.
+    if (!composerProject() || typeof window.nozeli?.invoke !== 'function') return;
+    agentModel = mountCollaborationStatus({
+      root: composerActions, workTarget: 'frontdesk',
+      current: () => ({ projectId: composerProject() }),
+      call: async (op, p, projectId) => {
+        // The host verifies this tag on every switch; nothing is stored here.
+        const result = await window.nozeli.invoke('managed.' + op, { ...p, projectId, ...(op === 'model.set' ? { annotationId: id } : {}) });
+        if (!result.ok) throw Object.assign(Error(result.error.message), { code: result.error.code });
+        return result.value;
+      },
+    });
+    // Same placement as the Worker window: the entry leads the action row and
+    // the remaining actions (task, send) stay together on the right.
+    const entry=composerActions.querySelector('.collaboration-single-agent');
+    if(entry)composerActions.insertBefore(entry,composerActions.firstElementChild);
+    stopAgentEvents = typeof window.nozeli?.subscribe === 'function' ? window.nozeli.subscribe('agent', event => { if (event?.projectId === composerProject() && event.kind === 'managed-state') agentModel?.update({model:true}); }) : null;
+    agentModel.update({model:true});
+  };
   setDelivery(pending ? '等待前台回复…' : status === 'failed' ? '回复失败 · 原问题已保留' : '');
   // Keep secondary actions as real buttons for shared menu dispatch.
   // Discussion/task submission stays visible next to the composer.
@@ -229,18 +301,42 @@ export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAv
   const pointNote = document.createElement('span'); pointNote.className = 'tag-source-point';
   const pointContext = document.createElement('blockquote'); pointContext.className = 'tag-source-context';
   source.append(sourceLabel, quote, pointNote, pointContext);
+  let projected = resolution?.anchor;
+  const handoff = conversation ? document.createElement('span') : null;
+  if (handoff) {
+    handoff.className = 'tag-source-handoff';
+    handoff.textContent = '发送时按这条讨论的原选区取材。文件变化时，材料还可能包含当前定位和对应文字。';
+    source.append(handoff);
+  }
   // Position anchors never fake a quote: the host's verified label leads, the
   // optional nearby source text is context (clearly labeled), never an excerpt.
   const renderSource = () => {
-    const point = Boolean(material.point || anchor.point);
+    const location = information?.location;
+    const type = anchorKind || material.kind || location?.kind || '';
+    const point = Boolean(material.point || anchor.point || type.endsWith('-point'));
+    const fileDiscussion = type === 'file';
+    // tag.put binds originAnchor (or material.anchor), never the mapped widget.
+    // A display excerpt may even be a region description, not a quotation.
+    const original = conversation ? originAnchor || material.anchor || location?.anchor : location?.anchor || material.anchor;
+    const path = relPath || (conversation ? material.relPath || material.fileRelPath || '' : filePath());
+    const position = fileDiscussion ? {label:'文件讨论'} : location?.label ? location : point && material.pointLabel ? {label:material.pointLabel} : displayLocation || material.displayLocation;
+    const textRange = conversation && (type === 'text-selection' || type === 'text-point');
+    const digest = conversation ? materialDigest || information?.source?.digest : information?.source?.digest || materialDigest;
     const label = describeAnnotationSource({
-      relPath: relPath || filePath(), anchor, text: sourceText(),
-      displayLocation: point && material.pointLabel ? { label: material.pointLabel } : displayLocation,
+      relPath:path, anchor:original || (conversation ? {} : anchor),
+      displayLocation:position || (textRange ? {label:originalTextPosition(original, material)} : undefined),
+      text:conversation || position || anchorDrift || resolution?.anchor===null ? '' : sourceText(),
+      materialDigest:digest,
+      sourceDraftDigest:information?.draft?.digest || material.sourceDraftDigest,
     });
-    const fileDiscussion=anchorKind==='file';
-    sourceLabel.textContent=fileDiscussion?`${relPath||filePath()} · 文件讨论`:label;
-    quote.hidden=point||fileDiscussion;
-    quote.textContent=point||fileDiscussion?'':material.anchor?.quote||anchor.quote||material.excerpt||'已固定的选区';
+    sourceLabel.textContent=conversation && type==='text-selection' ? `原引文 · ${label}` : label;
+    if (handoff) handoff.hidden = type !== 'text-selection';
+    sourceLabel.title=path;
+    cardNumber.title='查看来源：'+label;
+    const recorded = original?.quote || location?.context?.quote || location?.anchor?.quote || '';
+    quote.hidden=point||fileDiscussion||(conversation && type.endsWith('-region'));
+    quote.textContent=quote.hidden?'':recorded || (conversation ? '原引文未知，无法核对原文。' : (!anchorDrift&&resolution?.anchor!==null&&anchor.quote)||'原选区无文字摘录');
+    binding?.render({path,kind:type,point,original,quote:recorded,digest,resolution,projected,drift:anchorDrift,readOnly});
     pointNote.hidden=!point&&!fileDiscussion;
     pointNote.textContent=fileDiscussion?'绑定整个文件；每次发送独立冻结材料，不依赖正文位置':point?'文档位置 · 无文字摘录':'';
     const context = point && material.pointContext ? material.pointContext : null;
@@ -248,13 +344,16 @@ export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAv
     const around = context && (context.before || context.after) ? context : null;
     pointContext.hidden = !context || (!nearby && !around);
     pointContext.textContent = around ? `附近原文：${around.before || ''}⟨位置⟩${around.after || ''}` : nearby ? `附近文字：${nearby}` : '';
-    const hasImage = !point && (material.imageDataUrl || anchor.imageDataUrl);
-    sourceImage.hidden = !hasImage;
-    if (hasImage) sourceImage.src = material.imageDataUrl || anchor.imageDataUrl;
+    const image = !point && !fileDiscussion && (material.imageDataUrl || (conversation ? original : anchor)?.imageDataUrl);
+    sourceImage.hidden = !image;
+    if (image) sourceImage.src = image;
+    else sourceImage.removeAttribute('src');
   };
-  const sourceImage = document.createElement('img'); sourceImage.alt = '发送时固定的选区截图'; source.append(sourceImage);
-  renderSource();
-  const syncSource = () => { cardNumber.setAttribute('aria-expanded', String(!source.hidden && source.open)); };
+  const sourceImage = document.createElement('img'); sourceImage.alt = '选区截图'; source.append(sourceImage);
+  const syncSource = () => {
+    cardNumber.setAttribute('aria-expanded', String(!source.hidden && source.open));
+    binding?.sync(collapsed);
+  };
   const toggleSource = () => {
     if (collapsed) return;
     source.open = !source.open;
@@ -262,6 +361,8 @@ export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAv
     syncSource();
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(fitConversation);
   };
+  const binding = conversation ? createDiscussionBinding({ source, editor, toggleSource, sourceText }) : null;
+  renderSource();
   cardNumber.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); focusCard(); toggleSource(); });
   source.addEventListener('toggle', () => {
     source.hidden = collapsed || !source.open;
@@ -284,11 +385,13 @@ export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAv
     source.hidden = collapsed || !source.open;
     syncSource();
     editButton.hidden = conversation || editing;
-    setActionButton(close, collapsed ? 'expand' : 'collapse', {label: (collapsed ? '展开' : '折叠') + (conversation ? '对话 ' : '备注 ') + ordinal});
+    setActionButton(close, collapsed ? 'expand-window' : 'collapse-window', {label: `${collapsed ? '展开' : '收起'}${conversation ? '对话' : '备注'} ${ordinal}`});
+    close.setAttribute('aria-expanded', String(open));
     index.setAttribute('aria-expanded', String(open));
     if (typeof requestAnimationFrame === 'function') requestAnimationFrame(fitConversation);
     if (notify && controller) void (open ? controller.show(opener) : controller.collapse(true)).catch(error => setDelivery(error.message));
     if (notify && !readOnly) onOpen?.(id, open);
+    syncAgentModel();
   };
   root.openWindow = opener => setOpen(true, true, opener);
   const toggle = () => setOpen(!open);
@@ -337,6 +440,10 @@ export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAv
   const more = panelButton(); more.dataset.tagMore = '';
   const cardMenuItems = () => {
     const items = [], isCollapsed = controller?.snapshot().collapsed ?? collapsed;
+    if (controller && (anchorKind === 'text-selection' || anchorKind === 'text-point') && annotationNavigation) {
+      const navigation = annotationNavigation.cardItems(id);
+      if (navigation.length) items.push(...navigation, {separator:true});
+    }
     if (execute && !readOnly && !conversation) items.push({ id: 'card-execute', label: '后台任务', enabled: !executeButton.disabled });
     if (drawingButton && !readOnly) items.push({ id: 'card-drawing', label: '编辑涂鸦' });
     if (!conversation && !readOnly) items.push({ id: 'card-edit', label: '编辑备注', enabled: !editing });
@@ -346,6 +453,7 @@ export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAv
     return items;
   };
   const runCardMenu = command => {
+    if (command.startsWith('annotation-')) return annotationNavigation.run(command, id, controller);
     if (command === 'card-collapse') return controller ? controller.collapse(!controller.snapshot().collapsed).catch(error=>setDelivery(error.message)) : toggle();
     if (command === 'card-source') return toggleSource();
     // Removal clicks the retained button so the shared destructive-action
@@ -362,7 +470,11 @@ export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAv
   });
   head.addEventListener('click', () => focusCard());
   close.addEventListener('click', event => { event.stopPropagation(); toggle(); });
-  index.addEventListener('click', event => { event.preventDefault(); event.stopPropagation(); focusCard(); setOpen(true); });
+  index.addEventListener('click', event => {
+    event.preventDefault();event.stopPropagation();
+    const session=tagSessions.get(sessionKey);if(session)session.marker=root;
+    focusCard();setOpen(true);
+  });
   const isPoint = () => Boolean(material.point || anchor.point);
   const title = document.createElement('span'); title.className = 'tag-window-title';
   const renderTitle = () => { title.textContent = anchorKind==='file'?'文件讨论':!conversation ? (isPoint() ? '位置备注' : '本地备注') : isPoint() ? '位置讨论' : '选区对话'; };
@@ -374,24 +486,19 @@ export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAv
   if (conversation) {
     renderConversation();
     editor.value = draftValue || '';
-    const mac = menuShortcut('CmdOrCtrl') === '⌘';
-    editor.placeholder = mac ? '⌘ + Return 发送 · Return 换行' : 'Ctrl + Enter 发送 · Enter 换行';
+    editor.placeholder = composerShortcutHint(false, true);
     let composing = false;
     editor.addEventListener('compositionstart', () => { composing = true; });
     editor.addEventListener('compositionend', () => { composing = false; });
-    editor.addEventListener('keydown', event => {
-      if (composing || event.isComposing || event.keyCode === 229 || event.defaultPrevented || event.altKey || event.shiftKey || event.key !== 'Enter') return;
-      if (!(mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) return;
-      event.preventDefault();
-      if (!event.repeat && !submit.disabled) submit.click();
-    });
-    setActionButton(close, 'collapse', {label: '折叠' + (conversation ? '对话 ' : '备注 ') + ordinal});
+    // ↑/↓ recall the questions already asked in this tag.
+    bindComposerKeys(editor, {isComposing: () => composing, send: () => submit.click(), history: () => history.map(round => round?.question)});
   }
   const noteBody = document.createElement('span'); noteBody.className = 'tag-markdown tag-note-body';
   if (!conversation) { renderTagMarkdown(noteBody, initialDraft || '（无文字）'); transcript.append(noteBody); editor.placeholder = '用 Markdown 记录你的理解…'; }
   head.append(cardNumber, title, content, sourceChange, more);
   if (inline) head.append(close);
   card.append(head, source, transcript, composerRow, menuActions);
+  if (binding) { source.before(binding.preview); composerRow.before(binding.notice); binding.syncDraft(); }
   if (inline) {
     if (conversation) paintRemoveButton();
     const view = document.createElement('button'); view.type = 'button'; view.className = 'tag-view'; view.textContent = '查看原文与备注';
@@ -440,9 +547,17 @@ export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAv
     const parent = sourceMarker(sessionKey,root).closest('#documents') || document.body;
     const layer = ensureLocalWindowLayer(parent);
     const environment = pageAnchored ? sourcePageWindowEnvironment(layer,()=>sourceMarker(sessionKey,root).sourcePageGeometry,{epoch:()=>scope.generation || 0}) : viewportWindowEnvironment(layer, {epoch:()=>scope.generation || 0,defaultRect:()=>{
-      const marker = sourceMarker(sessionKey,root).querySelector('.note-index').getBoundingClientRect();
+      const source = sourceMarker(sessionKey,root);
+      const marker = source.querySelector('.note-index').getBoundingClientRect();
       const visible = marker.width > 0 && marker.bottom > 0 && marker.top < document.documentElement.clientHeight;
-      return {x:visible ? marker.right+8 : 24,y:visible ? marker.top : 24,width:380,height:380};
+      const top = visible ? marker.top : (layer.parentElement.querySelector('#reader-bar')?.getBoundingClientRect().bottom ?? 16) + 8;
+      const rect = {x:visible ? marker.right+8 : 24,y:top,width:380,height:380};
+      if (visible && source.quoteBounds) {
+        const quote = source.quoteBounds()||marker;
+        const top = Math.min(quote.top,marker.top)-4;
+        rect.avoid = {x:0,y:top,width:document.documentElement.clientWidth,height:Math.max(marker.bottom,quote.bottom)-top+4};
+      }
+      return rect;
     }});
     let state = initial, loadError = null;
     try { state = await store.load(); } catch (error) { loadError = error; setDelivery(error.message); }
@@ -459,26 +574,43 @@ export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAv
     tagWindows.add(controller);
     root.localWindow = controller;
     autoGrow();
+    watchAgentWindow(); syncAgentModel();
   });
   tagMounts.add(mounting);
   mounting.finally(()=>tagMounts.delete(mounting)).catch(error=>setDelivery(error.message));
+  root.updateLocation = value => {
+    resolution = value;
+    projected = value.anchor;
+    renderAdvisory();
+    renderSource();
+  };
   root.updateAnchor = value => {
+    // Widgets can move without refreshing the transcript. A null resolution
+    // has no current position even if the marker still carries the origin.
+    if (resolution?.anchor && value !== anchor) projected = value;
     anchor = value || {};
     renderSource();
   };
   root.updateConversation = value => {
     if (!conversation || value.kind === 'note') return false;
     ({ text, replyText = '', replyAvailability, readReply, replyEntries = [], status = '', history = [] } = value);
-    if (value.material) { material = value.material; renderTitle(); }
+    if (value.material) material = value.material;
     if (value.anchorKind) { anchorKind = value.anchorKind; root.dataset.anchorKind = anchorKind; }
-    if(value.resolution!==undefined)resolution=value.resolution;
-    if(value.anchorDrift!==undefined)anchorDrift=value.anchorDrift;
+    if ('originAnchor' in value) originAnchor = value.originAnchor;
+    if ('information' in value) information = value.information;
+    if ('materialDigest' in value) materialDigest = value.materialDigest;
+    if ('displayLocation' in value) displayLocation = value.displayLocation;
+    if ('resolution' in value) resolution = value.resolution;
+    if (value.anchorDrift !== undefined) anchorDrift = value.anchorDrift;
+    projected = resolution?.anchor;
+    renderTitle();
     renderAdvisory();
     pending = status === 'pending' || status === 'accepted-awaiting-reply';
     submit.disabled = readOnly || pending;
     setDelivery(pending ? '等待前台回复…' : status === 'failed' ? '回复失败 · 原问题已保留' : '');
     content.textContent = tagMarkdownSummary(displayText());
-    renderConversation(); root.updateAnchor(value.anchor); return true;
+    agentModel?.update({model:true});
+    renderConversation(); anchor = value.anchor || {}; renderSource(); return true;
   };
   root.relayout = fitConversation;
   root.setOrdinal = value => {
@@ -486,15 +618,26 @@ export function makeAnchorTag({ id, ordinal, kind, text, replyText = '', replyAv
     index.textContent = String(value); cardNumber.textContent = String(value);
     index.setAttribute('aria-label', `打开${conversation ? '对话' : '备注'} ${value}`);
     cardNumber.setAttribute('aria-label', `查看${conversation ? '对话' : '备注'} ${value} 的来源`);
-    setActionButton(close, collapsed ? 'expand' : 'collapse', {label: `${collapsed ? '展开' : '折叠'}${conversation ? '对话' : '备注'} ${value}`});
+    setActionButton(close, collapsed ? 'expand-window' : 'collapse-window', {label: `${collapsed ? '展开' : '收起'}${conversation ? '对话' : '备注'} ${value}`});
     executeButton.setAttribute('aria-label', `标签 ${value} 的后台任务`);
     paintRemoveButton(value);
   };
   root.fitConversation = fitConversation;
   root.updateExecuteStatus = value => { executeStatusLine.textContent=value||'';executeStatusLine.hidden=!executeStatusLine.textContent;executeButton.disabled=readOnly||executing;syncComposerVisibility(); };
-  root.updateReadOnly = value => { readOnly=Boolean(value);editor.readOnly=readOnly;submit.disabled=readOnly||pending;executeButton.disabled=readOnly||executing;removeButton.disabled=readOnly;editButton.disabled=readOnly;if(drawingButton)drawingButton.disabled=readOnly; };
+  root.updateReadOnly = value => {
+    const changed = readOnly !== Boolean(value);
+    readOnly=Boolean(value);editor.readOnly=readOnly;submit.disabled=readOnly||pending;executeButton.disabled=readOnly||executing;removeButton.disabled=readOnly;editButton.disabled=readOnly;if(drawingButton)drawingButton.disabled=readOnly;syncAgentModel();
+    if (changed && binding) renderSource();
+  };
   root.updateReadOnly(readOnly);
-  root.acceptNoteProjection = value => { if(conversation||editing||status&&typeof status==='object')return false;draftValue=value.note||'';editor.value=draftValue;content.textContent=tagMarkdownSummary(draftValue||'（无文字）');renderTagMarkdown(noteBody,draftValue||'（无文字）');anchor=value.anchor||anchor;renderSource();return true; };
+  root.acceptNoteProjection = value => {
+    if(conversation)return false;
+    information=value.information??information;resolution=value.resolution??resolution;
+    materialDigest=value.materialDigest??materialDigest;anchorDrift=value.anchorDrift??anchorDrift;
+    anchor=value.anchor||anchor;renderAdvisory();renderSource();
+    if(editing||status&&typeof status==='object')return false;
+    draftValue=value.note||'';editor.value=draftValue;content.textContent=tagMarkdownSummary(draftValue||'（无文字）');renderTagMarkdown(noteBody,draftValue||'（无文字）');return true;
+  };
   executeStatusLine.textContent = executeStatus || '';
   if (((kind === 'discuss' && status === 'draft') || (kind === 'note' && typeof status === 'object')) && autoEdit(id)) openEdit();
   if (!inline) tagSessions.set(sessionKey,{id,root,marker:root,markers:new Set([root]),dispose:disposeLayout});
@@ -510,7 +653,7 @@ export function makeNoteTag(note, actions = {}) {
     if (saved) note = saved;
     return saved;
   };
-  const tag = makeAnchorTag({ id: note.id, ordinal: note.ordinal, kind: 'note', relPath: note.relPath, displayLocation: note.displayLocation,information:note.information,resolution:note.resolution, anchorKind: note.anchor?.anchorKind || note.anchorKind || note.kind || '', text: note.note, status: actions.draft?.(note.id) ?? '', open: actions.open?.(note.id) ?? true, anchor: note.anchor || {}, material: { imageDataUrl: note.anchor?.imageDataUrl || '', point: Boolean(note.anchor?.point), pointLabel: note.anchor?.pointLabel || '', pointContext: note.anchor?.pointContext || null }, executeStatus: note.execute?.jobId ? (note.execute.status || '已提交 · 见工作与待办') : '' }, { ...actions, onDraft: (id, text) => actions.onDraft?.(id, text, note), save, execute: (id, text) => actions.execute?.(note, text) });
+  const tag = makeAnchorTag({ id: note.id, ordinal: note.ordinal, kind: 'note', relPath: note.relPath, displayLocation: note.displayLocation,information:note.information,resolution:note.resolution, materialDigest:note.materialDigest,anchorDrift:note.anchorDrift,anchorKind: note.anchor?.anchorKind || note.anchorKind || note.kind || '', text: note.note, status: actions.draft?.(note.id) ?? '', open: actions.open?.(note.id) ?? true, anchor: note.anchor || {}, material: { imageDataUrl: note.anchor?.imageDataUrl || '', point: Boolean(note.anchor?.point), pointLabel: note.anchor?.pointLabel || '', pointContext: note.anchor?.pointContext || null }, executeStatus: note.execute?.jobId ? (note.execute.status || '已提交 · 见工作与待办') : '' }, { ...actions, onDraft: (id, text) => actions.onDraft?.(id, text, note), save, execute: (id, text) => actions.execute?.(note, text) });
   if(tag.refreshNote)tag.refreshNote(note);else tag.refreshNote=value=>{if(tag.acceptNoteProjection(value))note=value;};
   return tag;
 }

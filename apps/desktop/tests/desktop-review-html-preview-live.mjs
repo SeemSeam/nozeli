@@ -22,6 +22,7 @@ await fs.writeFile(path.join(fixture.project,'old.md'),deleted);
 await fs.copyFile(path.join(app,'tests/fixtures/tex/pipeline.png'),path.join(fixture.project,'old.png'));
 const originalPngHash=createHash('sha256').update(await fs.readFile(path.join(fixture.project,'old.png'))).digest('hex');
 const c=await Controller.open({storage:fixture.storage,projectId:fixture.a.id,runtimeRoot:fixture.runtimeRoot,contentRoot:fixture.project});let work,receipt,todo;
+let frozenFiles;
 try{
  work=await c.store.submit('审阅网页效果、源码和删除文件的真实交付物','Report-first delivered files and frozen diff',{name:'HTML成果与交付物Diff'});await c.store.activate(work.id);work=c.store.find(work.id);await c.execution.prepare(work.id);
  const directory=c.execution.directory(work.id);
@@ -30,17 +31,25 @@ try{
  await fs.writeFile(path.join(directory,'added.txt'),'NEW_FROZEN_DELIVERABLE\n');
  await fs.rm(path.join(directory,'old.md'));await fs.rm(path.join(directory,'old.png'));
  const job={id:'review-html-job',revision:work.revision},receiptId='review-html-result',files=[{relPath:'candidate.html'},{relPath:'candidate.js'},{relPath:'added.txt'}];
+ for(let i=6;i<=13;i++){
+  const relPath='supplement-'+String(i).padStart(2,'0')+'.txt';
+  await fs.writeFile(path.join(directory,relPath),'FROZEN '+relPath);files.push({relPath});
+ }
  await c.execution.publish(work,job,()=>true,async(manifest,candidate)=>{
   const binding={projectId:fixture.a.id,workId:work.id,revision:job.revision,jobId:job.id,receiptId,repo:manifest.repo,commonDir:manifest.commonDir,inputCommit:manifest.inputCommit,candidateCommit:candidate.commit};
   receipt=await c.store.publish(work.id,job.revision,'result',staticReport('报告仍是阅读主体；交付物在底部逐文件查看，并能打开输入→候选冻结Diff。'),receiptId,{jobId:job.id,files,retainCandidate:async()=>{
    const retained=await c.changes.capture(binding);return {...retained,rollback:()=>c.changes.discardUnpublished(retained.changeSetId,binding)};
   }});
   assert(receipt.changeSetId,'this exact publication must retain its own frozen change set');
-  await c.changes.list({changeSetId:receipt.changeSetId,expectedBinding:binding});
+  frozenFiles=await c.changes.list({changeSetId:receipt.changeSetId,expectedBinding:binding});
   return {changeSetId:receipt.changeSetId};
  },{receiptId,explicitFiles:files.map(file=>file.relPath)});
  await c.store.settle(work.id);todo=c.store.state.todos.find(t=>t.workId===work.id&&t.objectId===receipt.objectId&&t.kind==='result');assert(todo);
 }finally{await c.stop();}
+// Reopen an existing review without scheduling first-use inventory alongside it.
+const registered=await fixture.storage.requireRegistered(fixture.a.id);
+registered.semanticInitializationEligible=false;
+await fixture.storage.db.request(fixture.storage.catalog,'put',{collection:'instances',id:fixture.a.id,value:registered});
 let child,browser,shell,doc,review,observer,windowId,exit,log='';
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn,label,ms=30000){const deadline=Date.now()+ms;while(Date.now()<deadline){if(child&&(child.exitCode!==null||child.signalCode))throw Error('app exited '+log);const v=await fn();if(v)return v;await pause(60);}throw Error('Timeout '+label);}
@@ -63,6 +72,8 @@ async function appendixLink(action,relPath){
  const selector=await page.evaluate(({action,relPath})=>{
   const section=document.querySelector('[data-nozeli-report-endmatter]'),row=[...section.querySelectorAll('li')].find(node=>node.querySelector('.nozeli-end-path')?.textContent===relPath),link=row?.querySelector('[data-nozeli-endmatter-action="'+action+'"]');
   if(!link)return null;
+  if(action==='diff'&&!link.contains(row.querySelector('.nozeli-end-path')))throw Error('The filename itself must open the frozen Diff');
+  if(action==='diff'&&link.querySelector('span')?.innerText!==(relPath==='old.png'?'版本信息':'查看差异'))throw Error('Incorrect frozen action label for '+relPath);
   const url=new URL(link.href);if(url.origin!==location.origin||!/^\/__nozeli_report_end__\/[a-z0-9]+\/(file|diff)\/\d+$/.test(url.pathname))throw Error('appendix link must use the frozen guest nonce dispatcher');
   return '[data-nozeli-report-endmatter] a[href="'+CSS.escape(link.getAttribute('href'))+'"]';
  },{action,relPath});
@@ -94,13 +105,17 @@ try{
  observer=await MainObserver.connect(await until(()=>/Debugger listening on (ws:\/\/[^\s]+)/.exec(log)?.[1],'own main inspector'));
  windowId=await observer.evaluate(`(()=>{const {BaseWindow}=process.mainModule.require('electron'),w=BaseWindow.getAllWindows().find(x=>x.contentView.children.some(v=>v.webContents?.getURL().includes('index.html')))||BaseWindow.getAllWindows()[0];return '0x'+w.getNativeWindowHandle().readUInt32LE(0).toString(16);})()`);
  const before=(await call('managed.status',{projectId:fixture.a.id})).state;
+ assert.equal(before.jobs.some(job=>job.type==='project-initialization'),false);
  if(await shell.$eval('#toggle-sidebar',n=>n.getAttribute('aria-expanded')!=='true').catch(()=>false))await shell.click('#toggle-sidebar');
  await shell.waitForSelector('[data-managed-todo="'+todo.id+'"]',{visible:true});await shell.click('[data-managed-todo="'+todo.id+'"]');review=await active('report');await review.waitForSelector('.managed-review');
  await assertDiscussionClosed();await review.waitForSelector('.managed-report-body .isolated-status[data-state="ready"]');
+ await review.waitForSelector('.managed-review [data-review-action="accept"]',{visible:true});
  const actions=await review.$$eval('.managed-review button[data-review-action]',nodes=>nodes.filter(node=>node.getClientRects().length).map(node=>node.dataset.reviewAction));assert.deepEqual(actions.sort(),['accept','discard','open-discussion'],'report exposes exactly the three page-level review actions');
  await shot(review,'01-报告主体与三个审核动作-默认无原生讨论');report.checks.push('Actual Todo opens original report body with exactly discussion/accept/discard actions and no native discussion window');
  const initialAppendix=await appendixLink('file','candidate.html');await initialAppendix.page.$eval('[data-nozeli-report-endmatter]',node=>node.scrollIntoView({block:'start'}));
  const changes=await initialAppendix.page.$$eval('[data-nozeli-report-endmatter] .nozeli-end-files > li',rows=>rows.map(row=>({relPath:row.querySelector('.nozeli-end-path')?.textContent,change:row.dataset.nozeliEndmatterChange,label:row.querySelector('small')?.textContent.trim(),labelRendered:Boolean(row.querySelector('small')?.getClientRects().length)})));
+ assert.equal(changes.length,13,'all paths from the frozen publication, including removals');
+ assert(changes.some(row=>row.relPath==='supplement-13.txt'&&row.change==='added'));
  for(const [relPath,change] of [['added.txt','added'],['candidate.html','modified'],['candidate.js','modified'],['old.md','removed'],['old.png','removed']]){
   const row=changes.find(row=>row.relPath===relPath);assert(row,'appendix must include the exact publication path '+relPath);assert.equal(row.change,change,'appendix change type must come from this publication archive: '+relPath);assert(row.label&&row.labelRendered,'real change description must be rendered for '+relPath);
  }
@@ -112,22 +127,29 @@ try{
  await shot(doc,'03-从成果清单打开真实HTML并点击计算');report.checks.push('Footer file click opens real frozen candidate HTML/JS in native reader; actual script click works, not current same-name project HTML');
  await doc.click('#web-mode-source');await doc.waitForSelector('#text-host',{visible:true});await doc.evaluate(()=>window.__nozeliInput.insert('\n<p>UNSAVED_REVIEW_HTML</p>'));await doc.click('#web-mode-split');await doc.waitForSelector('#web-preview-pane .isolated-status[data-state="ready"]');guest=await preview();await guest.waitForFunction(()=>document.body.innerText.includes('UNSAVED_REVIEW_HTML'));await shot(doc,'04-人工未保存源码与原生预览');
  report.checks.push('Native source/split preview consumes unsaved human review buffer without adopting into project');
+ await returnReport();const diffAppendix=await appendixLink('diff','candidate.html');await diffAppendix.page.$eval('[data-nozeli-report-endmatter]',node=>node.scrollIntoView({block:'start'}));await shot(review,'05-报告正文附录冻结Diff路径');
+ for(const relPath of ['candidate.html','old.md','old.png','supplement-13.txt']){
+  await openAppendix('diff',relPath);const diff=await until(async()=>{for(const page of await browser.pages())if(await page.evaluate(relPath=>window.__workspaceScope?.kind==='diff'&&document.querySelector('.document-diff-title')?.textContent===relPath,relPath).catch(()=>false))return page;},'Diff '+relPath);
+  if(relPath==='old.png')await diff.waitForFunction(()=>document.querySelector('.document-diff-body')?.textContent.includes('二进制'));
+  else await diff.waitForFunction(()=>document.querySelector('.cm-mergeView'));
+  const target=await diff.evaluate(()=>window.__workspaceScope.viewState.target);
+  const file=frozenFiles.files.find(file=>file.path===relPath);assert(file);
+  assert.deepEqual(target,{projectId:fixture.a.id,changeSetId:receipt.changeSetId,fileId:file.fileId});
+  report.checks.push('Footer Diff opens frozen input→candidate '+relPath+(relPath==='old.png'?' with truthful binary explanation':''));await shot(diff,'06-冻结Diff-'+relPath.replaceAll('.','-'));
+  await returnReport();
+ }
  for(const relPath of ['old.md','old.png']){
   await returnReport();await openAppendix('file',relPath);doc=await active('document',relPath);
   assert.equal(await doc.evaluate(()=>window.__workspaceScope.documentSource.type),'review-version');assert.equal(await doc.evaluate(()=>window.__workspaceScope.documentSource.version.kind),'baseline');
-  const baselineSource=await doc.evaluate(()=>({projectId:window.__workspaceScope.projectId,...window.__workspaceScope.documentSource}));assert.equal(baselineSource.projectId,fixture.a.id);assert.equal(baselineSource.workId,work.id);assert.equal(baselineSource.objectId,receipt.objectId);
+  const {projectId:baselineProjectId,documentSource:baselineSource}=await doc.evaluate(()=>({projectId:window.__workspaceScope.projectId,documentSource:window.__workspaceScope.documentSource}));
+  assert.equal(baselineProjectId,fixture.a.id);assert.equal(baselineSource.workId,work.id);assert.equal(baselineSource.objectId,receipt.objectId);
   if(relPath==='old.md')await doc.waitForFunction(text=>window.__nozeliInput?.text()===text,{},deleted);
-  else {await doc.waitForFunction(()=>[...document.querySelectorAll('#image-host img')].some(image=>image.complete&&image.naturalWidth>0));const frozen=await call('file.read',{projectId:fixture.a.id,relPath,documentSource:baselineSource},doc);assert.equal(frozen.digest,originalPngHash,'image reader consumes exact retained baseline bytes');}
+  else {
+   await doc.waitForFunction(()=>[...document.querySelectorAll('#image-host .image-page canvas')].some(canvas=>canvas.checkVisibility()&&canvas.width>0&&canvas.height>0));
+   const frozen=await call('file.read',{projectId:fixture.a.id,relPath,documentSource:baselineSource},doc);
+   assert.equal(frozen.digest,originalPngHash,'image reader consumes exact retained baseline bytes');
+  }
   await shot(doc,(relPath==='old.png'?'04b-删除图片冻结基线-':'04b-删除交付物原生基线浏览-')+relPath.replaceAll('.','-'));report.checks.push(relPath==='old.png'?'Deleted image renders its exact frozen baseline without reading a candidate replacement':'Deleted text opens the retained frozen baseline in the actual native reader, not a missing candidate or current file');
- }
- await returnReport();const diffAppendix=await appendixLink('diff','candidate.html');await diffAppendix.page.$eval('[data-nozeli-report-endmatter]',node=>node.scrollIntoView({block:'start'}));await shot(review,'05-报告正文附录冻结Diff路径');
- for(const relPath of ['candidate.html','old.md','old.png']){
-  await openAppendix('diff',relPath);const diff=await active('diff',relPath);await diff.waitForFunction(path=>document.querySelector('.document-diff-title')?.textContent.includes(path),{},relPath);
-  if(relPath==='old.png')await diff.waitForFunction(()=>document.querySelector('.document-diff-body')?.textContent.includes('二进制'));
-  else await diff.waitForFunction(()=>document.querySelector('.cm-mergeView'));
-  const surface=await diff.evaluate(()=>({scope:window.__workspaceScope,text:document.body.innerText}));assert.equal(surface.scope.projectId,fixture.a.id);assert.equal(surface.scope.viewState.target.workId,work.id);assert.equal(surface.scope.viewState.target.objectId,receipt.objectId);assert.equal(surface.scope.viewState.target.relPath,relPath);
-  report.checks.push('Footer Diff opens frozen input→candidate '+relPath+(relPath==='old.png'?' with truthful binary explanation':''));await shot(diff,'06-冻结Diff-'+relPath.replaceAll('.','-'));
-  await returnReport();
  }
  assert.equal(await fs.readFile(path.join(fixture.project,'candidate.html'),'utf8'),original);assert.equal(await fs.readFile(path.join(fixture.project,'candidate.js'),'utf8'),'document.body.dataset.source="WRONG_PROJECT"');assert.equal(await fs.readFile(path.join(fixture.project,'old.md'),'utf8'),deleted);assert.equal(createHash('sha256').update(await fs.readFile(path.join(fixture.project,'old.png'))).digest('hex'),originalPngHash);
  await assert.rejects(fs.stat(path.join(fixture.project,'added.txt')),{code:'ENOENT'},'browsing the newly added frozen deliverable must not add it to the live project');

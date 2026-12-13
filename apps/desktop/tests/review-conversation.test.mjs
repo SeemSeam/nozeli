@@ -34,8 +34,253 @@ async function fixture(t){
   t.after(async()=>{if(!c.store.closed)await c.stop().catch(()=>{});await fs.rm(root,{recursive:true,force:true});});
   const w=c.store.find(submitted.id);
   const receipt=c.store.state.receipts.find(r=>r.kind==='result'&&r.workId===w.id);
-  return {c,w,receipt,objectId:receipt.objectId};
+  return {c,w,receipt,objectId:receipt.objectId,content,runtimeRoot:path.join(root,'runtime')};
 }
+
+test('review discussion accepts new input after the original execution effects were explicitly reviewed',async t=>{
+  const {c,w,objectId}=await fixture(t);
+  const job={id:'failed-input',type:'initial',target:w.id,revision:1,status:'failed',chatFault:'CHAT_EFFECT_UNKNOWN'};
+  const todo={id:'checked-effects',kind:'recovery',workId:w.id,sourceJobId:job.id,revision:1,status:'resolved'};
+  const resolution={accepted:true,status:'effects-reviewed',automaticReplay:false,workId:w.id,todoId:todo.id,revision:1,sourceJob:job.id};
+  await c.store.mutate(()=>{
+    c.store.state.jobs.push(job);
+    c.store.state.todos.push({...todo,resolution:{...resolution,sourceJob:'different-job'}});
+  });
+  const blocked=await c.reviewDiscussionRead({objectId});
+  assert.equal(blocked.canSend,false);
+  assert.ok(blocked.reasons.includes('CHAT_EFFECT_UNKNOWN'));
+  await c.store.mutate(()=>{c.store.state.todos.find(row=>row.id===todo.id).resolution=resolution;});
+  const ready=await c.reviewDiscussionRead({objectId});
+  assert.equal(ready.canSend,true,JSON.stringify(ready.reasons));
+  assert.equal(c.store.state.jobs.find(row=>row.id===job.id).status,'failed');
+  await c.store.mutate(()=>{
+    w.threadId='review-recovery-thread';
+    const row=c.store.state.todos.find(row=>row.id===todo.id);
+    row.status='open';
+    delete row.resolution;
+  });
+  const projectId=c.store.projectId;
+  const identity={projectId,workId:w.id,todoId:todo.id,revision:1,sourceJob:job.id};
+  assert.equal((await c.resolveOpenTodo('recovery',{...identity,requestKey:'inspect-recovery'})).status,'inspection-required');
+  assert.equal((await c.reviewDiscussionRead({objectId})).canSend,false);
+  const confirmation={...identity,confirmEffects:true,requestKey:'confirm-recovery'};
+  await assert.rejects(c.resolveOpenTodo('recovery',{...confirmation,requestKey:'inspect-recovery'}),/collision/);
+  assert.equal((await c.resolveOpenTodo('recovery',{...confirmation,sourceJob:'report-job',requestKey:'wrong-recovery-source'})).accepted,false);
+  assert.equal(c.store.state.todos.find(row=>row.id===todo.id).status,'open');
+  assert.equal((await c.resolveOpenTodo('recovery',confirmation)).status,'effects-reviewed');
+  assert.equal((await c.resolveOpenTodo('recovery',confirmation)).status,'effects-reviewed');
+  assert.equal((await c.reviewDiscussionRead({objectId})).canSend,true);
+  const {reviewVersion}=await c.reviewRead({objectId});
+  const send={workId:w.id,objectId,reviewVersion,text:'Review the new abstract.',requestKey:'new-review-message',lane:'next'};
+  const result=await c.reviewDiscussionSend(send);
+  assert.equal(result.accepted,true);
+  assert.equal((await c.reviewDiscussionSend(send)).jobId,result.jobId);
+  assert.equal(c.store.state.jobs.filter(row=>row.text===send.text).length,1);
+  assert.equal(c.store.state.jobs.find(row=>row.id===job.id).status,'failed');
+});
+
+test('maintenance holds execution but accepts a durable report message exactly once',async t=>{
+  const {c,w,objectId}=await fixture(t);
+  const {reviewVersion}=await c.reviewRead({objectId});
+  await c.store.mutate(()=>{
+    w.status='paused';w.maintenance={bugId:'maintenance',status:'needs-version-fix'};
+    c.store.state.jobs.push({id:'unconfirmed',target:w.id,revision:w.revision,status:'failed',chatFault:'CHAT_EFFECT_UNKNOWN',promptStartedAt:1});
+  });
+  const blocked=await c.reviewDiscussionRead({objectId});
+  assert.equal(blocked.canSend,false);
+  assert.equal(blocked.canQueue,true);
+  const send={workId:w.id,objectId,reviewVersion,text:'Keep this until the work resumes.',requestKey:'held-report-message'};
+  await assert.rejects(c.reviewDiscussionSend({...send,lane:'next'}),{code:'HOST_MAINTENANCE'});
+  const result=await c.reviewDiscussionSend({...send,lane:'normal'});
+  assert.equal((await c.reviewDiscussionSend({...send,lane:'normal'})).jobId,result.jobId);
+  const queued=await c.reviewDiscussionRead({objectId});
+  assert.equal(queued.canDispatch,false);
+  assert.deepEqual(queued.queueItems.map(item=>item.id),[result.jobId]);
+  assert.equal(c.store.state.jobs.find(job=>job.id===result.jobId).promptStartedAt,null);
+});
+
+test('cold open releases only an old model gate with proof of non-dispatch',async t=>{
+  const {c,w,objectId,content,runtimeRoot}=await fixture(t);
+  const failure={id:'model-gate',target:w.id,revision:w.revision,type:'manual',status:'failed',chatFault:'CHAT_EFFECT_UNKNOWN',promptStartedAt:1,errorCode:'MODEL_APPLY_UNKNOWN',maintenanceFault:{code:'MODEL_APPLY_UNKNOWN'},maintenanceBugId:'old-model-gate'};
+  await c.store.mutate(()=>{c.store.state.limit=2;});
+  const admitted=await c.store.submit('独立的已准入工作','second worker');
+  await c.store.activate(admitted.id);
+  await c.store.mutate(()=>{
+    w.status='paused';w.maintenance={bugId:failure.maintenanceBugId,status:'needs-version-fix'};
+    c.store.state.jobs.push(failure);
+    const other=c.store.find(admitted.id);
+    other.status='paused';other.maintenance={bugId:'admitted-bug',status:'needs-version-fix'};
+    c.store.state.jobs.push({...failure,id:'admitted-job',target:other.id,revision:other.revision,maintenanceBugId:'admitted-bug',collabAttempts:[{kind:'prompt',everAdmitted:true}]});
+  });
+  await c.stop();
+  const restored=await openTestController({contentRoot:content,runtimeRoot});
+  restored.kick=()=>{};
+  try{
+  const discussion=await restored.reviewDiscussionRead({objectId});
+  assert.equal(discussion.canSend,true,JSON.stringify(discussion.reasons));
+  const {reviewVersion}=await restored.reviewRead({objectId});
+  const sent=await restored.reviewDiscussionSend({workId:w.id,objectId,reviewVersion,text:'New input after model selection.',requestKey:'new-input-after-restart',lane:'next'});
+  assert.equal(sent.accepted,true);
+  const original=restored.store.state.jobs.find(job=>job.id===failure.id);
+  assert.equal(original.status,'failed');assert.equal(original.promptStartedAt,null);
+  assert.equal(restored.store.find(admitted.id).maintenance.bugId,'admitted-bug');
+  assert.equal(restored.store.state.jobs.find(job=>job.id==='admitted-job').chatFault,'CHAT_EFFECT_UNKNOWN');
+  }finally{await restored.stop();}
+});
+
+test('Worker discussion accepts input with an open scope decision while report operations remain gated',async t=>{
+  const {c,w,objectId}=await fixture(t);
+  const {reviewVersion}=await c.reviewRead({objectId});
+  await c.store.mutate(()=>{
+    w.status='paused';
+    w.deviation={id:'pending-decision',revision:w.revision,status:'pending',todoId:'scope-todo'};
+    c.store.state.todos.push({id:'scope-todo',kind:'deviation',workId:w.id,revision:w.revision,status:'open'});
+  });
+  const message={workId:w.id,revision:w.revision,text:'先解释选项，等我决定。',requestKey:'discuss-pending-scope',lane:'next'};
+  const projection=await c.workChatRead({workId:w.id});
+  assert.equal(projection.canSend,true,JSON.stringify(projection.reasons));
+  assert.equal(projection.discussionOnly,true);
+  await assert.rejects(c.reviewDiscussionSend({...message,objectId,reviewVersion,applyDrafts:true}),{code:'WORK_DEVIATION_HELD'});
+  await assert.rejects(c.workChatSend({...message,importedSkill:{id:'external',version:1}}),{code:'WORK_DISCUSSION_ONLY'});
+  const receipt=await c.workChatSend(message);
+  assert.equal(receipt.accepted,true);
+  assert.equal((await c.workChatSend(message)).jobId,receipt.jobId);
+  let options,refusal;
+  c.session=async target=>({threadId:'scope-thread',prompt:async(text,params)=>{
+    if(target===w.id){options=params;refusal=await c.handleTool(target,{tool:'nozeli_publish',arguments:{}});}
+    return {text:'仅说明选项',threadId:'scope-thread'};
+  }});
+  await c.pump();await c.running.get(w.id);
+  assert.equal(options.restrictedMode,'worker-discussion');assert.deepEqual(options.tools,[]);
+  assert.equal(refusal.error.code,'WORK_DISCUSSION_ONLY');
+  assert.equal(c.store.state.jobs.find(row=>row.id===receipt.jobId).status,'completed');
+  assert.equal(c.store.find(w.id).status,'paused');assert.equal(c.store.find(w.id).revision,message.revision);
+  assert.equal(c.store.find(w.id).deviation.status,'pending');
+  assert.equal(c.store.find(w.id).result.objectId,objectId);
+  assert.equal(await fs.readFile(path.join(c.execution.directory(w.id),'reading.md'),'utf8'),CANDIDATE_MD);
+  assert.equal(c.store.state.todos.find(todo=>todo.id==='scope-todo').status,'open');
+  assert.equal(w.result.objectId,objectId);
+});
+
+test('a new instruction after a stopped failed Worker opens a fresh iteration round',async t=>{
+  const {c,w,objectId}=await fixture(t);
+  const revision=w.revision;
+  let prompts=0;
+  c.session=async target=>({threadId:'original-worker-thread',prompt:async(text,options)=>{
+    if(target!==w.id)return {text:'',threadId:'resident-thread'};
+    prompts++;
+    assert.match(text,/继续修改/);
+    assert.equal(options.restrictedMode,undefined,'the new round is an ordinary Worker turn, not a restricted discussion');
+    return {text:'原 Worker 已回复',threadId:'original-worker-thread'};
+  }});
+  await c.store.mutate(()=>{
+    w.status='paused';w.threadId='original-worker-thread';
+    c.store.state.jobs.push({id:'failed-provider',target:w.id,revision,status:'failed',chatFault:'CHAT_EFFECT_UNKNOWN',nativeStopConfirmed:false});
+    c.store.state.todos.push({id:'effects-todo',kind:'recovery',workId:w.id,sourceJobId:'failed-provider',revision,status:'open'});
+  });
+  const before=await c.workChatRead({workId:w.id});
+  assert.deepEqual(before.reasons,['CHAT_EFFECT_UNKNOWN']);
+  assert.equal(before.canSubmit,true);assert.equal(before.discussionOnly,false);
+  const receipt=await c.workChatSend({workId:w.id,revision,text:'继续修改',requestKey:'follow-failed-provider',lane:'next'});
+  await c.pump();assert.equal(prompts,0,'an unconfirmed native stop holds the new round');
+  assert.equal(c.store.state.todos.find(todo=>todo.id==='effects-todo').status,'open');
+  await c.store.mutate(()=>{delete c.store.state.jobs.find(row=>row.id==='failed-provider').nativeStopConfirmed;});
+  await c.pump();await c.running.get(w.id);
+  assert.equal(prompts,1);
+  assert.equal(c.store.state.jobs.find(row=>row.id===receipt.jobId).status,'completed');
+  assert.equal(c.store.state.jobs.find(row=>row.id==='failed-provider').status,'failed','the failed input is never replayed');
+  const todo=c.store.state.todos.find(row=>row.id==='effects-todo');
+  assert.equal(todo.status,'resolved');assert.equal(todo.resolution.supersededByNewInput,receipt.jobId);
+  assert.equal(c.store.find(w.id).restartRecovery,undefined);
+  assert.equal(c.store.find(w.id).revision,revision);
+  assert.equal(c.store.find(w.id).result.objectId,objectId);
+  assert.equal(c.store.find(w.id).status,'review');
+  const after=await c.workChatRead({workId:w.id});
+  assert.deepEqual(after.reasons,[]);assert.equal(after.fault,null);assert.equal(after.discussionOnly,false);
+  // The failed turn stays on record: acceptance needs a newly published round.
+  assert.equal((await c.reviewRead({objectId})).capabilities.canAccept,false);
+  const second=await c.workChatSend({workId:w.id,revision,text:'再继续修改',requestKey:'second-after-provider',lane:'next'});
+  await c.pump();await c.running.get(w.id);
+  assert.equal(prompts,2);
+  assert.equal(c.store.state.jobs.find(row=>row.id===second.jobId).status,'completed');
+  assert.equal(c.store.find(w.id).status,'review');
+});
+
+test('Worker discussion queued after a failed turn is retractable and never replays the failed input',async t=>{
+  const {c,w}=await fixture(t);
+  await c.store.mutate(()=>{
+    w.status='paused';
+    c.store.state.jobs.push({id:'failed-provider',target:w.id,revision:w.revision,status:'failed',chatFault:'CHAT_EFFECT_UNKNOWN',nativeStopConfirmed:false});
+    w.threadId='original-worker-thread';
+    c.store.state.todos.push({id:'effects-todo',kind:'recovery',workId:w.id,sourceJobId:'failed-provider',revision:w.revision,status:'open'});
+  });
+  const receipt=await c.workChatSend({workId:w.id,revision:w.revision,text:'解释一下',requestKey:'queue-after-failed-turn',lane:'normal'});
+  const read=await c.workChatRead({workId:w.id});
+  assert.equal(read.queueItems[0].id,receipt.jobId);assert.equal(read.recoveryTodo.todoId,'effects-todo');
+  // Normal-lane input stays queued and retractable while the failed turn is open.
+  assert.equal(c.store.state.jobs.find(row=>row.id===receipt.jobId).status,'queued');
+  assert.equal(c.store.state.jobs.find(row=>row.id==='failed-provider').status,'failed');
+  assert.equal(c.store.state.todos.find(todo=>todo.id==='effects-todo').status,'open');
+});
+
+test('stacked failed turns never block the next Worker round and are superseded together',async t=>{
+  const {c,w}=await fixture(t);
+  let prompts=0;
+  c.session=async target=>({threadId:'original-worker-thread',prompt:async()=>{if(target!==w.id)return {text:'',threadId:'resident-thread'};prompts++;return {text:'reply',threadId:'original-worker-thread'};}});
+  await c.store.mutate(()=>{
+    w.status='paused';w.threadId='original-worker-thread';
+    c.store.state.jobs.push(
+      {id:'failed-older',target:w.id,revision:w.revision,status:'failed',chatFault:'CHAT_EFFECT_UNKNOWN',nativeStopConfirmed:true},
+      {id:'failed-latest',target:w.id,revision:w.revision,status:'failed',chatFault:'CHAT_EFFECT_UNKNOWN',nativeStopConfirmed:true});
+    // Only the older failure left an open review item, as in a real stack.
+    c.store.state.todos.push({id:'older-todo',kind:'recovery',workId:w.id,sourceJobId:'failed-older',revision:w.revision,status:'open'});
+  });
+  const before=await c.workChatRead({workId:w.id});
+  assert.equal(before.canSend,true,JSON.stringify(before.reasons));
+  assert.equal(before.recoveryTodo.todoId,'older-todo');
+  const receipt=await c.workChatSend({workId:w.id,revision:w.revision,text:'继续',requestKey:'after-stacked-failures',lane:'next'});
+  await c.store.mutate(()=>{c.store.state.jobs.find(j=>j.id==='failed-older').nativeStopConfirmed=false;});
+  await c.pump();assert.equal(prompts,0);
+  assert.equal(c.store.state.todos.find(row=>row.id==='older-todo').status,'open');
+  await c.store.mutate(()=>{c.store.state.jobs.find(j=>j.id==='failed-older').nativeStopConfirmed=true;});
+  await c.pump();await c.running.get(w.id);
+  assert.equal(prompts,1);
+  assert.equal(c.store.state.jobs.find(row=>row.id==='failed-older').chatFaultReleasedBy,receipt.jobId);
+  assert.equal(c.store.state.jobs.find(row=>row.id==='failed-latest').chatFaultReleasedBy,receipt.jobId);
+  assert.equal(c.store.state.todos.find(row=>row.id==='older-todo').status,'resolved');
+  const after=await c.workChatRead({workId:w.id});
+  assert.deepEqual(after.reasons,[]);assert.equal(after.recoveryTodo,null);
+  // An unrelated recovery decision still holds the thread.
+  await c.store.mutate(()=>{c.store.state.todos.push({id:'foreign-todo',kind:'recovery',workId:w.id,sourceJobId:'another-job',revision:w.revision,status:'open'});});
+  const held=await c.workChatRead({workId:w.id});
+  assert.ok(held.reasons.includes('RECOVERY_REQUIRED'));assert.equal(held.canSend,false);
+});
+
+test('closure review cannot be resolved by effects confirmation or new input',async t=>{
+  const {c,w}=await fixture(t);
+  await c.store.mutate(()=>{
+    w.threadId='existing-worker';w.status='paused';
+    c.store.state.jobs.push({id:'closure-failure',target:w.id,revision:w.revision,status:'failed',chatFault:'CHAT_EFFECT_UNKNOWN',nativeStopConfirmed:true});
+    c.store.state.todos.push({id:'closure-todo',kind:'recovery',origin:'closure-review',workId:w.id,revision:w.revision,sourceJobId:'closure-failure',status:'open'});
+  });
+  const result=await c.resolveOpenTodo('recovery',{projectId:c.store.projectId,workId:w.id,revision:w.revision,todoId:'closure-todo',sourceJob:'closure-failure',requestKey:'closure-effects',confirmEffects:true});
+  assert.equal(result.error.code,'REVIEW_APPROVAL_REQUIRED');
+  await assert.rejects(c.workChatSend({workId:w.id,revision:w.revision,text:'继续',requestKey:'closure-supplement',lane:'next'}),{code:'RECOVERY_REQUIRED'});
+  assert.equal(c.store.state.todos.find(t=>t.id==='closure-todo').status,'open');
+});
+
+test('task supplement cannot follow a changed draft version or authorize its handback',async t=>{
+  const {c,w,objectId}=await fixture(t);
+  const sent=await c.workChatSend({workId:w.id,revision:w.revision,text:'Discuss this draft',requestKey:'task-version-guard',lane:'next'});
+  await c.reviewSave({objectId,relPath:'reading.md',text:'# New manual version\n',expectedDraftRevision:0});
+  await c.pump();await c.running.get(w.id);
+  const dto=await c.workChatRead({workId:w.id});
+  assert.equal(dto.queueItems[0].bindingStale,true);assert.equal(dto.canHandBackDrafts,false);
+  assert.equal(c.store.state.messages.some(m=>m.jobId===sent.jobId),false);
+  assert.equal(c.store.state.jobs.find(j=>j.id===sent.jobId).promptStartedAt,null);
+  await c.chatControl({workId:w.id,revision:w.revision,queueId:sent.jobId},{work:true});
+  assert.equal(c.store.state.jobs.find(j=>j.id===sent.jobId).status,'cancelled');
+});
 
 test('discussion task state exposes exact lineage and no other Work or provider secrets',async t=>{
   const {c,w,objectId}=await fixture(t);

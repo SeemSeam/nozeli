@@ -26,7 +26,7 @@ export function renderWorkOverview({
   onReport,
   onControl,
   onEnd,
-  onProgress,
+  progressSection,
   requiredSection,
   technicalSections = [],
   phase = null,
@@ -65,7 +65,7 @@ export function renderWorkOverview({
   let explanation;
   if (historical) {
     resultTitle = '保留了历史报告';
-    explanation = `第 ${publication.revision} 版报告早于当前第 ${work.revision} 版，不是本轮最终交付。`;
+    explanation = `这份报告来自较早的任务修订（${publication.revision}，当前为 ${work.revision}），不是本轮最终交付。`;
     if (ended) explanation += '本轮没有最终报告。';
   } else if (hasReport) {
     resultTitle = ended ? '成果报告已保留' : currentReport ? '成果已就绪' : '已有报告可查看';
@@ -73,7 +73,11 @@ export function renderWorkOverview({
       ? work.outcome === 'accept' && !incompleteClosure ? '成果已采用，原报告仍可随时查看。' : work.outcome === 'discard' ? '任务已结束，未采用这份成果；报告仍可查看。' : '任务已结束，可查看此前保存的原报告。'
       : work.status === 'review'
         ? '打开报告查看结论与产出，再决定采用或继续修改。'
-        : '已保存的报告可以查看，任务仍在处理中。';
+        : incompleteClosure
+          ? '收尾期间仍可查看已保存的报告。'
+          : work.status === 'paused' || work.manualControl?.pause != null
+            ? '仍可查看已保存的报告，后续执行已暂停。'
+            : '已保存的报告可以查看，任务仍在处理中。';
     if (!knownRevision) explanation += '报告与当前任务的版本关系尚未确认。';
   } else {
     resultTitle = ended ? '没有最终报告' : '尚无成果报告';
@@ -155,15 +159,17 @@ export function renderWorkOverview({
   }
 
   const actions = make('div', 'managed-work-overview-actions');
-  // 有可用当前报告时主动作是查看报告；失败／未交付时主动作是查看进展。
-  if (typeof onProgress === 'function') actions.append(button('查看保留进展', onProgress, 'workRetainedProgress', !hasReport || historical));
+  if (progressSection) {
+    progressSection.classList.add('managed-work-overview-progress');
+    root.append(progressSection);
+  }
 
   if (typeof onControl === 'function') actions.append(button('执行控制…', onControl, 'workControlDetails'));
   if (typeof onEnd === 'function') actions.append(button(work.status === 'queued' ? '取消排队…' : '结束任务…', onEnd, 'managedWorkEnd'));
   if (actions.childNodes.length) root.append(actions);
 
   if (typeof work.request === 'string' && work.request.trim()) {
-    const longRequest = work.request.length > 180 || work.request.split('\n').length > 3;
+    const longRequest = Boolean(progressSection) || work.request.length > 180 || work.request.split('\n').length > 3;
     const request = make(longRequest ? 'details' : 'section', 'managed-work-overview-request');
     request.append(make(longRequest ? 'summary' : 'h4', '', '原始任务'));
     request.append(make('p', 'managed-work-overview-request-text', work.request));

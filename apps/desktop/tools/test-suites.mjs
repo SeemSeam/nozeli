@@ -209,7 +209,7 @@ const SUITES = {
     preflight: [nodeVersionCheck, windowsNativeBuildCheck, windowsProcessBuildCheck],
   },
   'windows-manual-install': {
-    description: 'Native immutable candidate and explicit isolated install/upgrade/rollback state, exact CAS winners and retained profiles; automatic updater remains unsupported',
+    description: 'Native immutable candidate and explicit isolated install/upgrade/rollback state, exact CAS winners, retained profiles and migration into the native updater',
     files: ['windows-package-install.test.mjs','windows-launcher-verification.test.mjs'],
     runner: 'node-test',
     preflight: [nodeVersionCheck, windowsNativeBuildCheck],
@@ -259,6 +259,12 @@ const SUITES = {
   unit: {
     description: 'pure logic, plain Node, no fs writes / subprocesses / GUI / credentials',
     files: [
+      'annotation-navigation.test.mjs',
+      'conversation-composer-history.test.mjs',
+      'project-search-view-state.test.mjs',
+      'reading-position.test.mjs',
+      'store-imports-ui.test.mjs',
+      'tex-section-diff.test.mjs',
       'app-menu.test.mjs',
       'admin-agent-ui.test.mjs',
       'admin-operations.test.mjs',
@@ -367,6 +373,7 @@ const SUITES = {
   integration: {
     description: 'real temp files / Git / storage under plain Node; isolated mkdtemp roots; no GUI, no model provider',
     files: [
+      'tex-comparison.test.mjs',
       'acceptance-request-control.test.mjs',
       'admin-agent.test.mjs',
       'admin-maintenance.test.mjs',
@@ -578,6 +585,8 @@ const SUITES = {
     description: 'lightweight CI smoke: actual Electron no-model startup, synthetic project registration, file browse, native edit, clean close, cold-restart persistence (headless by default, Xvfb compatible)',
     files: [
       'desktop-ci-smoke.mjs',
+      'diff-selection-discussion.test.mjs',
+      'settings-shell-interaction.test.mjs',
       'desktop-project-search-live.mjs',
       'desktop-ppt-pending-text-live.mjs',
       'renderer-projection-coalescing.test.mjs',

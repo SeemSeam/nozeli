@@ -86,8 +86,11 @@ try {
   await storeAction('analyze');
   await shell.waitForSelector(`${DIALOG} [data-import-candidate]`, {visible: true});
   await harness.capture(shell, 'lesson-analysis-proposal', {candidateId});
-  await shell.click(`${DIALOG} details summary`);
-  assert.match(await dialogText(),/先用一句话概括材料/);
+  const preview = `${DIALOG} fieldset:has(> label > [data-import-candidate]) > details`;
+  const summaries = await shell.$$(`${preview} > summary`);
+  assert.equal(summaries.length, 2, 'both the original and proposed text can be inspected');
+  for (const summary of summaries) await summary.click();
+  for (const text of await shell.$$eval(`${preview} > pre`, nodes => nodes.map(node => node.innerText))) assert.match(text,/先用一句话概括材料/);
 
   // Install is explicit and separate from the project enable: grant the role, do
   // not check "同时为当前项目启用", and install.

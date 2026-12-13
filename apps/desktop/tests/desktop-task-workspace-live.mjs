@@ -15,6 +15,7 @@ import {serve} from './pi-provider.fixture.mjs';
 import {staticReport} from './static-report.fixture.mjs';
 import {MainObserver} from './post-install-startup-recovery-fixture.mjs';
 import {installShutdownDiagnostics,ownedProcessTree,reclaimOwnedProcesses} from './task-workspace-shutdown.fixture.mjs';
+import {createQueueScenario} from './queue-workflow.fixture.mjs';
 
 const app=path.resolve(import.meta.dirname,'..'),out=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'nozeli-task-workspace-'));
 const project=path.join(out,'project'),home=path.join(out,'home'),config=path.join(out,'config'),profile=path.join(config,'desktop');
@@ -27,7 +28,9 @@ const seed=new DesktopHost(profile),projectId=(await seed.registerDirectory(proj
 const registered=await seed.storage.requireRegistered(projectId);registered.semanticInitializationEligible=false;await seed.storage.db.request(seed.storage.catalog,'put',{collection:'instances',id:projectId,value:registered});await seed.storage.db.close();
 let phase=null,releaseLong;
 const phases=[];
+const queue=process.argv.includes('--queue-only')?createQueueScenario():null;
 const provider=await serve(async request=>{
+ if(queue)return queue.respond(request);
  const tools=request.tools?.map(t=>t.function?.name||t.name)||[];
  assert(phase,'No model request is permitted outside explicit user submission');phases.push(phase);
  if(tools.includes('nozeli_dispatch'))return {id:'dispatch-'+phase,tool:'nozeli_dispatch',args:{name:phase,brief:'Create '+phase+'.txt in the isolated execution worktree and publish its static report.'}};
@@ -42,6 +45,7 @@ const provider=await serve(async request=>{
 const port=await new Promise(resolve=>{const s=net.createServer();s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});});
 const env={...process.env};for(const key of Object.keys(env))if(key!=='XAUTHORITY'&&(/^(NOZELI_|CCB_|CODEX_|OMP_|PI_)/.test(key)||/AUTH|TOKEN|SECRET|PASSWORD|CREDENTIAL|API_?KEY|PRIVATE_?KEY/i.test(key)||['NODE_OPTIONS','ELECTRON_RUN_AS_NODE'].includes(key)))delete env[key];
 Object.assign(env,{HOME:home,NOZELI_CONFIG_ROOT:config,NOZELI_USER_DATA:profile,NOZELI_TEST_INSTANCE:'1',NOZELI_DEBUG_PORT:String(port),NOZELI_HIDDEN:'0',NOZELI_SHOT_DIR:out});
+if(process.env.NOZELI_PI_NODE)env.NOZELI_PI_NODE=process.env.NOZELI_PI_NODE;
 const report={ok:false,out,binary:process.env.NOZELI_TEST_BINARY||null,checks:[],screenshots:[],matrix:[],scope:(process.env.NOZELI_TEST_BINARY?'Actual packaged app and bundled Pi':'Source Electron and private Pi')+', local scripted HTTP, real Git/files. Synthetic isolated project/profile only; host fixture setup uses repository classes. No paid model, business acceptance decision, or webpage backend stub.'};
 let child,exit,browser,shell,chat,processPage,observer,log='';const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function until(fn,label,ms=90000){const end=Date.now()+ms;while(Date.now()<end){if(provider.errors.length)throw provider.errors[0];if(child?.exitCode!=null)throw Error('App exited: '+log);const v=await fn();if(v)return v;await pause(60);}throw Error('Timeout: '+label);}
@@ -81,6 +85,17 @@ async function closeNormally(){
 async function boardsVisible(){assert.equal(await shell.evaluate(()=>{const body=document.querySelector('#sidebar-body');return !body.dataset.taskWorkspace&&!body.querySelector('[data-task-process]')&&['.inbox-panel','.workflow-panel'].every(selector=>{const node=body.querySelector(selector);return node&&!node.hidden&&node.checkVisibility();});}),true,'native task pane never replaces either right status board');}
 try{
  await launch();await call('config.initialize',{mode:'independent'});await call('settings.providers.save',{operation:'create',provider:'task-local',baseUrl:provider.url,api:'openai-completions',models:[{id:'scripted'}],credential:{action:'replace',value:'local-nonsecret'}});await call('settings.models.save',Object.fromEntries(['frontdesk','orchestrator','worker'].map(role=>[role,{model:{mode:'explicit',selector:'task-local/scripted'},thinking:{mode:'native-default'}}])));await openChat();await call('managed.enable',{projectId});
+ if(queue){
+  const restart=async()=>{
+   await closeNormally();log='';await launch();await openChat();
+   await call('managed.connect',{projectId});
+   await until(async()=>(await call('managed.status',{projectId})).ready,'cold queue controller ready',20000);
+  };
+  report.queue=await queue.run({projectId,project,call,state,until,submit,restart,requestCount:()=>provider.requests.filter(row=>!row.listing).length});
+  assert.equal(await git('rev-parse','HEAD'),sourceCommit);
+  report.checks.push('Two native Workers occupy both slots and a third Work waits without a Worker job or worktree. Cold restart preserves the queued input and both pending reports without replay. Discard releases one slot, then the original queued Work runs once and publishes one isolated result.');
+  await closeNormally();report.ok=true;
+ }else{
  await call('settings.agents.save',{projectId,projectLimit:4,globalLimit:6});
  phase='TASK_A';await submit('TASK_A: create the first independent task and retain its report pending review.',true);const a=await review('TASK_A');phase=null;
  await chat.waitForSelector(card(a.id)+' [data-task-toggle]');
@@ -145,8 +160,10 @@ try{
  for(const theme of ['light','dark'])for(const width of [1280,390,320]){await call('settings.appearance.save',{theme,palette:'sage',font:'system',size:14});await call('session.resize',{width,height:800});await shell.emulateMediaFeatures([{name:'prefers-reduced-motion',value:'reduce'}]);await chat.emulateMediaFeatures([{name:'prefers-reduced-motion',value:'reduce'}]);await shell.waitForFunction(width=>innerWidth===width,{},width);assert.equal(await shell.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);assert.equal(await chat.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);report.matrix.push({theme,width,reducedMotion:true});await shot(theme+'-'+width);await shot(theme+'-'+width+'-conversation',chat);}
  await call('session.resize',{width:1280,height:800});await observer.evaluate(`(()=>{for(const wc of process.mainModule.require('electron').webContents.getAllWebContents())wc.setZoomFactor(2);return true;})()`);await chat.$eval(card(a.id),n=>n.scrollIntoView({block:'start'}));await chat.waitForFunction(selector=>{const n=document.querySelector(selector),r=n?.getBoundingClientRect();return r&&r.top>=0&&r.top<innerHeight&&r.width>0;},{},card(a.id));await shot('zoom200-shell');await shot('zoom200-conversation',chat);assert.equal(await chat.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);await observer.evaluate(`(()=>{for(const wc of process.mainModule.require('electron').webContents.getAllWebContents())wc.setZoomFactor(1);return true;})()`);
  const requestsBeforeRestart=provider.requests.length,ids=final.jobs.map(j=>j.id);await closeNormally();log='';await launch();await openChat();await chat.waitForSelector(card(a.id));assert.equal(await chat.$eval(card(a.id),n=>n.dataset.taskTone),before.tone);assert.equal(await chat.$eval('#composer',n=>n.value),'UNSENT_TASK_DRAFT_界🙂');assert.deepEqual((await state()).jobs.map(j=>j.id),ids);assert.equal(provider.requests.length,requestsBeforeRestart);await shot('cold-restart',chat);await closeNormally();report.checks.push('Light/dark, 320/390/native wide, reduced motion and real 200% zoom captured; normal exit/cold restart retain task identity, draft, job IDs and unchanged source with no replay');report.ok=true;
+ }
 }catch(error){report.error=error.stack;process.exitCode=1;await shell?.screenshot({path:path.join(out,'failure-shell.png')}).catch(()=>{});await chat?.screenshot({path:path.join(out,'failure-conversation.png')}).catch(()=>{});await processPage?.screenshot({path:path.join(out,'failure-task-process.png')}).catch(()=>{});}
 finally{
+ queue?.release();
  releaseLong?.();observer?.close();await browser?.disconnect().catch(()=>{});
  if(child&&((child.exitCode===null&&child.signalCode===null)||report.shutdownProcesses?.length)){
   const identities=report.shutdownProcesses??await ownedProcessTree(child);

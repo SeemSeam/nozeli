@@ -11,7 +11,7 @@ export function mountContextMenu({id, label, onOpen = () => {}, onClose = () => 
   menu.id = id; menu.className = 'nozeli-context-menu'; menu.hidden = true;
   menu.setAttribute('role', 'menu'); menu.setAttribute('aria-label', label);
   document.body.append(menu);
-  let previousFocus, execute, panels = [];
+  let previousFocus, execute, onKeyboardDismiss, panels = [];
   const position = (node, x, y) => {
     node.style.left = Math.max(6, Math.min(innerWidth - node.offsetWidth - 6, x)) + 'px';
     node.style.top = Math.max(6, Math.min(innerHeight - node.offsetHeight - 6, y)) + 'px';
@@ -22,7 +22,7 @@ export function mountContextMenu({id, label, onOpen = () => {}, onClose = () => 
   }
   function close(restore = false) {
     const wasOpen = !menu.hidden;
-    menu.hidden = true; prune(); execute = null;
+    menu.hidden = true; prune(); execute = null; onKeyboardDismiss = null;
     if (wasOpen) onClose();
     if (restore && previousFocus?.isConnected) previousFocus.focus({preventScroll:true});
   }
@@ -79,13 +79,17 @@ export function mountContextMenu({id, label, onOpen = () => {}, onClose = () => 
       const buttons = choices(panel), index = buttons.indexOf(document.activeElement);
       if (['ArrowDown','ArrowUp','Home','End'].includes(event.key)) {
         event.preventDefault(); event.stopPropagation(); prune(level);
-        buttons[event.key==='Home'?0:event.key==='End'?buttons.length-1:(index+(event.key==='ArrowUp'?-1:1)+buttons.length)%buttons.length]?.focus({preventScroll:true});
+        const next = event.key==='Home'?0:event.key==='End'?buttons.length-1:(index+(event.key==='ArrowUp'?-1:1)+buttons.length)%buttons.length;
+        buttons[next]?.focus();
       } else if (event.key==='ArrowRight' && document.activeElement?.getAttribute('aria-haspopup')==='menu') {
         event.preventDefault(); document.activeElement.click();
       } else if (event.key==='ArrowLeft' && level) {
-        event.preventDefault(); const owner = panels[level-1]?.owner; prune(level-1); owner?.focus({preventScroll:true});
+        event.preventDefault(); const owner = panels[level-1]?.owner; prune(level-1); owner?.focus();
       } else if (event.key==='Escape' || event.key==='Tab') {
-        event.preventDefault(); event.stopPropagation(); close(true);
+        event.preventDefault(); event.stopPropagation();
+        const dismiss = onKeyboardDismiss;
+        close(true);
+        dismiss?.();
       }
     };
   }
@@ -93,16 +97,21 @@ export function mountContextMenu({id, label, onOpen = () => {}, onClose = () => 
   const outside = event => { if (!contains(event.target)) close(); };
   const dismiss = () => close();
   const other = event => { if (event.detail !== id) close(); };
-  const scroll = event => { if (!contains(event.target)) close(); };
+  const scroll = event => {
+    // On blur a long search field scrolls its text back to the start. This
+    // doesn't move the menu anchor and mustn't dismiss the newly opened menu.
+    if(event.target.matches?.('input,textarea'))return;
+    if(!contains(event.target))close();
+  };
   document.addEventListener('pointerdown',outside,true);
   document.addEventListener('scroll',scroll,true);
   window.addEventListener('nozeli-context-menu-open',other);
   for (const event of ['resize','nozeli-project-change','project-view-change']) window.addEventListener(event,dismiss);
   return {
     menu, isOpen:()=>!menu.hidden, close,
-    open(items,{x=20,y=20,anchor,focus=document.activeElement,run=()=>{}}={}) {
-      close(); previousFocus=focus; execute=run;
-      render(menu,items,0); menu.hidden=false;
+    open(items,{x=20,y=20,anchor,focus=document.activeElement,run=()=>{},onDismiss}={}) {
+      close(); previousFocus=focus; execute=run; onKeyboardDismiss=onDismiss;
+      render(menu,items,0); menu.hidden=false; menu.scrollTop=0;
       if(anchor){x=anchor.right-menu.offsetWidth;y=anchor.bottom+5;if(y+menu.offsetHeight>innerHeight-6)y=anchor.top-menu.offsetHeight-5;}
       position(menu,x,y);
       onOpen(); window.dispatchEvent(new CustomEvent('nozeli-context-menu-open',{detail:id}));

@@ -9,7 +9,7 @@
 // Two launch modes (see failed-surface-exit-check.mjs / desktop-stale-remove-hold-live.mjs):
 //   node tests/desktop-composer-picker-live.mjs --app-root <repo>/apps/desktop
 //     Spawns the source tree's main.cjs with the dev Electron binary
-//     (dist/renderer must already be built: npm run build:renderer).
+//     (Pi runtime and dist/renderer must already be prepared: npm run build:pi && npm run build:renderer).
 //   node tests/desktop-composer-picker-live.mjs --release <releases>/<timestamp>
 //     Spawns <release>/nozeli directly (installed acceptance).
 //
@@ -28,11 +28,12 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import net from 'node:net';
-import http from 'node:http';
 import {spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
 import assert from 'node:assert/strict';
 import puppeteer from 'puppeteer-core';
+import {DesktopHost} from '../src/main/host.mjs';
+import {serve} from './pi-provider.fixture.mjs';
 
 const require=createRequire(import.meta.url);
 const arguments_=process.argv.slice(2);
@@ -48,12 +49,13 @@ const appArguments=appRoot?[path.join(appRoot,'src/main/main.cjs')]:[];
 
 const out=await fs.mkdtemp(path.join(os.tmpdir(),'nozeli-composer-picker-'+mode+'-'));
 const projectRoot=path.join(out,'synthetic-project');
+const configRoot=path.join(out,'config'),profile=path.join(configRoot,'desktop');
 const externalDir=path.join(out,'外部材料目录');
 const LONG_STEM='bulk-long-'+('L'.repeat(150));
 const FROZEN_EXTERNAL='EXTERNAL-FROZEN-MARKER-9033';
 const REPLY_MARKER='合成回复 PICKER-LIVE（脚本模型）';
 const report={ok:false,kind:'composer-picker-live',mode,out,binary,appRoot,release,projectRoot,
- coverage:'Synthetic 620+ entry project + isolated HOME/XDG/config/profile; loopback scripted model over the real CLI transport; real CDP mouse/keyboard input with elementFromPoint hit tests. Packaged mode gets no NODE_OPTIONS observer and full-process isolation is not claimed. Real user profile, caches and credentials are never read.',
+ coverage:'Synthetic 620+ entry project + isolated HOME/XDG/config/profile; loopback scripted model over the native Pi transport; real CDP mouse/keyboard input with elementFromPoint hit tests. Packaged mode gets no NODE_OPTIONS observer and full-process isolation is not claimed. Real user profile, caches and credentials are never read.',
  checks:[],scenes:[],modelRequests:[],notCovered:['OS/native IME: the composition guard leg dispatches a DOM KeyboardEvent with isComposing/keyCode 229 — that is explicitly not OS IME qualification and not real key delivery','OS/browser zoom: the 125%/150% leg applies CSS zoom on #conversation-panel, matching the existing conversation live suite','Cmd (Meta) shortcut variants: Linux run only exercises Ctrl; the help text mentioning Cmd is neither tested nor contradicted','Real model/worker inference — the only send targets the loopback scripted model and its request is recorded'],
  sizes:{},errors:[],normalExits:[]};
 console.log('EVIDENCE_ROOT='+out);
@@ -64,16 +66,6 @@ async function until(fn,label,timeout=90000){
  throw new Error('Timed out: '+label);
 }
 const freePort=()=>new Promise(resolve=>{const server=net.createServer();server.listen(0,'127.0.0.1',()=>{const port=server.address().port;server.close(()=>resolve(port));});});
-// Loopback scripted model: one SSE answer per completion. Requests are recorded
-// so the single controlled send is provable and every Esc provably sends nothing.
-const server=http.createServer((req,res)=>{let body='';req.on('data',bytes=>body+=bytes);req.on('end',()=>{
- report.modelRequests.push({at:new Date().toISOString(),path:req.url,body:body.slice(0,300)});
- res.writeHead(200,{'content-type':'text/event-stream'});
- for(const [delta,finish] of [[{role:'assistant',content:REPLY_MARKER},null],[{},'stop']])
-  res.write('data: '+JSON.stringify({id:'picker-live-local',object:'chat.completion.chunk',choices:[{index:0,delta,finish_reason:finish}]})+'\n\n');
- res.end('data: [DONE]\n\n');
-});});
-await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
 
 /* ---------- synthetic project: >500 paginated, long names, sub-dirs ---------- */
 await fs.mkdir(externalDir,{recursive:true});
@@ -88,13 +80,13 @@ await Promise.all(writeJobs); // 641 top-level entries -> page size 500 paginate
 
 function isolatedEnvironment(port){
  const env={...process.env};
- for(const key of Object.keys(env))if(/^(NOZELI_|CCB_|CODEX_|OMP_|PI_)/.test(key)||/AUTH|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY/i.test(key)||['NODE_OPTIONS','ELECTRON_RUN_AS_NODE'].includes(key))delete env[key];
+ for(const key of Object.keys(env))if(key!=='XAUTHORITY'&&(/^(NOZELI_|CCB_|CODEX_|OMP_|PI_)/.test(key)||/AUTH|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY/i.test(key)||['NODE_OPTIONS','ELECTRON_RUN_AS_NODE'].includes(key)))delete env[key];
  Object.assign(env,{HOME:path.join(out,'home'),XDG_CONFIG_HOME:path.join(out,'home','.config'),XDG_DATA_HOME:path.join(out,'home','.local','share'),XDG_CACHE_HOME:path.join(out,'home','.cache'),
-  NOZELI_TEST_INSTANCE:'1',NOZELI_CONFIG_ROOT:path.join(out,'config'),NOZELI_USER_DATA:path.join(out,'config','desktop'),
-  NOZELI_TEST_PICK:projectRoot,NOZELI_SHOT_DIR:out,NOZELI_DEBUG_PORT:String(port),NOZELI_HIDDEN:'0'});
+  NOZELI_TEST_INSTANCE:'1',NOZELI_CONFIG_ROOT:configRoot,NOZELI_USER_DATA:profile,NOZELI_DEBUG_PORT:String(port),NOZELI_HIDDEN:'0'});
+ if(appRoot&&process.env.NOZELI_PI_NODE)env.NOZELI_PI_NODE=path.resolve(process.env.NOZELI_PI_NODE);
  return env;
 }
-let child,browser,shell,chat,log='',exitPromise;
+let provider,child,browser,shell,chat,log='',exitPromise;
 async function launch(){
  const port=await freePort(),env=isolatedEnvironment(port);
  await fs.mkdir(env.HOME,{recursive:true,mode:0o700});
@@ -112,6 +104,15 @@ async function raw(page,op,payload={}){return page.evaluate(({op,payload})=>noze
 async function call(page,op,payload={}){const result=await raw(page,op,payload);assert(result.ok,op+': '+JSON.stringify(result.error));return result.value;}
 async function scoped(kind,extra){return until(async()=>{for(const page of await browser.pages()){const scope=await page.evaluate(()=>window.__workspaceScope).catch(()=>null);if(scope&&scope.kind===kind&&(!extra||extra(scope))&&await page.evaluate(()=>window.__nozeliReady).catch(()=>false))return page;}},kind+' surface');}
 async function shot(name){await chat.screenshot({path:path.join(out,name+'.png')});report.scenes.push(name+'.png');}
+async function resizeConversation(width,height){
+ const nativeWindow={type:'window-control'};
+ await call(chat,'workspace.control',{...nativeWindow,action:'resize',width,height});
+ await until(async()=>{
+  const {contentSize}=await call(chat,'workspace.control',{...nativeWindow,action:'state'});
+  return Math.abs(contentSize.width-width)<=2&&Math.abs(contentSize.height-height)<=2;
+ },'native conversation window resized to '+width+'×'+height);
+ await chat.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+}
 
 /* ---------- picker helpers: hit-tested real clicks only ---------- */
 async function reachablePoint(page,selector){
@@ -123,6 +124,11 @@ async function realClick(page,selector,label){
  const point=await reachablePoint(page,selector);
  assert(point,label+': '+selector+' must have a viewport-reachable click point');
  await page.mouse.click(point.x,point.y);
+}
+async function openShortcutSettings(){
+ await realClick(shell,'#open-settings','打开设置');
+ await realClick(shell,'[data-settings-section="settings-appearance"]','通用');
+ await realClick(shell,'#settings-dialog[open] [data-settings-section="settings-general"]','快捷键');
 }
 async function wheelToListBottom(){
  const point=await reachablePoint(chat,'.cm-picker-list');
@@ -159,7 +165,7 @@ async function openPicker(){
  await (await chat.$('.cm-add')).scrollIntoView();
  await realClick(chat,'.cm-add','打开引用文件面板');
  await until(async()=>await chat.$eval('.cm-picker',node=>!node.hidden).catch(()=>false),'picker becomes visible');
- await until(async()=>{const value=await chat.$eval('.cm-picker .cm-path',node=>node.value).catch(()=>null);return value&&value.length>0;},'picker initial browse finishes');
+ await chat.waitForFunction(root=>document.querySelector('.cm-picker .cm-path')?.value===root,{},projectRoot);
 }
 const pickerHidden=()=>chat.$eval('.cm-picker',node=>node.hidden).catch(()=>true);
 async function pickerGeometry(){
@@ -211,21 +217,41 @@ async function escCloses(label,{expectFocusAdd=true}={}){
 }
 
 try{
+ const host=new DesktopHost(profile);
+ let projectId;
+ try{
+  projectId=(await host.registerDirectory(projectRoot)).id;
+  const registered=await host.storage.requireRegistered(projectId);
+  // This journey exercises only explicit composer inference.
+  registered.semanticInitializationEligible=false;
+  await host.storage.db.request(host.storage.catalog,'put',{collection:'instances',id:projectId,value:registered});
+ }finally{await host.storage.db.close();}
+ provider=await serve(request=>{
+  report.modelRequests.push({at:new Date().toISOString(),body:JSON.stringify(request).slice(0,300)});
+  return {text:REPLY_MARKER};
+ });
  await launch();
- await call(shell,'config.initialize',{mode:'independent'});
- await call(shell,'settings.providers.save',{operation:'create',provider:'picker-live-model',baseUrl:'http://127.0.0.1:'+server.address().port+'/v1',api:'openai-completions',models:[{id:'scripted'}],credential:{action:'replace',value:'synthetic-local-only'}});
+ if(!(await call(shell,'config.status')).initialized){
+  await realClick(shell,'#open-settings','打开设置');
+  await realClick(shell,'[data-settings-section="settings-provider"]','AI 连接与模型');
+  await realClick(shell,'[data-settings-section="settings-initialization"]','初始化');
+  await shell.waitForSelector('#settings-initialize',{visible:true});
+  await realClick(shell,'#settings-initialize','初始化独立配置');
+  await realClick(shell,'#configuration-independent','使用独立配置');
+  await shell.waitForSelector('#configuration-setup[open]',{hidden:true});
+ }
+ assert.equal((await call(shell,'config.status')).initialized,true,'isolated Pi configuration initialized');
+ await call(shell,'settings.providers.save',{operation:'create',provider:'picker-live-model',baseUrl:provider.url,api:'openai-completions',models:[{id:'scripted'}],credential:{action:'replace',value:'synthetic-local-only'}});
  await call(shell,'settings.models.save',{frontdesk:{model:{mode:'explicit',selector:'picker-live-model/scripted'},thinking:{mode:'native-default'}},orchestrator:{model:{mode:'explicit',selector:'picker-live-model/scripted'},thinking:{mode:'native-default'}},worker:{model:{mode:'explicit',selector:'picker-live-model/scripted'},thinking:{mode:'native-default'}}});
- await shell.click('#pick-project');
- const pickedScope=await until(async()=>{const scope=await call(shell,'workspace.bootstrap');if(!scope.projectId)return;const recent=await call(shell,'project.recent');return recent.projects.find(project=>path.resolve(project.rootDisplay)===projectRoot)?scope:null;},'synthetic project registered and active');
- const projectId=pickedScope.projectId;
+ await realClick(shell,'[data-project-id="'+projectId+'"]','打开预登记的合成项目');
+ await until(async()=>(await call(shell,'workspace.bootstrap')).projectId===projectId,'synthetic project active');
  await call(shell,'managed.enable',{projectId});
  await until(async()=>(await call(shell,'managed.status',{projectId})).ready===true,'managed residents ready');
- await shell.click('#workspace-open-conversation');
+ await realClick(shell,'#workspace-open-conversation:not([disabled])','打开当前项目对话');
  chat=await scoped('conversation',scope=>scope.projectId===projectId);
  await chat.waitForFunction(()=>window.__nozeliReady===true);
  await until(async()=>!(await chat.$eval('#send-message',node=>node.disabled).catch(()=>true)),'composer send enabled');
- await call(shell,'session.resize',{width:1280,height:800});
- await shell.waitForFunction(()=>Math.abs(innerWidth-1280)<=2&&Math.abs(innerHeight-800)<=2);
+ await resizeConversation(1280,800);
  const draftMarker='草稿保持检查-PICKER-LIVE-第一段';
  await realClick(chat,'#composer','composer');
  await chat.keyboard.type(draftMarker);
@@ -342,6 +368,7 @@ try{
 
  /* ---------- C. confirm freezes via real material.attachPath, draft preserved ---------- */
  await openPicker();
+ await revealPickerRow('.cm-picker .cm-entry[data-path$="bulk-文件-0004.md"]');
  await realClick(chat,'.cm-picker .cm-entry[data-path$="bulk-文件-0004.md"]','project file on first page');
  // Sub-directory rows render at the bottom of the first page — wheel there first.
  await wheelToListBottom();
@@ -408,25 +435,22 @@ try{
  report.checks.push('Esc priority: inside Zen the picker Esc closes the picker only (focus-mode preserved); the next unclaimed Esc exits Zen — no regression to the workspace modalEscapes guard');
  // D3: settings dialog (opened in the shell window per product routing) — its Esc must not reach the conversation picker.
  await openPicker();
- await shell.click('#open-settings');
- await shell.waitForSelector('#settings-dialog[open]');
- await shell.click('[data-settings-section="settings-general"]');
- const helpText=await shell.$eval('#settings-general',node=>node.innerText);
- assert(/发送/.test(helpText)&&/Ctrl/.test(helpText)&&/Enter/.test(helpText)&&/换行/.test(helpText)&&/F11/.test(helpText)&&/Zen/.test(helpText)&&/Esc/.test(helpText),'settings 快捷键 help documents Ctrl+Enter send / Enter newline / Shift+F11 Zen / Esc exit: '+JSON.stringify(helpText));
+ await openShortcutSettings();
+ const helpText=await shell.$eval('#settings-dialog[open] #settings-general:not([hidden])',node=>node.innerText);
+ assert.match(helpText,/Enter 发送，Shift \+ Enter 换行，Tab 排队，Esc 后按 Tab 移焦/);
+ assert.match(helpText,/Zen：Ctrl \/ Cmd \+ Shift \+ F11；退出：Esc/);
  await shell.keyboard.press('Escape');
  await until(async()=>!(await shell.$eval('#settings-dialog',node=>node.open)),'settings Esc closes the settings dialog');
  assert(!(await pickerHidden()),'settings Esc does not close the conversation picker');
  await escCloses('conversation Esc after settings');
- report.checks.push('Esc priority: settings (shell-routed dialog) closes on its own Esc while the conversation picker stays open; the help text matches the four documented shortcuts');
+ report.checks.push('Esc closes the settings dialog while the conversation picker stays open; shortcut help is visible under 快捷键与初始化');
 
  /* ---------- E. viewport matrix: short window, narrow panel, elevated zoom ---------- */
  // E0: live window resize with the picker open must re-settle honestly, and a
  // wrapping multi-line error text must not push 取消/引用 out of the viewport.
  await openPicker();
  await until(async()=>(await pickerGeometry())?.rows>=400,'pre-resize page renders');
- await call(shell,'session.resize',{width:800,height:560});
- await shell.waitForFunction(()=>Math.abs(innerWidth-800)<=2&&Math.abs(innerHeight-560)<=2);
- await chat.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+ await resizeConversation(800,560);
  await pause(250);
  await assertPickerHonest('resized-while-open-800x560');
  await realClick(chat,'.cm-picker .cm-path','path input for error-wrap leg');
@@ -439,11 +463,11 @@ try{
  await shot('picker-error-wrap');
  await escCloses('Esc after error-wrap leg');
  report.checks.push('window resized while the picker is open (800x560) and a long wrapping error text both keep 取消/引用 fully in viewport and clickable');
- await call(shell,'session.resize',{width:620,height:520});
- await shell.waitForFunction(()=>Math.abs(innerWidth-620)<=2&&Math.abs(innerHeight-520)<=2);
+ await resizeConversation(620,520);
  await openPicker();
  await until(async()=>(await pickerGeometry())?.rows>=400,'short window renders first page');
  const shortGeometry=await assertPickerHonest('short-window-620x520');
+ await revealPickerRow('.cm-picker .cm-entry[data-path$="bulk-文件-0002.md"]');
  await realClick(chat,'.cm-picker .cm-entry[data-path$="bulk-文件-0002.md"]','short-window file');
  await realClick(chat,'.cm-picker .cm-confirm','short-window confirm');
  await until(()=>pickerHidden(),'short-window confirm closes');
@@ -452,8 +476,7 @@ try{
  report.checks.push('short 620x520 window: 取消/引用 stay fully in viewport and really work (freeze completed) with only the list scrolling');
  await openPicker();
  await escCloses('Esc in short window');
- await call(shell,'session.resize',{width:420,height:720});
- await shell.waitForFunction(()=>Math.abs(innerWidth-420)<=2&&Math.abs(innerHeight-720)<=2);
+ await resizeConversation(420,720);
  await openPicker();
  await until(async()=>(await pickerGeometry())?.rows>=400,'narrow window renders first page');
  const narrowGeometry=await assertPickerHonest('narrow-420x720',{needListScrolls:true});
@@ -461,8 +484,7 @@ try{
  await shot('picker-narrow-window');
  await escCloses('Esc in narrow window');
  report.checks.push('narrow 420x720 conversation surface: footer buttons reachable, no horizontal overflow, only the list scrolls');
- await call(shell,'session.resize',{width:1000,height:760});
- await shell.waitForFunction(()=>Math.abs(innerWidth-1000)<=2&&Math.abs(innerHeight-760)<=2);
+ await resizeConversation(1000,760);
  for(const factor of [1.25,1.5]){
   await chat.evaluate(zoom=>{document.querySelector('#conversation-panel').style.zoom=String(zoom);},factor);
   await chat.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
@@ -481,32 +503,34 @@ try{
  assert(chipsBefore>=4&&(await chat.evaluate(()=>document.querySelectorAll('#compose-form .cm-chip').length))===0,'chips removed before the send leg');
  await realClick(chat,'#composer','composer for shortcut proof');
  await chat.keyboard.press('End');
- await chat.keyboard.press('Enter');
- await chat.keyboard.type('快捷键验收第二行：Enter 已换行');
+ await chat.keyboard.down('Shift');try{await chat.keyboard.press('Enter');}finally{await chat.keyboard.up('Shift');}
+ await chat.keyboard.type('快捷键验收第二行：Shift+Enter 已换行');
  const newlineValue=await chat.$eval('#composer',node=>node.value);
- assert(newlineValue.includes('快捷键验收第二行')&&newlineValue.includes('\n'),'plain Enter really inserts a newline (help text 换行：Enter)');
- const requestsBefore=report.modelRequests.length;
+ assert(newlineValue.includes('快捷键验收第二行')&&newlineValue.includes('\n'),'Shift+Enter inserts a native newline');
+ assert.equal(report.modelRequests.length,0,'no inference before the explicit Enter send');
  const jobsBefore=(await call(chat,'managed.status',{projectId})).state.jobs.length;
  await chat.keyboard.press('Enter');
- await until(async()=>{const value=await chat.$eval('#composer',node=>node.value);return value==='';},'Ctrl+Enter really sends and clears the composer');
- await until(async()=>{const jobs=(await call(chat,'managed.status',{projectId})).state.jobs;return jobs.length===jobsBefore+1&&jobs.at(-1)?.status==='completed';},'scripted-model job completes');
+ await until(async()=>{const value=await chat.$eval('#composer',node=>node.value);return value==='';},'Enter sends and clears the composer');
+ await until(async()=>{
+  const jobs=(await call(chat,'managed.status',{projectId})).state.jobs;
+  const sent=jobs.find(job=>job.target==='frontdesk'&&job.text===newlineValue);
+  if(sent?.status==='failed')assert.fail('native frontdesk job failed: '+JSON.stringify(sent));
+  return jobs.length===jobsBefore+1&&sent?.status==='completed';
+ },'scripted-model frontdesk job completes');
  await until(async()=>await chat.$eval('#conversation',node=>node.innerText.includes('快捷键验收第二行')),'user message rendered');
  await until(async()=>await chat.$eval('#conversation',(node,marker)=>node.innerText.includes(marker),REPLY_MARKER),'scripted reply rendered');
- assert(report.modelRequests.length===requestsBefore+1,'exactly one loopback model request for the whole run\'s single send');
- report.checks.push('help text ↔ real keys: Enter=newline, Ctrl+Enter=send (real CLI transport to the loopback scripted model, 1 recorded request, synthetic reply rendered — no real provider, no fabricated receipt)');
+ assert.equal(report.modelRequests.length,1,'exactly one loopback model request for the single send');
+ report.checks.push('help text ↔ real keys: Shift+Enter=newline, Enter=send (one loopback model request and scripted reply)');
  await shot('picker-shortcut-send');
  assert.deepEqual(report.errors,[],'no renderer page errors across all surfaces');
 
  /* ---------- G. clean exit ---------- */
- const closeShell=await shell.evaluate(()=>nozeli.invoke('session.requestClose',{}));
- assert(closeShell.ok,'shell requestClose: '+JSON.stringify(closeShell.error));
- let exited=await Promise.race([exitPromise,pause(15000).then(()=>null)]);
- if(!exited){
-  const quitOpen=await shell.$eval('#quit-choice',node=>node.open).catch(()=>false);
-  if(quitOpen){await shell.click('#quit-cancel');exited=await Promise.race([exitPromise,pause(45000).then(()=>null)]);}
- }
- if(exited){assert.deepEqual(exited,{code:0,signal:null},'normal close must exit 0');report.normalExits.push({scene:'picker-live-close',...exited});report.checks.push('normal close exits 0');}
- else throw new Error('app did not exit after requestClose');
+ await call(shell,'workspace.control',{type:'window-control',action:'close'});
+ const exited=await Promise.race([exitPromise,pause(15000).then(()=>null)]);
+ assert.deepEqual(exited,{code:0,signal:null},'normal close must exit 0');
+ assert.equal(report.modelRequests.length,1,'the whole run makes exactly one loopback model request');
+ report.normalExits.push({scene:'picker-live-close',...exited});
+ report.checks.push('normal close exits 0');
  report.ok=true;
 }catch(error){
  report.failure=error.stack;
@@ -521,7 +545,7 @@ try{
 }finally{
  await browser?.disconnect().catch(()=>{});
  if(child&&child.exitCode===null&&!child.signalCode){report.cleanup={forced:true};child.kill('SIGTERM');const stopped=await Promise.race([exitPromise.then(()=>true),pause(5000).then(()=>false)]);if(!stopped){child.kill('SIGKILL');await exitPromise;report.cleanup.signal='SIGKILL';}else report.cleanup.signal='SIGTERM';}
- server.closeAllConnections();await new Promise(resolve=>server.close(resolve));
+ await provider?.close();
  await fs.writeFile(path.join(out,'report.json'),JSON.stringify(report,null,2));
  await fs.writeFile(path.join(out,'main.log'),log);
  console.log(JSON.stringify({ok:report.ok,root:out,mode,checks:report.checks,scenes:report.scenes,modelRequests:report.modelRequests.length,normalExits:report.normalExits,errors:report.errors,notCovered:report.notCovered,failure:report.failure},null,2));

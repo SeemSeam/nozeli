@@ -49,6 +49,8 @@ const table = [
     ['focus-editor','square-pen','label','回到编辑位置','Back to editing position','从阅读副本回到编辑位置；不切换文件','Return to the editing position from the reading copy; no file switch'],
     ['expand','chevron-right','icon','展开详情','Expand details'],
     ['collapse','chevron-down','icon','收起详情','Collapse details'],
+    ['expand-window','chevron-down','icon','展开窗口','Expand window'],
+    ['collapse-window','chevron-up','icon','收起窗口','Collapse window'],
     ['previous','chevron-left','icon','上一页','Previous page'],
     ['next','chevron-right','icon','下一页','Next page'],
     ['scroll-up','chevron-up','icon','向上','Up'],

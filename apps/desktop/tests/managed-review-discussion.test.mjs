@@ -11,7 +11,7 @@ const BASELINE_NOTES='原始备注。\n';
 
 // 真实Controller + 真实执行worktree + 冻结候选 + 已发布结果报告（与
 // managed-review-candidate 同构）；kick 打桩，测试只断言durable状态机。
-async function fixture(t){
+async function fixture(t,{queueBeforePublication=false}={}){
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'nozeli-discussion-')),content=path.join(root,'project');
   await fs.mkdir(content);
   await fs.writeFile(path.join(content,'reading.md'),BASELINE_MD);
@@ -22,6 +22,7 @@ async function fixture(t){
   await c.store.activate(submitted.id);await c.execution.prepare(submitted.id);
   const dir=c.execution.directory(submitted.id);
   await fs.writeFile(path.join(dir,'reading.md'),CANDIDATE_MD);
+  const pending=queueBeforePublication?await c.workChatSend({workId:submitted.id,revision:1,requestKey:'before-publication-001',text:'继续核对初稿',lane:'next'}):null;
   const publishResult=(receiptId,jobId,retainCandidate)=>c.store.publish(submitted.id,1,'result',page('Candidate '+receiptId),receiptId,{jobId,files:[{relPath:'reading.md'},{relPath:'notes.md'}],retainCandidate});
   await c.execution.publish(c.store.find(submitted.id),{id:'report-job'},()=>true,async(manifest,candidate)=>{
     const binding={projectId:c.store.projectId,workId:submitted.id,revision:1,jobId:'report-job',receiptId:'report-1',repo:manifest.repo,commonDir:manifest.commonDir,inputCommit:manifest.inputCommit,candidateCommit:candidate.commit};
@@ -33,7 +34,7 @@ async function fixture(t){
   t.after(async()=>{if(!c.store.closed)await c.stop().catch(()=>{});await fs.rm(root,{recursive:true,force:true});});
   const w=c.store.find(submitted.id);
   const receipt=c.store.state.receipts.find(r=>r.kind==='result'&&r.workId===w.id);
-  return {c,w,content,dir,receipt,objectId:receipt.objectId,worksBefore:c.store.state.works.length};
+  return {c,w,content,dir,receipt,objectId:receipt.objectId,worksBefore:c.store.state.works.length,pending};
 }
 async function versionOf(c,objectId){return (await c.reviewRead({objectId})).reviewVersion;}
 
@@ -240,10 +241,14 @@ test('accept is blocked by active discussion turns and by unpublished worktree d
 test('send gates: non-discussion busy blocks, ended works refuse discussion, superseded objects rejected per object',async t=>{
   const {c,w,objectId}=await fixture(t);
   const reviewVersion=await versionOf(c,objectId);
+  assert.equal((await c.workChatRead({workId:w.id})).canHandBackDrafts,true);
   // 非讨论在飞输入（其他manual/续作/恢复）阻断发送与canSend。
   await c.store.mutate(()=>{c.store.state.jobs.push({id:'other-input',target:w.id,revision:w.revision,type:'manual',status:'queued',context:{boundWorkId:w.id}});});
   const blocked=await c.reviewDiscussionRead({objectId});
   assert.equal(blocked.canSend,false);assert.ok(blocked.reasons.includes('WORK_BUSY'));
+  assert.equal(blocked.canHandBackDrafts,false);
+  const workChat=await c.workChatRead({workId:w.id});
+  assert.equal(workChat.canSubmit,true);assert.equal(workChat.canHandBackDrafts,false);
   await assert.rejects(c.reviewDiscussionSend({objectId,reviewVersion,requestKey:'discuss-busy-001',text:'其他输入在飞'}),error=>error.code==='WORK_BUSY');
   await c.store.mutate(()=>{c.store.state.jobs.find(j=>j.id==='other-input').status='cancelled';});
   // 结束路径拒绝讨论。
@@ -251,6 +256,57 @@ test('send gates: non-discussion busy blocks, ended works refuse discussion, sup
   await assert.rejects(c.reviewDiscussionSend({objectId,reviewVersion,requestKey:'discuss-busy-002',text:'结束后的问题'}),error=>error.code==='WORK_ENDED');
   const dto=await c.reviewDiscussionRead({objectId});
   assert.equal(dto.canSend,false);assert.ok(dto.reasons.includes('WORK_ENDED'));
+});
+
+test('hand-back capability follows the explicit hand-back admission on both discussion reads',async t=>{
+  const {c,w,objectId}=await fixture(t);
+  const reviewVersion=await versionOf(c,objectId);
+  const capability=async()=>{const discussion=await c.reviewDiscussionRead({objectId}),chat=await c.workChatRead({workId:w.id});return {review:discussion.canHandBackDrafts,task:chat.canHandBackDrafts,latest:chat.latestObjectId};};
+  const allowed={review:true,task:true,latest:objectId};
+  assert.equal(w.status,'review');
+  assert.deepEqual(await capability(),allowed);
+  // 只验证拒绝：每次带 applyDrafts 的发送都在任何持久步骤之前被拒，测试里没有真实交回。
+  const refused=async(code,apply,undo,requestKey)=>{
+    await c.store.mutate(apply);
+    assert.deepEqual(await capability(),{review:false,task:false,latest:objectId},code);
+    await assert.rejects(c.reviewDiscussionSend({objectId,reviewVersion,requestKey,text:'交回前核对',applyDrafts:true}),error=>error.code===code);
+    await c.store.mutate(undo);
+    assert.deepEqual(await capability(),allowed,code+' 恢复后');
+  };
+  const work=()=>c.store.find(w.id);
+  const pushJob=job=>()=>{c.store.state.jobs.push(job);},dropJob=id=>()=>{c.store.state.jobs.splice(c.store.state.jobs.findIndex(j=>j.id===id),1);};
+  await refused('WORK_BUSY',pushJob({id:'cap-other-input',target:w.id,revision:w.revision,type:'manual',status:'queued',context:{boundWorkId:w.id}}),dropJob('cap-other-input'),'handback-capability-001');
+  // 讨论回合在飞时 Work 仍在 review：带人工稿的发送以 WORK_STATE 拒绝，读取同样不声明可交回。
+  await refused('WORK_STATE',pushJob({id:'cap-discussion-turn',target:w.id,revision:w.revision,type:'manual',status:'running',context:{reviewDiscussion:{objectId}}}),dropJob('cap-discussion-turn'),'handback-capability-002');
+  await refused('WORK_STATE',()=>{work().status='paused';},()=>{work().status='review';},'handback-capability-003');
+  await refused('REVIEW_CONTINUE_PENDING',()=>{work().review={...work().review,continuations:[...(work().review?.continuations||[]),{requestKey:'cap-continuation',state:'applying'}]};},()=>{work().review.continuations=work().review.continuations.filter(x=>x.requestKey!=='cap-continuation');},'handback-capability-004');
+  await refused('WORK_DEVIATION_HELD',()=>{work().deviation={status:'pending'};},()=>{delete work().deviation;},'handback-capability-005');
+  await refused('RECOVERY_REQUIRED',()=>{(c.store.state.todos??=[]).push({id:'cap-recovery',workId:w.id,kind:'recovery',status:'open'});},()=>{c.store.state.todos.splice(c.store.state.todos.findIndex(x=>x.id==='cap-recovery'),1);},'handback-capability-006');
+  await refused('WORK_CONTROL_HELD',()=>{work().manualControl={pause:'cap-test'};},()=>{delete work().manualControl;},'handback-capability-007');
+  await refused('HISTORICAL_SESSION_READ_ONLY',()=>{work().readOnly=true;},()=>{work().readOnly=false;},'handback-capability-008');
+  await refused('REVIEW_CANDIDATE_STALE',()=>{c.store.state.receipts.find(r=>r.objectId===objectId).stale={code:'SUPERSEDED'};},()=>{delete c.store.state.receipts.find(r=>r.objectId===objectId).stale;},'handback-capability-009');
+  // 结束后只读：两次读取都不再声明可交回，发送以 WORK_ENDED 拒绝。
+  await c.store.end(w.id,{by:'user',revision:w.revision,decision:'discard',binding:{workId:w.id,revision:w.revision,objectId,candidateCommit:w.execution.candidate.commit},requestKey:'handback-capability-010',validateAdmission:()=>{}});
+  const ended=await capability();assert.equal(ended.review,false);assert.equal(ended.task,false);
+  await assert.rejects(c.reviewDiscussionSend({objectId,reviewVersion,requestKey:'handback-capability-011',text:'结束后的问题',applyDrafts:true}),error=>error.code==='WORK_ENDED');
+});
+
+test('publishing a report retains unbound supplements without blocking a report discussion',async t=>{
+  const {c,w,objectId,pending}=await fixture(t,{queueBeforePublication:true});
+  const discussion=await c.reviewDiscussionRead({objectId});
+  assert.equal(discussion.canSend,true);
+  assert.equal(discussion.canDispatch,false);
+  assert.equal(discussion.canHandBackDrafts,false);
+  assert.equal((await c.workChatRead({workId:w.id})).canHandBackDrafts,false);
+  await assert.rejects(c.reviewDiscussionSend({objectId,reviewVersion:await versionOf(c,objectId),requestKey:'before-retraction-001',text:'不能交回',applyDrafts:true}),{code:'WORK_BUSY'});
+  assert.deepEqual(discussion.queueItems,[{id:pending.jobId,text:'继续核对初稿',lane:'next',bindingStale:true}]);
+  const sent=await c.reviewDiscussionSend({objectId,reviewVersion:await versionOf(c,objectId),requestKey:'after-publication-001',text:'请核对报告 V1 的结论',lane:'next'});
+  assert.equal(sent.accepted,true);
+  const saved=c.store.state.jobs.find(job=>job.id===pending.jobId);
+  assert.equal(saved.status,'queued');
+  assert.equal(saved.promptStartedAt,null);
+  await c.chatControl({workId:w.id,revision:w.revision,queueId:saved.id},{work:true});
+  assert.equal(c.store.state.jobs.find(job=>job.id===saved.id).status,'cancelled');
 });
 
 test('pure messages queue durably behind an active discussion round: FIFO single owner, settle only after the queue drains',async t=>{

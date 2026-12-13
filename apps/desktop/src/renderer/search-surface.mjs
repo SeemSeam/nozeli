@@ -1,8 +1,37 @@
 import {officeSearchSnapshot} from './office-search-snapshot.mjs';
 const normalize=text=>String(text??'').replace(/\r\n?/g,'\n');
 async function digest(text){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)))].map(byte=>byte.toString(16).padStart(2,'0')).join('');}
+
+// The selection event precedes the editor's reveal scroll. Measure after layout
+// and the ensuing scroll event (which normally dismisses the selection menu).
+// A new gesture owns the document immediately, even if it keeps the same range.
+function cancelOnGesture(request){
+ const {signal}=request;
+ const cancel=()=>request.abort();
+ for(const type of ['pointerdown','keydown','wheel','compositionstart','nozeli-context-menu-open']){
+  window.addEventListener(type,cancel,{capture:true,passive:true,signal});
+ }
+}
+function afterRevealScroll(adapter,request,measure){
+ const {signal}=request;
+ const cancel=()=>request.abort();
+ let frame;
+ function schedule(){
+  window.cancelAnimationFrame(frame);
+  frame=window.requestAnimationFrame(()=>{
+   frame=window.requestAnimationFrame(()=>{
+    try{measure();}finally{cancel();}
+   });
+  });
+ }
+ const unsubscribe=adapter.onScroll(schedule);
+ signal.addEventListener('abort',()=>{window.cancelAnimationFrame(frame);unsubscribe();},{once:true});
+ schedule();
+}
+
 // Read-only bridge: search never flushes, saves or exports an editor buffer.
-export function mountSearchSurface({current,setTextMode}){
+export function mountSearchSurface({current,setTextMode,showSearchSelection}){
+ let pending=null,revealing=null;
  window.__nozeliSearchSnapshot=()=>{
   const c=current(),file=c.file;
   if(!file||c.review)return null;
@@ -15,15 +44,51 @@ export function mountSearchSurface({current,setTextMode}){
   return {...base,disk:true};
  };
  window.__nozeliSearchReveal=async hit=>{
+  pending?.abort();
   const c=current(),file=c.file,still=()=>current().file===file&&(!hit.projectId||current().projectId===hit.projectId);
   if(!file||!still()||c.review||file.relPath!==hit.relPath||c.composing||c.blocked)return {ok:false,message:'文档已切换或仍在编辑组合，请重新搜索'};
   if(file.kind==='text'){
    if(!c.editor?.adapter)return {ok:false,message:'文本编辑器尚未就绪'};
-   const adapter=c.editor.adapter,text=normalize(adapter.getText());
-   if(await digest(text)!==hit.digest||!still()||normalize(adapter.getText())!==text||text.slice(hit.from,hit.to)!==hit.matchText)return {ok:false,message:'文字已变化，请重新搜索后定位'};
+   const request=pending=new AbortController();
+   cancelOnGesture(request);
+   const {projectId}=c,adapter=c.editor.adapter,text=normalize(adapter.getText());
+   const before=adapter.getSelection();
+   const live=()=>{
+    const state=current();
+    return !request.signal.aborted&&state.projectId===projectId&&state.file===file&&file.relPath===hit.relPath&&
+     state.editor?.adapter===adapter&&!state.review&&!state.composing&&!state.blocked;
+   };
+   const changed={ok:false,message:'文字已变化，请重新搜索后定位'};
+   if((hit.kind&&hit.kind!=='text')||!Number.isInteger(hit.from)||!Number.isInteger(hit.to)||
+    hit.from<0||hit.to<hit.from||hit.to>text.length||text.slice(hit.from,hit.to)!==hit.matchText||
+    await digest(text)!==hit.digest||!live())return changed;
+   const now=adapter.getSelection();
+   if(now?.from!==before?.from||now?.to!==before?.to)return {ok:false,message:'选区已变化，请重新定位'};
    const raw=adapter.getText();
+   if(normalize(raw)!==text)return changed;
    const offset=n=>{if(raw===text)return n;let source=0,normalized=0;while(source<raw.length&&normalized<n){if(raw[source]==='\r'&&raw[source+1]==='\n')source++;source++;normalized++;}return source;};
-   setTextMode('edit');adapter.revealRange(offset(hit.from),offset(hit.to));adapter.focus();return {ok:true,location:'exact'};
+   const from=offset(hit.from),to=offset(hit.to);
+   setTextMode('edit');
+   // Skip only the synchronous, pre-scroll selection notification. Monaco may
+   // not emit one at all when the same hit is opened twice.
+   revealing=adapter;
+   try{adapter.revealRange(from,to);}finally{revealing=null;}
+   const doc=window.document;
+   if(doc&&(doc.activeElement===doc.body||doc.activeElement?.id==='reader-scroll'))adapter.focus();
+   const writable=()=>!current().readOnly&&!file.readOnly&&!file.sourceReadOnly;
+   if(hit.matchText.trim()&&live()&&writable()){
+    afterRevealScroll(adapter,request,()=>{
+     if(!live()||!writable())return;
+     const selection=adapter.getSelection();
+     if(selection.from!==from||selection.to!==to||adapter.getText()!==raw)return;
+     // Long matches can have one endpoint outside the rendered viewport.
+     const start=adapter.coordsAtOffset(from),end=adapter.coordsAtOffset(to);
+     if(!start&&!end)return;
+     const a=start||end,b=end||start;
+     showSearchSelection({left:Math.min(a.left,b.left),right:Math.max(a.right,b.right),top:Math.min(a.top,b.top),bottom:Math.max(a.bottom,b.bottom)});
+    });
+   }else request.abort();
+   return {ok:true,location:'exact'};
   }
   if(file.kind==='word'&&c.office?.getText){
    const text=normalize(c.office.getText());
@@ -53,4 +118,5 @@ export function mountSearchSurface({current,setTextMode}){
   }
   return {ok:false,message:'此格式暂不支持精确搜索定位'};
  };
+ return {isRevealing:adapter=>revealing!==null&&revealing===adapter};
 }

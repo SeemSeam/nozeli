@@ -7,7 +7,7 @@ import {offsetToPosition} from './editor-adapter.mjs';
 export function mountTexWorkspace({ getContext, beside, closeBeside }) {
   const $ = id => document.getElementById(id);
   const toolbar = document.createElement('div'); toolbar.id = 'tex-toolbar'; toolbar.className = 'tex-toolbar'; toolbar.hidden = true;
-  toolbar.innerHTML = '<label>主文档 <select id="tex-root" aria-label="TeX 主文档"></select></label><select id="tex-engine" aria-label="TeX 编译引擎"></select><button id="tex-build" type="button">编译</button><button id="tex-cancel" type="button" hidden>取消</button><button id="tex-preview" type="button" aria-pressed="false">预览</button><button id="tex-refresh" type="button">刷新预览</button><span id="tex-view-commands" hidden><button id="tex-sync" type="button" aria-pressed="true" title="源码与预览联动滚动">联动</button></span><span id="tex-status" role="status"></span>';
+  toolbar.innerHTML = '<div hidden><select id="tex-root" aria-label="TeX 主文档"></select><select id="tex-engine" aria-label="TeX 编译引擎"></select><button id="tex-cancel" type="button" hidden>取消</button><button id="tex-sync" type="button" aria-pressed="true">联动</button></div><button id="tex-build" type="button">编译</button><button id="tex-preview" type="button" aria-pressed="false" title="打开或刷新 PDF 预览">预览</button><span id="tex-status" role="status"></span>';
   const details = document.createElement('details'); details.id = 'tex-diagnostics'; details.hidden = true;
   const summary = document.createElement('summary'); summary.textContent = '编译诊断与日志';
   const errors = document.createElement('div'), log = document.createElement('pre'); details.append(summary, errors, log);
@@ -211,12 +211,19 @@ export function mountTexWorkspace({ getContext, beside, closeBeside }) {
   }
   function receive(state) {
     if (!active || state.projectId && state.projectId !== active.projectId) return;
-    if (state.sourceChanged) { changed(); return; }
+    if (state.sourceChanged) {
+      active.revision++;
+      link?.pause();
+      syncState('paused', '等待重新编译以核对源码与预览');
+      if (beside.texBuildId) $('secondary-pane').classList.add('tex-stale');
+      return;
+    }
     active.state = state;
     $('tex-cancel').hidden = !['building', 'queued'].includes(state.phase);
     const unbuilt = active.revision !== active.sentRevision;
-    message(unbuilt ? '有修改待编译 · 预览为上次成功版本' : state.message || '选择入口后编译');
-    $('secondary-pane').classList.toggle('tex-stale', state.phase !== 'success' || unbuilt);
+    const edited = active.editorText !== active.submittedText;
+    message(edited ? '有修改待编译' : state.phase === 'idle' ? '' : state.message || '');
+    $('secondary-pane').classList.toggle('tex-stale', Boolean(beside.texBuildId) && (state.phase !== 'success' || unbuilt));
     errors.replaceChildren(); log.textContent = state.log?.length > 65536 ? '（显示日志末尾 64 KiB；完整日志随构建保存）\n' + state.log.slice(-65536) : state.log || '';
     details.hidden = state.phase !== 'error' && !state.log && !state.diagnostics?.length;
     if (state.phase === 'error' && state.message) { const note = document.createElement('p'); note.textContent = state.message; errors.append(note); }
@@ -245,15 +252,25 @@ export function mountTexWorkspace({ getContext, beside, closeBeside }) {
     if (!identity || !context.editor || context.composing) return;
     try {
       if (!identity.config.root) throw Error('请选择 TeX 主文档。');
-      identity.sentRevision = identity.revision;
-      await call('tex.build', { projectId: identity.projectId, buffers: [{ relPath: context.file.relPath, text: context.editor.adapter.getText(), baseDigest: context.baseDigest }] });
+      const text = context.editor.adapter.getText();
+      const revision = identity.revision;
+      await call('tex.build', { projectId: identity.projectId, buffers: [{ relPath: context.file.relPath, text, baseDigest: context.baseDigest }] });
+      if (identity === active) {
+        identity.submittedText = text;
+        identity.sentRevision = revision;
+        if (identity.state) receive(identity.state);
+      }
     } catch (error) { if (identity === active) message(error.message); }
   }
   function changed() {
     if (!active) return;
+    const text = getContext().editor?.adapter.getText();
+    if (text === undefined || text === active.editorText) return;
+    active.editorText = text;
     active.revision++;
     link?.pause(); syncState('paused', '源码或项目已有修改，等待对应的新编译结果后恢复联动');
-    message('有修改待编译 · 预览为上次成功版本'); $('secondary-pane').classList.add('tex-stale');
+    message(text === active.submittedText ? '' : '有修改待编译');
+    if (beside.texBuildId) $('secondary-pane').classList.add('tex-stale');
   }
   async function configure() {
     if (!active) return;
@@ -271,11 +288,7 @@ export function mountTexWorkspace({ getContext, beside, closeBeside }) {
   for (const id of ['tex-root', 'tex-engine']) $(id).addEventListener('change', configure);
   setActionButton($('tex-build'),'compile');$('tex-build').onclick = build;
   $('tex-cancel').onclick = () => { if (active) void call('tex.cancel', { projectId: active.projectId }).catch(e => message(e.message)); };
-  $('tex-preview').onclick = () => {
-    if (showPreview && beside.tex) closeBeside();
-    else void refreshPreview();
-  };
-  $('tex-refresh').onclick = () => void refreshPreview();
+  $('tex-preview').onclick = () => void refreshPreview();
   window.nozeli.subscribe('tex', receive);
   window.nozeli.subscribe('workspace.control',event=>{if(event.type!=='tex-configuration'||!active||event.projectId!==active.projectId||configuring)return;active.config=event.config;configurationEpoch++;renderEpoch++;$('tex-root').value=event.config.root;$('tex-engine').value=event.config.engine;message('编译设置已更新');});
   return {
@@ -285,7 +298,7 @@ export function mountTexWorkspace({ getContext, beside, closeBeside }) {
     async persistChecked(){return (await savePosition()).result;},
     composing() { link?.pause(); },
     paneClosed() { link?.dispose(); link = null; showPreview = false; renderEpoch++; void rememberPosition(); if (active) { $('tex-preview').setAttribute('aria-pressed', 'false'); } },
-    leave() { void rememberPosition(); link?.dispose(); link = null; epoch++; configurationEpoch++; initializing=false; configuring=false; renderEpoch++; active = null; toolbar.hidden = true; details.hidden = true; if (beside.tex) closeBeside(); },
+    leave() { void rememberPosition(); link?.dispose(); link = null; epoch++; configurationEpoch++; initializing=false; configuring=false; renderEpoch++; active = null; toolbar.hidden = true; message(''); details.hidden = true; if (beside.tex) closeBeside(); },
     async enter() {
       const context = getContext(); if (!/\.tex$/i.test(context.file?.relPath || '')) return;
       const generation = ++epoch;configurationEpoch++;initializing=true;configuring=false;active = null; toolbar.hidden = false; message('检测 TeX 项目…');
@@ -298,6 +311,8 @@ export function mountTexWorkspace({ getContext, beside, closeBeside }) {
         if (!current()) return;
         for (const id of ['tex-root','tex-engine','tex-build']) $(id).disabled = false;
         active = { projectId, sourcePath, config: data.config, state: data.state, observedBuildId: data.state.lastSuccess?.buildId, syncTool: data.syncTool, revision: 0, sentRevision: 0, ready:false };
+        active.editorText = getContext().editor?.adapter.getText();
+        active.submittedText = getContext().lastSavedText ?? active.editorText;
         $('tex-root').replaceChildren(new Option(data.config.root ? '选择主文档' : '请选择主文档', ''));
         for (const root of data.texFiles) $('tex-root').append(new Option(root, root));
         $('tex-root').value = data.config.root;

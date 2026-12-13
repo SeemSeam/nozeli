@@ -14,4 +14,10 @@
 .local-window .note-projection { position:static!important;transform:none!important;display:flex;width:100%!important;height:100%!important;min-width:0!important;max-width:none!important;max-height:none!important;border:0;box-shadow:none;resize:none!important; }
 .local-window .note-projection-head { min-width:0;flex:1;cursor:inherit;-webkit-app-region:no-drag; }
 .local-window .tag-transcript { min-height:0;overflow:auto; }
-.local-window .tag-composer { flex:none;padding-right:22px; }
+.local-window .tag-chat-window>.discussion-composer { margin-inline-end:24px; }
+/* In a short viewport even the composer alone can outgrow the body. */
+.local-window.has-auto-source .local-window-body > .note-projection { overflow:auto; }
+
+/* Paper-like notes, round discussions. Keep the shared number and hit box. */
+.note-anchor.tag-note > .note-index,
+:is(.note-anchor,.local-window).tag-note .note-projection-head > .tag-ordinal { border-radius:2px!important; }

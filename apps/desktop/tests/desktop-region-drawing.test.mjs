@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import puppeteer from 'puppeteer-core';
+import {openContentTools} from './native-content-tools.fixture.mjs';
 import {observeProcessResources} from './process-resources.fixture.mjs';
 
 const root = path.resolve(import.meta.dirname, '..');
@@ -109,7 +110,7 @@ async function attachResponsiveness(extra = {}) {
 
 function launch() {
   const env = {...process.env};
-  for (const key of Object.keys(env)) if (/^(NOZELI_|CCB_|CODEX_|OMP_|PI_)/.test(key) || /AUTH|TOKEN|SECRET|PASSWORD|CREDENTIAL|API_?KEY/i.test(key)) delete env[key];
+  for (const key of Object.keys(env)) if (key !== 'XAUTHORITY' && (/^(NOZELI_|CCB_|CODEX_|OMP_|PI_)/.test(key) || /AUTH|TOKEN|SECRET|PASSWORD|CREDENTIAL|API_?KEY/i.test(key))) delete env[key];
   Object.assign(env, {
     NOZELI_TEST_INSTANCE: '1', NOZELI_USER_DATA: path.join(output,'.Nozeli','desktop'), NOZELI_CONFIG_ROOT:path.join(output,'.Nozeli'), NOZELI_TEST_PICK: project,
     NOZELI_DEBUG_PORT: String(port), NOZELI_HIDDEN: '0', NOZELI_OZONE: ozone,
@@ -219,10 +220,7 @@ async function regionSelect(page, kind) {
   await mark(kind+':content-tools');
   const button = {image: '#image-region', pdf: '#pdf-region', ppt: '#word-region'}[kind];
   if (kind === 'pdf') await page.waitForSelector('#pdf-host .textLayer span', {timeout: 40000});
-  const {scope}=await scopeOf(page);
-  await shell.click('.workspace-pane:has([data-view-id="'+scope.viewId+'"]) .workspace-pane-header',{button:'right'});
-  await shell.waitForSelector('.nozeli-context-menu:not([hidden]) [data-command="tools"]',{visible:true});
-  await shell.click('.nozeli-context-menu:not([hidden]) [data-command="tools"]');
+  await openContentTools(shell,page);
   await page.waitForSelector('#document-context-menu:not([hidden]) [data-command="view"]',{visible:true});
   await page.click('#document-context-menu [data-command="view"]');
   await page.waitForSelector('.nozeli-submenu [data-command="region"]',{visible:true});
@@ -268,6 +266,9 @@ async function drawAndFinish(page, kind, host) {
     await page.waitForSelector('#region-drawing:not([hidden])', {visible: true, timeout: 20000});
   });
   const area = await page.$eval('#region-drawing .drawing-area', node => { const r = node.getBoundingClientRect(); return {x: r.x, y: r.y, width: r.width, height: r.height}; });
+  assert.match(await page.$eval('#region-drawing .drawing-source',node=>node.textContent),/完成后打开选区讨论，不发送/);
+  await page.evaluate(()=>window.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',ctrlKey:true,isComposing:true})));
+  assert.equal(await page.$eval('#region-drawing',node=>node.hidden),false);
   const inkCount=expected=>page.waitForFunction(expected=>document.querySelectorAll('#region-drawing .drawing-area svg polyline').length===expected,{},expected);
   await profile(page, kind + '/pen-stroke', async () => {
     await page.click('#drawing-pen');
@@ -295,15 +296,16 @@ async function drawAndFinish(page, kind, host) {
   await mark(kind+':discussion-card');
   await profile(page, kind + '/finish-card', async () => {
     await page.click('#drawing-finish');
-    // The marker span has no box; the actual discussion editor must be visible.
-    await page.waitForSelector(host + ' .note-anchor.tag-discuss .tag-editor:not([hidden])', {visible: true, timeout: 15000});
+    await page.waitForSelector(host + ' .note-anchor.tag-discuss[data-annotation]');
   });
   const tagId = await page.$eval(host + ' .note-anchor.tag-discuss', node => node.dataset.annotation);
-  assert.equal(await page.$eval(host+' .note-anchor.tag-discuss .tag-editor',node=>node.value),existingQuestion,'existing selection question transfers before consuming the old draft');
-  await page.click(host + ' .note-anchor.tag-discuss .tag-editor');
+  const editor=`.local-window.tag-discuss[data-annotation="${tagId}"] .tag-editor`;
+  await page.waitForSelector(editor,{visible:true,timeout:15000});
+  assert.equal(await page.$eval(editor,node=>node.value),existingQuestion,'existing selection question transfers before consuming the old draft');
+  await page.click(editor);
   await page.keyboard.press('End');
   await page.keyboard.type('本地讨论草稿 ' + kind);
-  const typed = await page.$eval(host + ' .note-anchor.tag-discuss .tag-editor', node => node.value);
+  const typed = await page.$eval(editor, node => node.value);
   const expectedQuestion=existingQuestion+'本地讨论草稿 '+kind;
   assert.equal(typed,expectedQuestion,'local tag card editor preserves prior text and accepts new text '+kind);
   assert.equal(await page.$eval('#selection-menu', node => node.hidden), true, 'selection menu closed after finish ' + kind);
@@ -400,13 +402,15 @@ try {
       const tagSelector='#image-host .note-anchor[data-annotation="'+saved.tagId+'"]';
       await page.waitForSelector(tagSelector);
       await page.waitForSelector('#image-host .region-drawing-projection', {visible:true,timeout:15000});
-      if(await page.$eval(tagSelector+' .tag-editor',node=>node.hidden))await page.click(tagSelector+' .note-index');
-      await page.waitForSelector(tagSelector+' .tag-editor:not([hidden])',{visible:true});
-      assert.equal(await page.$eval(tagSelector+' .tag-editor',node=>node.value),saved.question,'the original local question survives normal restart');
+      const editor=`.local-window.tag-discuss[data-annotation="${saved.tagId}"] .tag-editor`;
+      await page.waitForSelector(editor);
+      if(!await page.$eval(editor,node=>node.checkVisibility()))await page.click(tagSelector+' .note-index');
+      await page.waitForSelector(editor,{visible:true});
+      assert.equal(await page.$eval(editor,node=>node.value),saved.question,'the original local question survives normal restart');
       await profile(page, 'cold/tag-card-edit', async () => {
-        await page.click(tagSelector+' .tag-editor');
+        await page.click(editor);
         await page.keyboard.type('重启后仍可编辑');
-        const value = await page.$eval(tagSelector+' .tag-editor', node => node.value);
+        const value = await page.$eval(editor, node => node.value);
         assert.ok(value.includes('重启后仍可编辑'), 'cold tag card stays editable');
       });
       await page.screenshot({path: path.join(output, 'cold-image-tag.png')}).catch(() => {});

@@ -2,6 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {managedWorkRecords,intakeLineage,managedInboxTodos,publicationOrdinal} from '../src/domain/managed-work-records.mjs';
 const base=()=>({jobs:[],works:[],todos:[],receipts:[],drafts:{}});
+test('one question and one approval on the same conversation remain independent inbox duties',()=>{
+ const make=(id,method)=>({id,workId:'w',status:'open',kind:'attention',destination:{kind:'conversation',target:'frontdesk',interactionId:id,question:{method}}});
+ const state={...base(),todos:[make('q','askDialog'),make('a','approve')]};
+ const rows=()=>managedInboxTodos(state).map(t=>[t.id,t.statusLabel,t.actionLabel,t.icon]);
+ const approval=['a','待授权','查看授权详情','shield-check'];
+ assert.deepEqual(rows(),[['q','待回答','回答问题','circle-help'],approval]);
+ state.todos[0].status='resolved';assert.deepEqual(rows(),[['q','已处理','查看处理记录','archive'],approval]);
+});
 test('bounded receipt windows retain the host publication ordinal, not their array position',()=>{
  const state={receipts:[{id:'old',workId:'w',kind:'result',objectId:'object-37',publicationNumber:37},{id:'new',workId:'w',kind:'result',objectId:'object-41',publicationNumber:41},{id:'other',workId:'another',kind:'result',objectId:'object-42',publicationNumber:999}]};
  assert.equal(publicationOrdinal(state,'w','object-37'),37);assert.equal(publicationOrdinal(state,'w','object-41'),41);assert.equal(publicationOrdinal(state,'w','object-42'),null);

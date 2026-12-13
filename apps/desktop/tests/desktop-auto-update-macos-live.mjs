@@ -48,7 +48,7 @@ async function connect(previous) {
 }
 async function openSettings(page) {
   if (await page.$('#configuration-setup[open]')) await page.click('#configuration-cancel');
-  await page.click('#open-settings'); await page.waitForSelector('#settings-dialog[open]'); await page.click('[data-settings-section="settings-update"]');
+  await page.click('#open-settings'); await page.waitForSelector('#settings-dialog[open]'); await page.click('[data-settings-section="settings-help"]'); await page.click('[data-settings-section="settings-update"]');
 }
 async function install(page) {
   await page.evaluate(() => window.nozeli.invoke('update.preferences',{enabled:false}));

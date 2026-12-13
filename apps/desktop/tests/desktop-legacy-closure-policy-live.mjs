@@ -21,9 +21,9 @@ async function call(op,p={}){const r=await shell.evaluate(({op,p})=>nozeli.invok
 const state=async()=>(await call('managed.status',{projectId})).state;
 try{
  const port=await new Promise(resolve=>{const s=net.createServer();s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});});
- const env={...process.env};for(const k of Object.keys(env))if(/^(NOZELI_|CCB_|CODEX_|OMP_|PI_)/.test(k)||/AUTH|TOKEN|SECRET|PASSWORD|CREDENTIAL|API_?KEY/i.test(k)||['NODE_OPTIONS','ELECTRON_RUN_AS_NODE'].includes(k))delete env[k];
+ const env={...process.env};for(const k of Object.keys(env))if(k!=='XAUTHORITY'&&(/^(NOZELI_|CCB_|CODEX_|OMP_|PI_)/.test(k)||/AUTH|TOKEN|SECRET|PASSWORD|CREDENTIAL|API_?KEY/i.test(k)||['NODE_OPTIONS','ELECTRON_RUN_AS_NODE'].includes(k)))delete env[k];
  Object.assign(env,{NOZELI_CONFIG_ROOT:config,NOZELI_USER_DATA:profile,NOZELI_TEST_INSTANCE:'1',NOZELI_DEBUG_PORT:String(port),NOZELI_HIDDEN:'0'});
- child=spawn(release?path.join(release,'nozeli'):createRequire(import.meta.url)('electron'),[...(release?[]:[path.join(app,'src/main/main.cjs')]),'--ozone-platform=wayland'],{cwd:project,env,stdio:['ignore','pipe','pipe']});exit=new Promise(resolve=>child.once('exit',(code,signal)=>resolve({code,signal})));for(const s of[child.stdout,child.stderr])s.on('data',b=>log+=b);
+ child=spawn(release?path.join(release,'nozeli'):createRequire(import.meta.url)('electron'),[...(release?[]:[path.join(app,'src/main/main.cjs')]),'--ozone-platform='+(process.env.NOZELI_OZONE||'wayland')],{cwd:project,env,stdio:['ignore','pipe','pipe']});exit=new Promise(resolve=>child.once('exit',(code,signal)=>resolve({code,signal})));for(const s of[child.stdout,child.stderr])s.on('data',b=>log+=b);
  browser=await until(()=>puppeteer.connect({browserURL:'http://127.0.0.1:'+port,defaultViewport:null}).catch(()=>null),'CDP');
  shell=await until(async()=>{for(const page of await browser.pages())if(await page.evaluate(()=>window.__nozeliReady&&window.__workspaceScope?.role==='shell').catch(()=>false))return page;},'shell');shell.on('pageerror',error=>report.errors.push(error.message));
  if(await shell.$eval('#configuration-setup',n=>n.open))await shell.click('#configuration-cancel');

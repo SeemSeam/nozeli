@@ -183,7 +183,6 @@ try {
   const diffPoint=await page.$eval('.document-diff .cm-editor',el=>{const b=el.getBoundingClientRect();return{x:b.left+5,y:b.top+20};});await page.mouse.click(diffPoint.x,diffPoint.y,{button:'right'});await page.waitForSelector('#document-context-menu:not([hidden])');
   assert(!await page.$('[data-command="preview-toggle"]'));await page.keyboard.press('Escape');
   await page.click('#compare-mode');await page.click('#secondary-close');
-  await page.waitForSelector('#action-confirmation[open]');await page.click('#action-confirmation-accept');await page.waitForSelector('#action-confirmation[open]',{hidden:true});
   await page.waitForSelector('#secondary-pane[hidden]');await tick(100);
   await clickPreviewControl(page, 'markdown-preview-toggle');await split();
   mark('file comparison and history/diff keep two columns; source/preview mode resumes explicitly');

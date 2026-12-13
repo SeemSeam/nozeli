@@ -107,6 +107,21 @@ test('failed refresh preserves immutable prior view and frozen reference, close 
   h.reject();await assert.rejects(h.manager.invoke(h.scope,'isolated-preview.update',{...h.payload,generation:2}));assert.equal(first.webContents.dead,false);assert.equal(h.manager.slots.size,1);
   await h.manager.invoke(h.scope,'isolated-preview.close',{key:'report'});assert.equal(first.webContents.dead,true);assert.equal(h.manager.slots.size,0);await assert.rejects(h.manager.invoke(h.scope,'isolated-preview.open',{...h.payload,generation:2}));
 });
+test('opening a frozen report survives one controller change with the original receipt binding',async()=>{
+ const h=harness(),original=await h.manager.managedAgents.reportSource();
+ const move=()=>Object.assign(Error('original controller detached'),{sourceMoved:true,identity:'receipt-binding',projectInstanceId:'instance-1'});
+ h.manager.managedAgents.reportSource=async(_projectId,_objectId,binding)=>binding?original:{...original,readManifest:async()=>{throw move();}};
+ await h.manager.invoke(h.scope,'isolated-preview.open',h.payload);
+ const response=await h.sessions[0].handler({url:h.views[0].webContents.url,method:'GET'});
+ assert.match(await response.text(),/<h1>Immutable<\/h1>/);
+ h.manager.managedAgents.reportSource=async(_projectId,_objectId,binding)=>{
+  if(!binding)return {...original,readManifest:async()=>{throw move();}};
+  assert.deepEqual(binding,{expectedIdentity:'receipt-binding',projectInstanceId:'instance-1'});
+  throw Object.assign(Error('report receipt has changed'),{code:'REPORT_CHANGED'});
+ };
+ await assert.rejects(h.manager.invoke(h.scope,'isolated-preview.update',{...h.payload,generation:2}),{code:'REPORT_CHANGED'});
+ assert.equal(h.views[0].webContents.dead,false);
+});
 test('frozen source references with generic MIME display UTF-8 text, never binary replacements',async()=>{
  const h=harness();let bytes=Buffer.from('export const 结论 = "原冻结版本";\n');
  h.manager.managedAgents.reportSource=async()=>({report:{format:'html-static'},read:async()=>Buffer.from('<h1>Report</h1>'),readManifest:async()=>({references:[{id:'0'}]}),readReference:async()=>({kind:'artifact',relPath:'source.mjs',mediaType:'application/octet-stream',bytes})});
@@ -276,6 +291,24 @@ test('document-end appendix is expanded and routes frozen file/diff/details with
  wc.emit('will-frame-navigate',event,slot.endBase+'file/0');
  const current=[...h.manager.slots.values()][0];current.view.webContents.emit('will-frame-navigate',event,slot.endBase+'details');
  assert.equal(h.calls.filter(row=>row[1]?.type==='end-matter').length,3);assert.ok(h.calls.some(row=>row[1]?.generation===2&&/已过期/.test(row[1].message||'')));
+});
+
+test('the thirteenth frozen file has its own binary version and material routes',async()=>{
+ const h=harness(),source=await h.manager.managedAgents.reportSource();
+ const files=Array.from({length:13},(_,i)=>({relPath:`material/${i+1}.dat`,digest:'f'.repeat(64)}));
+ source.listArtifacts=async()=>({files});
+ source.readEndMatter=async()=>({projectId:'p',objectId:'object',metadataState:'verified',files:files.map(({relPath,digest},i)=>({relPath,candidateDigest:digest,binary:i===12,change:'modified'}))});
+ h.manager.managedAgents.reportSource=async()=>source;
+ await h.manager.invoke(h.scope,'isolated-preview.open',{...h.payload,endMatter:'files'});
+ const slot=[...h.manager.slots.values()][0],wc=h.views[0].webContents;
+ const served=await(await h.sessions[0].handler({url:wc.url,method:'GET'})).text();
+ assert.match(served,/material\/12\.dat<\/code><span>查看差异/);
+ assert.match(served,/material\/13\.dat<\/code><span>版本信息/);
+ for(const action of ['diff','file']){
+  assert.ok(served.includes(slot.endBase+action+'/12"'));
+  wc.emit('will-frame-navigate',{isMainFrame:true,preventDefault(){}},slot.endBase+action+'/12');
+ }
+ assert.deepEqual(h.calls.filter(row=>row[1]?.type==='end-matter').map(([,event])=>[event.action,event.relPath]),[['diff','material/13.dat'],['file','material/13.dat']]);
 });
 
 test('read-only appendices expose no decisions and handler-free reports have no dead links',async()=>{

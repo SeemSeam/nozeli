@@ -2,12 +2,16 @@
 const menu = '#document-context-menu:not([hidden])';
 const command = id => '.nozeli-context-menu:not([hidden]) [data-command="' + id + '"]';
 
-export async function openContentTools(rootPage, contentPage, viewId) {
-  await rootPage.locator('.workspace-pane:has([data-view-id="'+viewId+'"]) .workspace-pane-header').click({button:'right'});
-  await rootPage.waitForSelector('#workspace-title-menu:not([hidden]) [data-command="tools"]');
-  await rootPage.click('#workspace-title-menu [data-command="tools"]');
+export async function openContentTools(_rootPage, contentPage) {
+  await contentPage.locator('#document-more').click();
   await contentPage.waitForSelector(menu, {visible: true});
   return contentPage;
+}
+
+export async function documentLayoutAction(rootPage, contentPage, action) {
+  await openContentTools(rootPage, contentPage);
+  await contentPage.locator(`${menu} [data-command="document-layout"]`).click();
+  await rootPage.locator(`#workspace-title-menu:not([hidden]) [data-command=${JSON.stringify(action)}]`).click();
 }
 
 async function choose(contentPage, pathIds) {
@@ -32,16 +36,7 @@ async function scope(page) {
 
 export async function openContentToolsForPage(page) {
   const own = await scope(page);
-  if (own?.role === 'surface') {
-    for (const root of await page.browser().pages()) {
-      const candidate = await scope(root);
-      if (candidate && ['shell', 'detached'].includes(candidate.role) &&
-          (candidate.role === 'shell' ? own.windowId === 'main' : candidate.projectId === own.projectId && candidate.windowId === own.windowId)) {
-        return openContentTools(root, page, own.viewId);
-      }
-    }
-    throw Error('No native root found for document ' + own.viewId);
-  }
+  if (own?.role === 'surface') return openContentTools(null, page);
   const viewId = await page.evaluate(() => {
     const focused = document.querySelector('[data-workspace-group].is-focused [data-workspace-content]');
     return (focused || document.querySelector('[data-workspace-content][data-view-id]'))?.dataset.viewId;

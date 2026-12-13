@@ -28,12 +28,12 @@ export function mountDrawingEditor({getRect,getViewport,container=document.body,
  // Capsule toolbar: segmented tool group | ink settings | history | finish/exit,
  // with the frozen-source caption folded under the controls. The capsule floats
  // above the image — layout() positions it and never reserves layout space.
-setActionButton(pen,'draw');setActionButton(eraser,'erase');setActionButton(undo,'undo');setActionButton(redo,'redo');setActionButton(finish,'finish-drawing');setActionButton(cancel,'cancel-drawing',{label:fullscreen?'退出涂鸦':'取消涂鸦'});
+ setActionButton(pen,'draw');setActionButton(eraser,'erase');setActionButton(undo,'undo');setActionButton(redo,'redo');setActionButton(cancel,'cancel-drawing',{label:fullscreen?'退出涂鸦':'取消涂鸦'});
 if(onAdjustRange)setActionButton(adjust,'select-region',{label:'调整范围'});if(onSaveLocal)setActionButton(local,'note',{label:'仅保存本地备注，不发送给 AI'});
  const group=(...controls)=>{const g=document.createElement('div');g.className='drawing-group';g.append(...controls);return g;};
  const sep=()=>{const s=document.createElement('div');s.className='drawing-sep';s.setAttribute('aria-hidden','true');return s;};
  const row=document.createElement('div');row.className='drawing-controls-row';row.append(group(pen,eraser),sep(),group(color,width),sep(),group(undo,redo));
- if(onAdjustRange)row.append(sep(),adjust);if(onSaveLocal)row.append(local);finish.dataset.drawingAction='finish';row.append(sep(),finish,cancel);
+ if(onAdjustRange)row.append(sep(),adjust);if(onSaveLocal)row.append(local);finish.dataset.drawingAction='finish';row.append(sep(),group(finish,cancel));
  bar.append(row,source);root.append(clip,bar);container.append(root);
  let data=null,baseline=null,svg=null,stroke=null,tool='pen',frame=0,history=[],future=[],draft=null,finishing=false,generation=0,disposed=false;
  const setTool=t=>{tool=t;pen.setAttribute('aria-pressed',String(t==='pen'));eraser.setAttribute('aria-pressed',String(t==='eraser'));area.dataset.tool=t;};setTool('pen');pen.onclick=()=>setTool('pen');eraser.onclick=()=>setTool('eraser');
@@ -70,9 +70,22 @@ if(onAdjustRange)setActionButton(adjust,'select-region',{label:'调整范围'});
  const save=async(destination)=>{if(!draft||finishing)return;completeStroke();finishing=true;paint();const target=draft;try{const image=await compositeDrawing(target.regionImage.dataUrl,data);if(draft!==target)return;const value=structuredClone(data);await (destination==='local'?onSaveLocal:onFinish)(target,value,image,{destination});if(draft===target)suspend();}catch(e){onError(e.message);}finally{finishing=false;if(draft)paint();}};
  finish.onclick=()=>void save('conversation');local.onclick=()=>void save('local');
  adjust.onclick=async()=>{if(finishing||!draft)return;completeStroke();finishing=true;paint();try{await onAdjustRange?.(draft,structuredClone(data));}catch(e){onError(e.message);}finally{finishing=false;if(draft)paint();}};
- const keyboard=e=>{if(!draft)return;const mod=e.ctrlKey||e.metaKey,key=e.key.toLowerCase();if(e.key==='Escape'||mod&&(key==='z'||key==='y'||e.key==='Enter')){e.preventDefault();e.stopImmediatePropagation();if(finishing)return;if(e.key==='Escape')cancel.click();else if(e.key==='Enter')finish.click();else if(key==='y'||e.shiftKey)redo.click();else undo.click();}};window.addEventListener('keydown',keyboard,true);
+ const keyboard=e=>{if(!draft||e.isComposing||e.keyCode===229)return;const mod=e.ctrlKey||e.metaKey,key=e.key.toLowerCase();if(e.key==='Escape'||mod&&(key==='z'||key==='y'||e.key==='Enter')){e.preventDefault();e.stopImmediatePropagation();if(finishing||e.repeat&&e.key==='Enter')return;if(e.key==='Escape')cancel.click();else if(e.key==='Enter')finish.click();else if(key==='y'||e.shiftKey)redo.click();else undo.click();}};window.addEventListener('keydown',keyboard,true);
  const semantic={stroke(points){if(!draft||finishing)throw Error('画笔未就绪');completeStroke();checkpoint();data=validateDrawing({...data,strokes:[...data.strokes,{color:color.value,width:Math.min(.2,Number(width.value)/Math.min(data.width,data.height)),points}]});changed();},save:()=>save('conversation')};
  root.semantic=semantic;
-return {active:()=>!!draft,suspend,snapshot:()=>draft?{target:draft,drawing:structuredClone(data)}:null,async start(target){suspend();const token=generation,im=new Image();im.src=target.regionImage.dataUrl;await im.decode();if(disposed||token!==generation)return;const next=validateDrawing(target.drawing||{schema:DRAWING_SCHEMA,width:im.naturalWidth,height:im.naturalHeight,strokes:[]});if(next.width!==im.naturalWidth||next.height!==im.naturalHeight)throw Error('涂鸦与原始截图尺寸不同');draft=target;baseline=target.drawing?structuredClone(target.drawing):null;data=next;history=[];future=[];finishing=false;background.src=im.src;source.textContent=target.sourceSummary||((target.sources?.length)?target.sources.map(s=>s.summary||s.relPath||'工作区画面').join('；'):target.relPath?`${target.relPath} · 冻结版本 ${target.sourceDraftDigest||target.materialDigest||'待确认'} · 历史选区`:'工作区截图，未锚定文件');source.title=source.textContent;setTool('pen');root.hidden=false;onOwnership(true);paint();layout();},dispose(){disposed=true;window.removeEventListener('keydown',keyboard,true);suspend();root.remove();}};
+ return {active:()=>!!draft,suspend,snapshot:()=>draft?{target:draft,drawing:structuredClone(data)}:null,async start(target){
+  suspend();const token=generation,im=new Image();im.src=target.regionImage.dataUrl;await im.decode();if(disposed||token!==generation)return;
+  const next=validateDrawing(target.drawing||{schema:DRAWING_SCHEMA,width:im.naturalWidth,height:im.naturalHeight,strokes:[]});if(next.width!==im.naturalWidth||next.height!==im.naturalHeight)throw Error('涂鸦与原始截图尺寸不同');
+  draft=target;baseline=target.drawing?structuredClone(target.drawing):null;data=next;history=[];future=[];finishing=false;background.src=im.src;
+  const destination=target.drawingEdit?'更新原标签':fullscreen?'打开截图讨论':'打开选区讨论';
+  setActionButton(finish,'finish-drawing',{label:`完成涂鸦，${destination}，不发送`});
+  const digest=target.sourceDraftDigest||target.materialDigest;
+  const page=target.displayLocation?.page||target.anchor?.page;
+  const summary=target.sourceSummary||(target.sources?.length?target.sources.map(s=>s.summary||s.relPath||'工作区画面').join('；'):target.relPath?
+    [target.relPath.split(/[\\/]/).pop(),page?`第 ${page} 页`:'',digest?`冻结版本 ${digest.slice(0,8)}`:'版本待确认'].filter(Boolean).join(' · '):'工作区截图，未锚定文件');
+  source.textContent=`完成后${destination}，不发送 · ${summary}`;
+  source.title=[summary,target.relPath,digest].filter(Boolean).join(' · ');
+  setTool('pen');root.hidden=false;onOwnership(true);paint();layout();
+ },dispose(){disposed=true;window.removeEventListener('keydown',keyboard,true);suspend();root.remove();}};
 }
 export function mountRegionDrawing(options){return mountDrawingEditor(options);}

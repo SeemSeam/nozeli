@@ -57,6 +57,7 @@ try{
  await page.evaluate(()=>{fixture.mode('mismatch');return fixture.refresh();});
  assert.equal(await page.$$eval('.collaboration-repair',nodes=>nodes.length),6);
  assert.equal(await page.$eval('[data-bug-id="retryable"] button',node=>node.disabled),true);
+ assert.match(await page.$eval('.collaboration-repair-alert',node=>node.textContent),/上次修复快照.*权限受限/);
  await page.evaluate(()=>{fixture.mode('normal');return fixture.refresh();});
  // Cursor expiry in a later page also leaves old facts visible and disabled.
  await page.evaluate(()=>{fixture.hold();});await page.waitForFunction(()=>fixture.held());await page.evaluate(()=>{fixture.bump();fixture.release();});

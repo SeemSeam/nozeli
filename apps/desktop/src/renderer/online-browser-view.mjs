@@ -48,7 +48,7 @@ export function mountOnlineBrowser({root,scope,invoke,subscribe}){
   const view=createLocalWindowView({invoke,key:windowKey,initial});
   let windowState=initial;
   try{windowState=await view.load();}catch(error){fail(error);}
-  if(!discussion){discussion=mountWebDiscussion({call,identity,onError:fail,isHidden:()=>!discussionWindow||discussionWindow.node.hidden});discussion.setPage(state.url);discussion.setHeld(held);}
+  if(!discussion){discussion=mountWebDiscussion({call,identity,onError:fail,isHidden:()=>!discussionWindow||discussionWindow.node.hidden});discussion.setPage(state.url,state);discussion.setHeld(held);}
   discussionUrl=url;
   discussionWindow=mountLocalWindow({layer,key:windowKey,title:'网页讨论 · '+new URL(url).host,body:discussion.node,state:windowState,environment:viewportWindowEnvironment(layer,{defaultRect:()=>{const rect=viewport.getBoundingClientRect(),width=Math.min(340,Math.max(200,rect.width-24)),height=Math.min(500,Math.max(160,rect.height-24));return {x:Math.max(12,rect.right-width-12),y:Math.max(12,rect.top+12),width,height};},epoch:()=>identity.generation}),commitView:view.commitView,beforeHide:()=>discussion.flush(),onError:fail});
   scheduleBounds();
@@ -64,7 +64,7 @@ export function mountOnlineBrowser({root,scope,invoke,subscribe}){
   }).catch(fail);
   return discussionReady;
  }
- function receive(value){if(disposed||value?.viewId!==identity.viewId||value.key!==key||value.generation!==identity.generation)return;try{if(value.url)normalizeWebUrl(value.url);}catch{return;}state={...state,...value};if(!dirtyDraft&&doc.activeElement!==address){draft=state.url;address.value=draft;}discussion?.setPage(state.url);if(value.discussionOpen)void openDiscussion(value.discussionOpen);paint();scheduleBounds();}
+ function receive(value){if(disposed||value?.viewId!==identity.viewId||value.key!==key||value.generation!==identity.generation)return;try{if(value.url)normalizeWebUrl(value.url);}catch{return;}state={...state,...value};if(!dirtyDraft&&doc.activeElement!==address){draft=state.url;address.value=draft;}discussion?.setPage(state.url,state);if(value.discussionOpen)void openDiscussion(value.discussionOpen);paint();scheduleBounds();}
  function save(){clearTimeout(timer);timer=0;const viewState={...scope.viewState};if(dirtyDraft)viewState.addressDraft=address.value;else delete viewState.addressDraft;scope.viewState=viewState;const run=saveQueue.then(()=>call('workspace.command',{projectId:scope.projectId,requestKey:crypto.randomUUID(),command:{type:'restoreViewState',viewId:scope.viewId,viewState}}));saveQueue=run.catch(()=>{});return run;}
  async function flush(){if(composing)return {ok:false,composing:true,error:{code:'COMPOSING',message:'地址输入尚未结束。'}};try{await discussion?.flush();if(discussionWindow)await discussionWindow.flush();await save();return {ok:true};}catch(error){return {ok:false,error:{code:error.code||'WEB_STATE_SAVE_FAILED',message:error.message}};}}
  function overlay(){return held||doc.hidden||Boolean([...doc.querySelectorAll('dialog[open], [aria-modal="true"]:not([hidden]), .nozeli-context-menu:not([hidden]), details[open]')].some(el=>el.getClientRects().length));}

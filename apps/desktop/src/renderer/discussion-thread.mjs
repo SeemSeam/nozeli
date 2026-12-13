@@ -176,7 +176,7 @@ export function createDirectSendTransport({invoke,getProjectId}){
     const key=String(requestKey||crypto.randomUUID());
     if(flights.has(key))return flights.get(key);
     const promise=(async()=>{
-      const result=await invoke(background?'managed.task':'managed.send',{projectId,...(!background?{target:'frontdesk'}:{}),text,imageAttachments,requestKey:key,preserveDraft:true});
+      const result=await invoke(background?'managed.task':'managed.send',{projectId,...(!background?{target:'frontdesk',surface:'discussion'}:{}),text,imageAttachments,requestKey:key,preserveDraft:true});
       if(!result?.ok)throw new Error(result?.error?.message||'发送失败');
       const value=result.value||{};
       return {accepted:value.accepted!==false,requestId:value.requestId??value.jobId};

@@ -6,6 +6,7 @@ import {mountProviderSettings} from '../src/renderer/provider-settings.mjs';
 // IPC, not persistence, native-picker, or model execution evidence.
 function element(tag,doc){
  const n={tag,nodeType:1,children:[],dataset:{},attributes:{},listeners:{},disabled:false,value:'',text:'',id:''};
+ n.focus=()=>{doc.activeElement=n;};
  n.append=(...kids)=>{for(const k of kids){k.parent=n;n.children.push(k);}};
  n.prepend=(...kids)=>{for(const k of kids)k.parent=n;n.children.unshift(...kids);};
  n.before=(...kids)=>{const index=n.parent.children.indexOf(n);for(const k of kids)k.parent=n.parent;n.parent.children.splice(index,0,...kids);};
@@ -48,22 +49,43 @@ test('refresh reads independent application settings, and only explicit save con
  const f=fixture();await f.api.refresh();assert.equal(f.get('model').value,'source/one');assert.equal(f.get('effort').value,'low');assert.match(f.models.textContent,/nozeli 全局助手/);
  assert.deepEqual(f.calls.find(([op])=>op==='admin.status'),['admin.status',{}]);assert(!f.calls.some(([op])=>op==='admin.configure'));
  f.change('model','source/two');assert.equal(f.get('effort').value,'');f.change('effort','medium');await f.submit();
- assert.deepEqual(f.calls.find(([op])=>op==='admin.configure'),['admin.configure',{model:'source/two',effort:'medium',expectedRevision:3}]);assert.match(f.get('status').textContent,/已保存.*版本 4/);
+ assert.deepEqual(f.calls.find(([op])=>op==='admin.configure'),['admin.configure',{model:'source/two',effort:'medium',expectedRevision:3}]);assert.match(f.get('status').textContent,/已保存/);assert.doesNotMatch(f.get('status').textContent,/版本|已生效/);
  f.models.querySelector('[data-role-model-form]').listeners.submit({preventDefault(){}});await new Promise(resolve=>setImmediate(resolve));
  assert.deepEqual(Object.keys(f.calls.find(([op])=>op==='settings.models.save')[1]),['frontdesk','orchestrator','worker']);assert(!f.calls.some(([op])=>op==='admin.send'));
 });
 test('dirty selections retain their original revision across refresh, conflict recovers without losing input',async()=>{
  const f=fixture();await f.api.refresh();f.change('effort','high');f.state.configRevision=8;f.state.effort='low';await f.api.refresh();assert.equal(f.get('effort').value,'high');
- await f.submit();assert.equal(f.calls.find(([op])=>op==='admin.configure')[1].expectedRevision,3);assert.equal(f.get('effort').value,'high');assert.match(f.get('status').textContent,/未保存.*配置版本冲突.*最新配置版本/);
+ assert.match(f.get('status').textContent,/重新核对/);
+ await f.submit();assert.equal(f.calls.find(([op])=>op==='admin.configure')[1].expectedRevision,3);assert.equal(f.get('effort').value,'high');assert.match(f.get('status').textContent,/未保存.*配置版本冲突.*重新核对/);
  await f.submit();assert.equal(f.calls.filter(([op])=>op==='admin.configure').at(-1)[1].expectedRevision,8);assert.equal(f.state.effort,'high');
 });
 test('busy and in-flight configure block duplicate saves; failure preserves selections and reports accurately',async()=>{
  const f=fixture();f.state.busy=true;await f.api.refresh();await f.submit();assert.equal(f.get('save').disabled,true);assert(!f.calls.some(([op])=>op==='admin.configure'));
  f.state.busy=false;await f.api.refresh();f.change('effort','high');let finish;f.setConfigure(()=>new Promise(resolve=>{finish=resolve;}));const saving=f.submit();await f.submit();assert.equal(f.calls.filter(([op])=>op==='admin.configure').length,1);assert.equal(f.get('model').disabled,true);
  finish({ok:false,error:{message:'service refused'}});await saving;assert.equal(f.get('effort').value,'high');assert.match(f.get('status').textContent,/未保存.*service refused/);assert.equal(f.get('save').disabled,false);
+ assert.equal(f.api.dirtySection(),'settings-models');
  f.failStatus(true);await f.api.refresh();assert.equal(f.get('effort').value,'high');assert.match(f.get('status').textContent,/读取失败.*status unavailable/);
 });
 test('first status failure cannot configure or infer and a later refresh recovers',async()=>{
  const f=fixture();f.failStatus(true);await f.api.refresh();await f.submit();assert.equal(f.get('save').disabled,true);assert(!f.calls.some(([op])=>op==='admin.configure'||op==='admin.send'));
  f.failStatus(false);await f.api.refresh();assert.equal(f.get('save').disabled,false);
+});
+test('browsing is clean; saving one scope and refreshing cannot discard the other draft',async()=>{
+ const f=fixture();await f.api.refresh();const source=f.models.querySelector('[data-default-provider="worker"]');
+ source.value='source';source.onchange();assert.equal(f.api.dirtySection(),null);
+ const worker=f.models.querySelector('[data-default-role="worker"]');worker.value='source/one';worker.onchange();
+ f.change('effort','high');await f.submit();await f.api.refresh();
+ assert.equal(worker.value,'source/one');assert.equal(f.api.dirtySection(),'settings-models');
+ f.change('effort','low');await f.models.querySelector('[data-role-model-form]').listeners.submit({preventDefault(){}});
+ assert.equal(f.get('effort').value,'low');assert.equal(f.api.dirtySection(),'settings-models');
+ f.get('discard').onclick();assert.equal(f.get('effort').value,'high');assert.equal(f.api.dirtySection(),null);
+});
+test('focused assistant effort and model retain the original revision through a concurrent refresh',async()=>{
+ const f=fixture();await f.api.refresh();const effort=f.get('effort');document.activeElement=effort;
+ Object.assign(f.state,{configRevision:4,model:'source/two',effort:'medium'});await f.api.refresh();
+ assert.equal(effort.value,'low');assert.equal(f.get('model').value,'source/one');
+ f.change('effort','high');document.activeElement=null;effort.listeners.blur();
+ f.change('effort','low');f.change('effort','high');await f.submit();
+ assert.deepEqual(f.calls.find(([op])=>op==='admin.configure')[1],{model:'source/one',effort:'high',expectedRevision:3});
+ assert.equal(f.state.model,'source/two');assert.equal(f.api.dirtySection(),'settings-models');
 });

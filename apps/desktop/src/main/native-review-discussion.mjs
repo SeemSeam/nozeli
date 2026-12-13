@@ -36,6 +36,7 @@ export async function runReviewDiscard({workspace,managed,scope,payload,prepare=
 const denied=()=>Object.assign(Error('讨论窗口不属于当前报告或操作超出讨论权限。'),{code:'REVIEW_SCOPE_DENIED'});
 const childOps=new Set(['workspace.bootstrap','workspace.ready','session.flushed','managed.review.read','managed.review.instruction.read','managed.review.instruction.save','managed.review.discussion.read','managed.review.discussion.send','managed.timeline.read','workspace.displayView.read','workspace.displayView.write','workspace.reviewDiscussion.bounds','workspace.reviewDiscussion.latest']);
 childOps.add('settings.appearance.read');
+childOps.add('managed.recovery.resolve');
 childOps.add('workspace.reviewDiscussion.receipt');
 const modelOps=new Set(['managed.collaboration.status','managed.model.options','managed.model.set']);
 for(const op of modelOps)childOps.add(op);
@@ -56,8 +57,13 @@ const intakeOps=new Set(['workspace.bootstrap','workspace.ready','session.flushe
 childOps.add('workspace.reviewDiscussion.intakeRead');
 childOps.add('workspace.reviewDiscussion.requestHide');intakeOps.add('workspace.reviewDiscussion.requestHide');
 const taskBinding=row=>row.sourceJobId?{sourceJobId:row.sourceJobId}:{workId:row.workId};
-const sendOps=new Set(['managed.review.discussion.send','managed.work.chat.send',...queueOps]);
+const sendOps=new Set(['managed.review.discussion.send','managed.work.chat.send','managed.recovery.resolve',...queueOps]);
 sendOps.add('managed.model.set');
+childOps.add('managed.deviation.resolve');
+sendOps.add('managed.deviation.resolve');
+const controlOps=new Set(['managed.work.control.status','managed.work.control']);
+for(const op of controlOps)childOps.add(op);
+sendOps.add('managed.work.control');
 const receiptKey=p=>JSON.stringify([p.projectId,p.workId,p.objectId,p.reviewVersion,p.requestKey,p.text,p.applyDrafts===true,p.lane??null,p.importedSkill??null]);
 const workSurfaceId='work-discussion';
 const validWorkId=id=>typeof id==='string'&&id.length>0&&id.length<=512&&!/[\x00-\x1f]/.test(id);
@@ -94,8 +100,13 @@ export class NativeReviewDiscussionManager {
   }
   if(workChatOps.has(op)||queueOps.has(op)){
    if(!row.workMode||p.projectId!==row.projectId||p.workId!==row.workId)throw denied();
-   if(op==='managed.work.chat.send'&&row.objectId!==null)throw denied();
   }
+  if(controlOps.has(op)){
+   if(!row.workMode||row.readOnly||p.projectId!==row.projectId||p.workId!==row.workId||Object.hasOwn(p,'jobId'))throw denied();
+   if(op==='managed.work.control'&&(!this.visible(row)||p.expectedProjectInstanceId!==row.projectInstanceId||row.viewportOwner?.held||row.viewportOwner?.transferring||row.viewportOwner?.bindPending))throw denied();
+  }
+  if(op==='managed.deviation.resolve'&&(!row.workMode||p.projectId!==row.projectId||p.workId!==row.workId||!this.visible(row)))throw denied();
+  if(op==='managed.recovery.resolve'&&(p.projectId!==row.projectId||p.workId!==row.workId||p.confirmEffects!==true||row.readOnly||!this.visible(row)||row.viewportOwner?.held||row.viewportOwner?.transferring))throw denied();
   if(op.startsWith('managed.review.')){
    const signature=op==='managed.review.discussion.send'&&receiptKey(p);
    const sameReceipt=signature&&row.receipts?.get(p.requestKey)===signature;
@@ -254,7 +265,13 @@ export class NativeReviewDiscussionManager {
   return typeof objectId==='string'&&owner.projectId===projectId&&this.workspace.reviewReportOwns(owner,objectId)&&(!report?.objectId||report.objectId===objectId)&&(!report?.workId||report.workId===workId);
  }
  currentLauncher(from){
-  return from&&!from.owner.dead&&from.owner.generation===from.generation&&from.owner.projectId===from.projectId&&(from.kind==='report'?this.reportOwns(from.owner,from):this.workspace.shell===from.owner);
+  if(!from||from.owner.dead||from.owner.generation!==from.generation||from.owner.projectId!==from.projectId)return false;
+  if(from.kind==='report')return this.reportOwns(from.owner,from);
+  if(from.todoId){
+   const report=this.workspace.layouts.get(from.projectId)?.views[from.owner.viewId]?.viewState?.report;
+   return from.owner.kind==='report'&&report?.todoId===from.todoId;
+  }
+  return this.workspace.shell===from.owner;
  }
  launcher(row){const from=row.launcher;return this.currentLauncher(from)&&this.launcherVisible(from.owner,row.projectId)?from:{owner:row.owner,kind:row.workMode?'work':'report',objectId:row.objectId};}
  returnFocus(row,from){
@@ -518,7 +535,7 @@ export class NativeReviewDiscussionManager {
   this.refreshRow(row);
   const reason=!this.familyFocused(parent,row.win)?'inactive':!admitted()?'launcher-hidden':!row.boundsVisible||row.appliedEpoch!==row.epoch?'geometry':null;
   if(reason){row.requested=false;this.conceal(row);return deferred(reason);}
-  row.launcher=same?old:{owner,kind:from.kind,projectId:row.projectId,workId:row.workId,objectId:binding.objectId,generation:from.generation,key:from.key,shown:false};
+  row.launcher=same?old:{owner,kind:from.kind,projectId:row.projectId,workId:row.workId,objectId:binding.objectId,generation:from.generation,key:from.key,shown:false,...(from.todoId?{todoId:from.todoId}:{})};
   row.requested=true;row.activating=true;
   try{
    if(!row.win.isVisible())row.win.show();
@@ -559,8 +576,11 @@ export class NativeReviewDiscussionManager {
   });
  }
  async openWork(owner,p){
-  if(owner!==this.workspace.shell||owner.role!=='shell'||p.projectId!==owner.projectId||!validWorkId(p.workId)||Object.keys(p).some(k=>!['projectId','workId'].includes(k)))throw denied();
-  const {projectId,workId}=p,generation=owner.generation,binding={...p,objectId:null};
+  const shell=this.workspace.shell;
+  if(!shell||shell.dead||shell.projectId!==p.projectId||p.projectId!==owner.projectId||!validWorkId(p.workId)||Object.keys(p).some(k=>!['projectId','workId'].includes(k)))throw denied();
+  const report=owner.role==='surface'&&owner.kind==='report'?this.workspace.layouts.get(p.projectId)?.views[owner.viewId]?.viewState?.report:null;
+  if(owner!==shell&&!report?.todoId)throw denied();
+  const {projectId,workId}=p,binding={...p,objectId:null,...(report?.todoId?{todoId:report.todoId}:{})};
   return this.intent(owner,binding,'work','show',this.presentationKey(owner,p,'work'),async from=>{
    const project=await openingStep(from,'核对项目身份',()=>this.workspace.host.storage.requireRegistered(projectId)),key=this.workKey(project.instanceId,workId);
    from.stage='等待同一任务的窗口操作';
@@ -570,11 +590,12 @@ export class NativeReviewDiscussionManager {
     const {state}=await openingStep(from,'读取工作记录',()=>this.managed.projectionSource(projectId));
     const work=state.works?.find(item=>item.id===workId);
     if(!work)throw Object.assign(Error('本地工作账本身份无效'),{code:'WORK_NOT_FOUND'});
+    if(owner!==shell&&(work.readOnly||work.status!=='paused'||work.deviation?.todoId!==report.todoId||!['pending','replanned'].includes(work.deviation.status)))throw denied();
     if(!this.isCurrent(from))return deferred('superseded');
     this.assertPresentation(from);
     this.assertWorkBindingAvailable(projectId,workId);
     let row=this.workRows.get(key);
-    if(!row)row=await this.createWorkWindow(owner,project,workId,work.name,{objectId:null},undefined,from);
+    if(!row)row=await this.createWorkWindow(shell,project,workId,work.name,{objectId:null},undefined,from);
     return this.show(row,{objectId:null},from);
    });
   });

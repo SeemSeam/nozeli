@@ -3,7 +3,9 @@ import path from 'node:path';
 import { validateDocumentSource, isProjectDocumentSource, sameDocumentSource, documentResourceId, reviewTagNamespace } from '../domain/document-source.mjs';
 import { createLayout, validateLayout, reduceLayout, singleContentLayout, layoutGroups, findView, taskResourceId } from '../domain/workspace-layout.mjs';
 import {WorkspaceLayoutStore} from './workspace-layout-store.mjs';
+import {isSettingsSection} from '../domain/settings-sections.mjs';
 import {mergeDrawingMaterials} from '../domain/drawing-delivery.mjs';
+import {decodeRecoveryBytes} from '../domain/office-recovery.mjs';
 import {normalizeOfficeRecovery} from './office-recovery.mjs';
 import {readManagedObject} from '../agents/managed/managed-storage.mjs';
 import {ProjectTerminalHost} from './project-terminal.mjs';
@@ -15,10 +17,24 @@ import {CrossTreeSurfaces} from './cross-tree-surfaces.mjs';
 const fail = (code, message = code) => Object.assign(new Error(message), { code });
 const writes = new Set(['file.save','file.draft','file.retain','sheet.save','sheet.recover','word.save','word.import','document.image.put','annotation.add','annotation.update','annotation.remove','annotation.drawing','tag.put','tag.view','tag.reanchor','tag.material']);
 const surfaceOps = /^(file\.|document\.|annotation\.|tag\.|material\.|word\.|sheet\.|ppt\.|formatter\.|lsp\.(sync|request|status)$|tex\.|managed\.|report\.|project\.(open|list|children|search)$|agents\.(messages|reports)$|config\.status$|settings\.appearance\.read$|links\.openExternal$|project-terminal\.|state\.(read|write)$|view\.authorship$|session\.(flushed|requestClose|capture|resize|quitChoice)$)/;
+// Host-only proof attached by resolveTagModelSwitch. A symbol-keyed property
+// never survives IPC structured clone, so a renderer cannot supply it.
+const TAG_MODEL_ADMITTED=Symbol('tagModelAdmitted');
 const taskReads=new Set(['managed.status','managed.timeline.page','managed.timeline.read','managed.changes.list','managed.changes.read','managed.history.read','managed.artifact.list','managed.artifact.read']);
 const taskWorkspaceOps=new Set(['workspace.bootstrap','workspace.ready','workspace.command','workspace.control','workspace.displayView.read','workspace.displayView.write','managed.timeline.export','settings.appearance.read','session.flushed']);
 
 const topology=layout=>JSON.stringify({mainRoot:layout.mainRoot,detached:layout.detached.map(({id,root})=>({id,root})),views:Object.values(layout.views).map(({id,kind,resourceId,relPath})=>({id,kind,resourceId,relPath}))});
+function residentViewsByWindow(layout){
+  const residents=new Map();
+  for(const windowId of ['main',...layout.detached.map(w=>w.id)]){
+    const views=new Set();residents.set(windowId,views);
+    for(const group of layoutGroups(layout,windowId)){
+      if(group.activeViewId)views.add(group.activeViewId);
+      for(const id of (group.historyViewIds??[]).slice(0,3))views.add(id);
+    }
+  }
+  return residents;
+}
 export function restoreBounds(bounds, screen) {
   const fallback = { x: 80, y: 80, width: 1000, height: 760 };
   const b = bounds && ['x','y','width','height'].every(k => Number.isFinite(bounds[k])) ? bounds : fallback;
@@ -285,6 +301,7 @@ export class WorkspaceNative {
     return this.command(root,{projectId:record.projectId,expectedRevision:layout.revision,requestKey:randomUUID(),command:{type:'open',view:{kind:'document',relPath:p.relPath,documentSource:source,readOnly:true}}});
   }
   async resolvePayload(record,op,payload){
+    if(record.role==='surface'&&record.kind!=='conversation'&&op==='managed.model.set')return this.resolveTagModelSwitch(record,payload);
     if(record.role!=='surface'||!['annotation.remove','annotation.update'].includes(op))return payload;
     if(payload.projectId!==record.projectId)throw fail('PROJECT_SCOPE_DENIED');
     const store=await this.host.tagStore(record.projectId,record.documentSource),sidecar=(await store.all()).find(file=>file.tags.some(tag=>tag.id===payload.annotationId));
@@ -293,6 +310,22 @@ export class WorkspaceNative {
     if(relPath!==record.relPath||payload.relPath!==undefined&&payload.relPath!==relPath)throw fail('EDIT_LEASE_DENIED');
     if(!sameDocumentSource(this.payloadSource(payload),record.documentSource))throw fail('EDIT_LEASE_DENIED');
     return {...payload,relPath,documentSource:record.documentSource===undefined?undefined:structuredClone(record.documentSource)};
+  }
+  // A content surface may switch the FRONTDESK model only on behalf of an
+  // existing discussion tag on the document it displays. The tag is verified on
+  // every attempt (nothing is stored), its id is removed from the payload, and
+  // the proof is host-only. Reading state and options stays read-only.
+  async resolveTagModelSwitch(record,payload){
+    if(payload?.projectId!==record.projectId)throw fail('PROJECT_SCOPE_DENIED');
+    const {annotationId,...rest}=payload??{};
+    // The renderer treats every tag on a review document as read-only; the host
+    // holds the same line however the view was opened or leased.
+    const source=record.documentSource;
+    if(record.readOnly===true||(source!==undefined&&source?.type!=='project')||payload?.target!=='frontdesk'||typeof annotationId!=='string'||!annotationId)throw fail('CONVERSATION_OWNER_REQUIRED','只有当前可编辑项目文档上的讨论标签可以切换前台模型。');
+    const store=await this.host.tagStore(record.projectId,record.documentSource);
+    const sidecar=(await store.all()).find(file=>file.tags.some(tag=>tag.id===annotationId)),tag=sidecar?.tags.find(item=>item.id===annotationId);
+    if(!tag||sidecar.file.relPath!==record.relPath||tag.projection?.kind!=='discuss'||tag.projection?.removed===true)throw fail('CONVERSATION_OWNER_REQUIRED','该讨论标签已不在当前文档上，未切换模型。');
+    return Object.defineProperty({...rest},TAG_MODEL_ADMITTED,{value:true});
   }
   authorize(event, op, payload = {}) {
     const r = this.senders.get(event.sender?.id), frame = event.senderFrame;
@@ -303,6 +336,11 @@ export class WorkspaceNative {
     if(r.role==='demo-hint'){if(!this.demoControls.hintOwns(r)||!this.demoControls.hintAllowed(op))throw fail('IPC_DENIED');return r;}
     if(r.role==='review-discussion')return this.reviewDiscussions.authorize(r,op,payload);
     if(op.startsWith('managed.work.chat.')&&(r.role!=='shell'||payload.projectId!==r.projectId))throw fail('IPC_DENIED');
+    if(['managed.chat.recover','managed.chat.clarification'].includes(op)){
+      const conversation=r.role==='surface'&&r.kind==='conversation';
+      if((r.role!=='shell'&&!conversation)||!r.projectId||payload.projectId!==r.projectId)throw fail('IPC_DENIED');
+      if(this.lifecycle.has(r.projectId))throw fail('PROJECT_LIFECYCLE_ACTIVE');
+    }
     if(this.lifecycle.has(r.projectId)&&['managed.work.chat.send','managed.work.chat.retract','managed.work.chat.dispatch','managed.chat.retract','managed.chat.dispatch'].includes(op))throw fail('PROJECT_LIFECYCLE_ACTIVE');
     if(op==='workspace.tooltip.show'||op==='workspace.tooltip.hide'){this.tooltips.authorize(r);return r;}
     if (payload.projectId && payload.projectId !== r.projectId && !(r.role === 'shell' && (['demo.state','demo.exit','managed.status','managed.attention.ack','managed.fault.status','managed.work.control.status','managed.work.control','workspace.project','workspace.closeProject','workspace.recovery.detail','workspace.recovery.export','workspace.recovery.object','workspace.recovery.settle','workspace.recovery.tree.preview','workspace.recovery.tree.settle','project.open','project.remove','project.retry','project.lifecycle.preview','project.lifecycle.reconcile'].includes(op)||op==='demo.transition'&&payload.action==='stop'))) throw fail('PROJECT_SCOPE_DENIED');
@@ -366,7 +404,12 @@ export class WorkspaceNative {
     if (r.held && op.startsWith('managed.') && !['managed.collaboration.status','managed.model.options','managed.status','managed.session.options','managed.history.list','managed.history.read','managed.artifact.read','managed.artifact.list','managed.timeline.page','managed.timeline.read','managed.disposition','managed.review.read'].includes(op)) throw fail('TRANSFER_HELD');
     if (r.role === 'surface' && op === 'managed.draft' && r.kind !== 'conversation') throw fail('CONVERSATION_OWNER_REQUIRED');
     if(op==='managed.frontdesk.context.clear'&&r.role!=='shell'&&!(r.role==='surface'&&r.kind==='conversation'&&payload.projectId===r.projectId))throw fail('CONVERSATION_OWNER_REQUIRED');
-    if(op==='managed.model.set'&&r.role!=='shell'&&!(r.role==='surface'&&r.kind==='conversation'&&payload.projectId===r.projectId))throw fail('CONVERSATION_OWNER_REQUIRED');
+    // Switching a model belongs to the main conversation, or to a content
+    // surface acting for an existing discussion tag that resolvePayload has
+    // just verified (the symbol-keyed proof cannot arrive over IPC). Frontdesk
+    // only: no other Agent target, no conversation command, no other project.
+    const viaTag=r.role==='surface'&&payload[TAG_MODEL_ADMITTED]===true&&payload.target==='frontdesk'&&payload.projectId===r.projectId;
+    if(op==='managed.model.set'&&r.role!=='shell'&&!(r.role==='surface'&&r.kind==='conversation'&&payload.projectId===r.projectId)&&!viaTag)throw fail('CONVERSATION_OWNER_REQUIRED');
     if(op==='managed.session.command'&&r.role!=='shell'&&!(r.role==='surface'&&r.kind==='conversation'&&payload.projectId===r.projectId))throw fail('CONVERSATION_OWNER_REQUIRED');
     if (r.role !== 'shell' && op === 'managed.enable') throw fail('IPC_DENIED');
     return r;
@@ -431,7 +474,7 @@ export class WorkspaceNative {
   flush(records) {
     const selected=new Set(records);
     for(const owner of records)for(const row of this.reviewDiscussions?.workRowsForOwner(owner)??[])selected.add(row.record);
-    return Promise.all([...selected].filter(r=>!r.dead&&!['demo-controls','demo-hint'].includes(r.role)&&!(r.discussionRow?.workMode&&!this.reviewDiscussions?.owns(r.discussionRow))).map(r=>this.flushOne(r))).then(()=>this.host.settled());
+    return Promise.all([...selected].filter(r=>!r.dead&&!['demo-controls','demo-hint'].includes(r.role)&&!(r.discussionRow?.workMode&&!this.reviewDiscussions?.owns(r.discussionRow))).map(r=>this.flushOne(r))).then(async results=>{await this.host.settled();return results;});
   }
   async flushOne(record, channel = 'nozeli:flush', detail = {}) {
     // A terminally failed surface never becomes business-ready, yet it still owns
@@ -810,9 +853,22 @@ export class WorkspaceNative {
     if (!Number.isSafeInteger(payload.generation) || payload.generation < 0) throw fail('INVALID_RECOVERY_GENERATION');
     const key = `workspace:${record.viewId || record.role}`;
     const generation = record.generation;
-    const snapshot=structuredClone(payload);
+    const {sheetSnapshot, ...capture}=payload;
+    const snapshot=structuredClone(capture);
     delete snapshot.cleanOfficeBaseline;
-    snapshot.candidate=await normalizeOfficeRecovery(snapshot.kind,snapshot.candidate);
+    if(sheetSnapshot!==undefined){
+      if(snapshot.kind!=='sheet'||!isProjectDocumentSource(record.documentSource)||record.role==='surface'&&(record.kind!=='document'||record.relPath!==snapshot.relPath||this.leases.get(this.resourceOfRecord(record))?.viewId!==record.viewId))throw fail('EDIT_LEASE_DENIED');
+      const {recoveryPath}=await this.host.recoverSheet(record.projectId,snapshot.relPath,sheetSnapshot);
+      snapshot.candidate={sheetRecoveryPath:recoveryPath};
+    }else{
+      try{snapshot.candidate=await normalizeOfficeRecovery(snapshot.kind,snapshot.candidate);}
+      catch(error){if(snapshot.kind!=='sheet')throw error;throw fail('INVALID_SHEET_RECOVERY',error.message);}
+      // Keep large workbooks out of the bounded recovery-details payload.
+      if(snapshot.kind==='sheet'&&snapshot.candidate?.bytes?.data.length>7*1024*1024){
+        const object=await this.host.storage.putRecoveryObject(record.projectId,decodeRecoveryBytes(snapshot.candidate.bytes));
+        snapshot.candidate={sheetObject:object};
+      }
+    }
     // A byte-only PPT candidate is an original source read, never editing
     // proof. With unconfirmed edits reported, refusing keeps the live scene
     // instead of letting untouched source bytes masquerade as the retained
@@ -829,14 +885,14 @@ export class WorkspaceNative {
       const prior = await this.host.storage.getRecovery(record.projectId, key);
       if (record.dead || record.generation !== generation) throw fail('SURFACE_CHANGED');
       const status=snapshot.documentStatus,buffer=record.role==='surface'&&record.relPath?this.buffers.get(this.resourceOfRecord(record)):null;
-      const cleanOffice=!recoveryHeld(record)&&record.role==='surface'&&record.kind==='document'&&record.relPath===snapshot.relPath&&isProjectDocumentSource(record.documentSource)&&['word','sheet','ppt'].includes(snapshot.kind)&&status&&['dirty','composing','conflict','missing','readOnly'].every(key=>status[key]===false)&&/^[a-f0-9]{64}$/.test(snapshot.sourceDigest||'')&&snapshot.baseDigest===snapshot.sourceDigest&&(!buffer||buffer.sourceViewId===record.viewId&&buffer.kind===snapshot.kind&&!buffer.dirty&&!buffer.missing&&!buffer.conflict&&buffer.digest===snapshot.sourceDigest);
+      const cleanOffice=!recoveryHeld(record)&&record.role==='surface'&&record.kind==='document'&&record.relPath===snapshot.relPath&&isProjectDocumentSource(record.documentSource)&&['word','sheet','ppt'].includes(snapshot.kind)&&(snapshot.candidate?.bytes||snapshot.candidate?.sheetObject)&&status&&['dirty','composing','conflict','missing','readOnly'].every(key=>status[key]===false)&&/^[a-f0-9]{64}$/.test(snapshot.sourceDigest||'')&&snapshot.baseDigest===snapshot.sourceDigest&&(!buffer||buffer.sourceViewId===record.viewId&&buffer.kind===snapshot.kind&&!buffer.dirty&&!buffer.missing&&!buffer.conflict&&buffer.digest===snapshot.sourceDigest);
       if(cleanOffice&&!snapshot.candidate?.sheetSnapshot)snapshot.cleanOfficeBaseline={schemaVersion:1,sourceDigest:snapshot.sourceDigest};
       const ownerGeneration = `${record.recoveryOwner}:${record.generation}`;
       if (prior?.ownerGeneration === ownerGeneration && prior.generation > payload.generation) return {retained:true, generation:prior.generation};
       if (prior && prior.ownerGeneration !== ownerGeneration) await this.host.storage.putRecovery(record.projectId, `${key}:retained:${prior.ownerGeneration}`, prior);
       await this.host.storage.putRecovery(record.projectId, key, {...snapshot, ownerGeneration, retainedAt:new Date().toISOString()});
       for(const hold of record.treeRecoveryHolds?.values()??[])if(hold.coldCapsule)hold.coldCapsule.recovery=snapshot;
-      return {retained:true, generation:payload.generation};
+      return {retained:true,generation:payload.generation,...(snapshot.candidate?.sheetRecoveryPath?{sheetRecoveryPath:snapshot.candidate.sheetRecoveryPath}:{})};
     });
   }
   async bindProject(r, projectId) {
@@ -997,9 +1053,8 @@ export class WorkspaceNative {
     if(binding)return;
     // Views pushed to a group's recent history stay resident (bounded) so switching back
     // reuses the same renderer; only closed or aged-out views release their surface.
-    const resident=new Set();
-    for(const windowId of ['main',...layout.detached.map(w=>w.id)])for(const g of layoutGroups(layout,windowId)){if(g.activeViewId)resident.add(g.activeViewId);for(const id of (g.historyViewIds||[]).slice(0,3))resident.add(id);}
-    for (const [id, r] of this.surfaces) if (r.projectId === layout.projectId && !r.previewRecoveryFailed && (!layout.views[id]||r.kind!=='web'&&!resident.has(id))) this.destroySurface(r);
+    const residents=residentViewsByWindow(layout);
+    for (const [id, r] of this.surfaces) if (r.projectId === layout.projectId && !r.previewRecoveryFailed && (!layout.views[id]||r.kind!=='web'&&!residents.get(r.windowId)?.has(id))) this.destroySurface(r);
     for (const [id, r] of this.windows) if (id !== 'main' && r.projectId === layout.projectId && !layout.detached.some(w => w.id === id) && !this.isolatedPreview?.holdsWindow(r.win)) { r.closing = true; r.win.destroy(); this.windows.delete(id); }
   }
   destroySurface(r,{discardState=false}={}) {
@@ -1077,16 +1132,21 @@ export class WorkspaceNative {
       for(const owner of this.projectRecords(layout.projectId).filter(s=>s.kind==='web'&&!next.views[s.viewId])){const closed=await this.onlineBrowser?.closeScope(owner);if(closed?.cancelled||closed?.closed===false)throw fail('WEB_CLOSE_CANCELLED','网页仍有未提交输入，已保留。');}
       if(command.type==='restoreViewState')next.revision=layout.revision;
       for(const view of Object.values(next.views))if(view.kind==='conversation'&&!view.viewState?.draftOnly&&findView(next,view.id)&&!findView(layout,view.id))await this.requireConversation(next.projectId,'frontdesk');
+      const residents=residentViewsByWindow(next);
       const affected = this.projectRecords(layout.projectId).filter(s => {
         // Reading metadata cannot move or close a surface; flushing here can wait on the renderer that is awaiting this write.
         if(command.type==='restoreViewState')return false;
-        const before = findView(layout, s.viewId), after = findView(next, s.viewId);
-        return command.type==='restoreLayout' || !after || before?.windowId !== after.windowId;
+        const after = findView(next, s.viewId);
+        // A hidden sheet does not need a successful export to share a pane with
+        // chat; its iframe stays alive. Eviction/removal/reparenting still do.
+        const hiddenResidentSheet=!after&&s.kind==='document'&&/\.xlsx$/i.test(s.relPath)&&residents.get(s.windowId)?.has(s.viewId);
+        return command.type==='restoreLayout'||!hiddenResidentSheet&&after?.windowId!==s.windowId;
       });
       if(affected.some(s=>s.previewRecoveryFailed))throw fail('TRANSFER_RECOVERY_REQUIRED','报告正文迁移回滚尚未确认；保留窗口与阅读现场，禁止继续迁移。');
       for(const s of affected){s.transferring=true;s.wc.send('nozeli:workspace-control',{type:'transfer-hold',held:true});}
       const generations=new Map(affected.map(s=>[s,s.generation]));
-      try { await this.flush(affected);for(const s of affected)s.held=true; }
+      let retained;
+      try { retained=await this.flush(affected);for(const s of affected)s.held=true; }
       catch(error){for(const s of affected){s.transferring=false;if(!s.dead)s.wc.send('nozeli:workspace-control',{type:'transfer-hold',held:recoveryHeld(s)});this.persistPendingViewState(s);}throw error;}
       const knownSurfaces = new Set(this.surfaces.keys());
       const prepared = [], staged = [], pendingStates=new Map();
@@ -1138,6 +1198,18 @@ export class WorkspaceNative {
       try{await this.reconcile(next);}finally{for(const s of affected){s.transferring=false;s.held=recoveryHeld(s);if(!s.dead)s.wc.send('nozeli:workspace-control',{type:'transfer-hold',held:s.held});this.persistPendingViewState(s);}}
       this.projectVisibility(this.shell&&!this.shell.dead?this.shell.projectId:this.activeProjectId??layout.projectId);
       this.changed(next);
+      for(const receipt of retained??[])if(receipt.sheetRecovery){
+        const root=this.windows.get(r.windowId)??this.shell;
+        if(!root||root.dead)continue;
+        const notice={type:'sheet-draft-retained',projectId:next.projectId,...receipt.sheetRecovery};
+        root.wc.send('nozeli:workspace-control',notice);
+        for(const group of layoutGroups(next,root.windowId)){
+          const active=this.surfaces.get(group.activeViewId);
+          if(!active||active.dead)continue;
+          if(active.ready)active.wc.send('nozeli:workspace-control',notice);
+          else (active.pendingControls??=[]).push(notice);
+        }
+      }
       if(command.type==='open'&&command.view?.kind==='document'){
         // Honest open admission, decided OUTSIDE the serial queue after this
         // block returns: a fresh surface's own boot round-trips workspace.command
@@ -1355,13 +1427,21 @@ export class WorkspaceNative {
     }
     if(op==='workspace.focus'){
       if(r.role==='surface')throw fail('IPC_DENIED');const layout=await this.layout(r.projectId),found=findView(layout,p.viewId);if(!found||found.windowId!==r.windowId)throw fail('IPC_DENIED');const surface=this.surfaces.get(p.viewId);if(!surface||surface.dead||surface.contentFailed)throw fail('SURFACE_NOT_READY');
+      const documentTrigger=p.target==='document-layout-trigger'&&['document','diff'].includes(surface.kind);
       // closeContent-style lifecycle handoff: a freshly opened surface is often not
       // ready yet or still occluded by the asking dialog, so park the focus on the
       // record; the existing ready/bounds returnFocus hooks fire it once — and only
       // while — the surface is ready, visible and still its pane's active view. The
       // deadline drops a request nothing satisfied instead of firing it stale.
       const projectId=layout.projectId,deadline=Date.now()+15000;
-      const focus=()=>{if(Date.now()>deadline){surface.returnFocus=null;return;}if(!surface.dead&&surface.ready&&surface.view.getVisible()&&findView(this.layouts.get(projectId),surface.viewId)?.group.activeViewId===surface.viewId){surface.returnFocus=null;surface.wc.focus();surface.wc.send('nozeli:workspace-control',{type:'focus-content'});}};
+      const focus=()=>{
+        if(Date.now()>deadline||r.dead||surface.windowId!==r.windowId||r.projectId!==projectId){surface.returnFocus=null;return;}
+        if(!surface.dead&&surface.ready&&surface.view.getVisible()&&findView(this.layouts.get(projectId),surface.viewId)?.group.activeViewId===surface.viewId){
+          surface.returnFocus=null;
+          surface.wc.focus();
+          surface.wc.send('nozeli:workspace-control',{type:documentTrigger?'focus-document-layout-trigger':'focus-content'});
+        }
+      };
       surface.returnFocus=focus;focus();return {};
     }
     if (op === 'workspace.displayView.read' || op === 'workspace.displayView.write') {
@@ -1474,14 +1554,29 @@ export class WorkspaceNative {
         owner.win.show();owner.win.focus();if(owner.ready)owner.wc.focus();return {routed:true};
       }
       if(p.type==='open-settings'){
-        if(!['settings-appearance','settings-reading-display','settings-provider','settings-models','settings-agents','settings-recovery','settings-help'].includes(p.section))throw fail('INVALID_SETTINGS');
+        if(!isSettingsSection(p.section))throw fail('INVALID_SETTINGS');
         if((!this.shell||this.shell.dead)&&this.restoreShell)await this.restoreShell();
         if(!this.shell||this.shell.dead)throw fail('MAIN_WINDOW_UNAVAILABLE');
         const control={type:'open-settings',section:p.section,projectId:r.projectId};if(this.shell.ready)this.shell.wc.send('nozeli:workspace-control',control);else(this.shell.pendingControls??=[]).push(control);this.shell.win.show();this.shell.win.focus();return {};
       }
-      if(p.type==='conversation-layout-menu'){
+      if(p.type==='document-window-toggle'){
         const root=this.windows.get(r.windowId);
-        if(r.role!=='surface'||r.kind!=='conversation'||!root||root.dead||root.projectId!==r.projectId||!r.view.getVisible()||!Number.isFinite(p.x)||!Number.isFinite(p.y))throw fail('IPC_DENIED');
+        if(r.role!=='surface'||!['document','diff'].includes(r.kind)||!root||root.dead||root.projectId!==r.projectId||p.windowId!==r.windowId)throw fail('IPC_DENIED');
+        const available=()=>!root.dead&&!root.projectHidden&&root.win.isVisible()&&!root.win.isMinimized()&&!r.dead&&!r.transferring&&!r.held&&r.windowId===p.windowId&&r.view.getVisible();
+        if(!available())throw fail('IPC_DENIED');
+        const layout=await this.layout(r.projectId);
+        const location=findView(layout,r.viewId);
+        if(!available()||location?.windowId!==r.windowId||location.group.activeViewId!==r.viewId)throw fail('LAYOUT_STALE');
+        const mainGroups=r.windowId==='main'?null:layoutGroups(layout,'main');
+        const command=mainGroups
+          ? {type:'dock',windowId:r.windowId,targetGroupId:(mainGroups.find(group=>!group.activeViewId)||mainGroups.at(-1))?.id}
+          : {type:'floatOpen',viewId:r.viewId};
+        return this.command(root,{projectId:r.projectId,expectedRevision:layout.revision,requestKey:randomUUID(),command});
+      }
+      if(p.type==='conversation-layout-menu'||p.type==='document-layout-menu'){
+        const root=this.windows.get(r.windowId);
+        const allowed=p.type==='conversation-layout-menu'?r.kind==='conversation':['document','diff'].includes(r.kind);
+        if(r.role!=='surface'||!allowed||!root||root.dead||root.projectId!==r.projectId||!r.view.getVisible()||!Number.isFinite(p.x)||!Number.isFinite(p.y))throw fail('IPC_DENIED');
         const b=r.view.getBounds(),zoom=r.wc.getZoomFactor?.()||1,rootZoom=root.wc.getZoomFactor?.()||1;
         root.wc.focus();root.wc.send('nozeli:workspace-control',{type:p.type,projectId:r.projectId,viewId:r.viewId,clientX:(b.x+Math.max(0,Math.min(b.width,p.x*zoom)))/rootZoom,clientY:(b.y+Math.max(0,Math.min(b.height,p.y*zoom)))/rootZoom});return {};
       }
@@ -1545,12 +1640,12 @@ export class WorkspaceNative {
         if(conversation){const live=this.surfaces.get(conversation.id);if(live){live.conversationAdmitted=true;live.conversationDisconnected=false;live.conversationTarget='frontdesk';}}
         if(p.action==='prepare'){if(this.guidedDemo?.isDemo(projectId))return {projectId,target:'frontdesk',ready:true,demo:true,source:'demo-fixture'};r.drawingConversationProject=projectId;return {projectId,target:'frontdesk',ready:true};}
         const root=this.windows.get(r.windowId)||this.windows.get('main');if(!root)throw fail('NO_ROOT');
-        const localGroups=layoutGroups(layout,root.windowId),source=r.role==='surface'?findView(layout,r.viewId)?.group:null;
+        const localGroups=layoutGroups(current,root.windowId),source=r.role==='surface'?findView(current,r.viewId)?.group:null;
         const target=p.groupId?localGroups.find(g=>g.id===p.groupId):source||localGroups[0];
         if(!target)throw fail('INVALID_GROUP');
-        const found=conversation&&findView(layout,conversation.id);
+        const found=conversation&&findView(current,conversation.id);
         const action=conversation?(p.groupId&&found&&found.group.id!==target.id?{type:'move',viewId:conversation.id,targetGroupId:target.id}:{type:'activate',viewId:conversation.id,groupId:target.id}):{type:'open',groupId:target.id,view:{kind:'conversation'}};
-        const result=await this.command(root,{projectId:r.projectId,expectedRevision:layout.revision,requestKey:randomUUID(),command:action});
+        const result=await this.command(root,{projectId,expectedRevision:current.revision,requestKey:randomUUID(),command:action});
         const owner=this.surfaces.get(Object.values(result.layout.views).find(v=>v.kind==='conversation').id);if(!owner)throw fail('NO_ACTIVE_VIEW');
         owner.conversationAdmitted=true;owner.conversationDisconnected=false;owner.conversationTarget='frontdesk';
         if(owner.ready)owner.wc.send('nozeli:workspace-control',p);else(owner.pendingControls??=[]).push(p);owner.win.show();owner.win.focus();return {};
@@ -1605,13 +1700,13 @@ export class WorkspaceNative {
     }
   }
   async drag(r, op, p) {
-    const chat=r.role==='surface'&&r.kind==='conversation';
-    if(r.role==='surface'&&(!chat||!['workspace.drag.begin','workspace.drag.update','workspace.drag.end','workspace.drag.cancel'].includes(op)))throw fail('IPC_DENIED');
-    const root=chat?this.windows.get(r.windowId):r;
+    const contentTitle=r.role==='surface'&&['conversation','document','diff'].includes(r.kind);
+    if(r.role==='surface'&&(!contentTitle||!['workspace.drag.begin','workspace.drag.update','workspace.drag.end','workspace.drag.cancel'].includes(op)))throw fail('IPC_DENIED');
+    const root=contentTitle?this.windows.get(r.windowId):r;
     if(!root||root.dead||root.projectId!==r.projectId)throw fail('IPC_DENIED');
     if (op === 'workspace.drag.begin') {
       const layout = await this.layout(r.projectId);
-      if(chat&&(p.viewId!==r.viewId||p.groupId||r.transferring||r.held||!r.view.getVisible()||findView(layout,r.viewId)?.group.activeViewId!==r.viewId))throw fail('IPC_DENIED');
+      if(contentTitle&&(p.viewId!==r.viewId||p.groupId||r.transferring||r.held||!r.view.getVisible()||findView(layout,r.viewId)?.group.activeViewId!==r.viewId))throw fail('IPC_DENIED');
       if (!!p.viewId === !!p.groupId) throw fail('INVALID_DRAG');
       if (p.viewId ? findView(layout,p.viewId)?.windowId !== r.windowId : !layoutGroups(layout,r.windowId).some(g => g.id === p.groupId)) throw fail('IPC_DENIED');
       for(const [id,d] of this.drags)if(d.projectId===r.projectId){if(d.ending)throw fail('INVALID_DRAG');this.finishDrag(id,d,true);}

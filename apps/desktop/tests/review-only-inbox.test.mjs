@@ -9,8 +9,8 @@ import {ManagedProjects} from '../src/agents/managed-projects.mjs';
 
 const permission={id:'approval',kind:'attention',status:'open',destination:{kind:'conversation',target:'frontdesk',ownerId:'original-owner',interactionId:'approval-1',question:{method:'approve'}}};
 
-test('right inbox admits only results and real approval requests without changing persistent facts',()=>{
- const kinds=['problem','routing','frontdesk-route','deviation','recovery','system','closure','git','merge-constraint'];
+test('right inbox keeps user decisions separate from backstage records',()=>{
+ const kinds=['problem','routing','frontdesk-route','recovery','system','closure','git','merge-constraint'];
  const backstage=kinds.map(kind=>({id:kind,kind,status:'open'}));
  for(const method of ['select','input','ask','askDialog','confirm'])backstage.push({id:method,kind:'attention',status:'open',destination:{kind:'conversation',question:{method}}});
  for(const kind of ['connection','settings','native-draft','terminal'])backstage.push({id:kind,kind:'attention',status:'open',destination:{kind}});

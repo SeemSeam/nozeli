@@ -96,7 +96,7 @@ const debugPort = await new Promise(resolve => {
   socket.listen(0, '127.0.0.1', () => { const port = socket.address().port; socket.close(() => resolve(port)); });
 });
 const env = {...process.env, HOME: home, XDG_CONFIG_HOME: path.join(home, '.config'), XDG_DATA_HOME: path.join(home, '.local/share'), XDG_CACHE_HOME: path.join(home, '.cache'), NOZELI_TEST_INSTANCE: '1', NOZELI_CONFIG_ROOT: path.join(out, '.Nozeli'), NOZELI_USER_DATA: path.join(out, '.Nozeli/desktop'), NOZELI_TEST_PICK: project + '\n' + otherProject, NOZELI_DEBUG_PORT: String(debugPort), NOZELI_HIDDEN: '0', NOZELI_SHOT_DIR: path.join(out, 'window-operations')};
-for (const key of Object.keys(env)) if (/^(?:CCB_|CODEX_|PI_|OMP_)/.test(key) || /AUTH|TOKEN|SECRET|PASSWORD|CREDENTIAL|API_?KEY|PRIVATE_?KEY/i.test(key)) delete env[key];
+for (const key of Object.keys(env)) if (key !== 'XAUTHORITY' && (/^(?:CCB_|CODEX_|PI_|OMP_)/.test(key) || /AUTH|TOKEN|SECRET|PASSWORD|CREDENTIAL|API_?KEY|PRIVATE_?KEY/i.test(key))) delete env[key];
 delete env.ELECTRON_RUN_AS_NODE;
 delete env.NOZELI_AGENT_FIXTURE;
 async function invoke(op, payload = {}, page = shell) {

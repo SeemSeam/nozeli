@@ -7,3 +7,11 @@ test('saved choices retained and explicit root/program respected',()=>{assert.eq
 test('commented includes and cyclic input do not fabricate ownership',()=>{const t=new Map(texts);t.set('b/main.tex','\\documentclass{article}\n% \\input{../a/chapter}\n\\input{main}');assert.equal(run({texts:t}).root,'a/main.tex');});
 
 test('missing saved main is replaced by current main without changing saved engine',()=>{const r=run({current:'a/main.tex',config:{root:'deleted.tex',engine:'lualatex'},hasConfig:true});assert.equal(r.root,'a/main.tex');assert.equal(r.engine,'lualatex');});
+test('comparison refuses unrelated TeX roots even with only one root',()=>{
+  const files=new Map([['main.tex','\\documentclass{article}'],['scratch.tex','unrelated'],['chapter.tex','included']]);
+  const config={root:'main.tex',engine:'tectonic'};
+  const resolve=current=>inferTex({texts:files,current,config,tools:{tectonic:true},hasConfig:true,requireReachableRoot:true}).root;
+  assert.equal(resolve('scratch.tex'),'');
+  files.set('main.tex','\\documentclass{article}\n\\input{chapter}');
+  assert.equal(resolve('chapter.tex'),'main.tex');
+});

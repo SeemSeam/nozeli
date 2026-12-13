@@ -59,7 +59,7 @@ async function open(rel) {
 async function chooser(history = false) { await contentToolForPage(page, ['history', 'compareFile']); await page.waitForSelector('#beside-dialog[open]'); if (history) await page.click('#beside-source-history'); await page.waitForFunction(() => !document.querySelector('#beside-open').disabled); }
 async function historical(revision) { await chooser(true); await page.select('#beside-version', String(revision)); await page.click('#beside-diff'); await page.waitForSelector('.document-diff .cm-mergeView'); await tick(150); }
 const diffText = () => page.$$eval('.document-diff-body .cm-content', nodes => nodes.map(node => node.cmTile.root.view.state.doc.toString()));
-async function closeDiff() { await page.click('#secondary-close');await page.waitForSelector('#action-confirmation[open]');await page.click('#action-confirmation-accept'); await page.waitForFunction(() => !document.querySelector('.document-diff') && document.querySelector('#secondary-pane').hidden); }
+async function closeDiff() { await page.click('#secondary-close'); await page.waitForFunction(() => !document.querySelector('.document-diff') && document.querySelector('#secondary-pane').hidden); }
 async function shot(name) { await page.screenshot({ path: path.join(out, name + '.png') }); }
 try {
   child = launch(); attach(); await connect(); await resize(1440);

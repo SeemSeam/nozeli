@@ -1,14 +1,27 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { documentCommands, formatEditor } from '../src/renderer/document-context-menu.mjs';
+import { documentCommands, documentMoreCommands, pdfPageReference, formatEditor } from '../src/renderer/document-context-menu.mjs';
 const flatten=items=>items.flatMap(item=>[item,...flatten(item.children||[])]);
 const ids = surface => flatten(documentCommands(surface)).filter(x => x.id).map(x => x.id);
-test('TeX preview and refresh remain available without automatic compilation',()=>{
+test('read mode offers one edit command in each menu, even when the toolbar collapses',()=>{
+  const file={kind:'text',reading:true,canMode:true,preview:{kind:'markdown'}};
+  const edits=commands=>flatten(commands).filter(item=>['text-mode','edit'].includes(item.id)).map(item=>item.id);
+  assert.deepEqual(edits(documentCommands(file)),['edit']);
+  assert.deepEqual(edits(documentMoreCommands(file)),['text-mode']);
+});
+test('file previews cite the PDF itself, compiled previews cite the exact build',()=>{
+  const file={kind:'pdf',secondary:true,preview:{kind:'tex'},relPath:'目录/paper.pdf',page:2};
+  assert.equal(pdfPageReference(file),'目录/paper.pdf · 第 2 页');
+  assert.ok(ids(file).includes('page'));
+  const compiled={...file,relPath:'src/main.tex',buildId:'0123456789abc'};
+  assert.equal(pdfPageReference(compiled),'src/main.tex（编译PDF · 01234567） · 第 2 页');
+  assert.throws(()=>pdfPageReference({...compiled,buildId:undefined}),/来源/);
+});
+test('TeX uses one Preview menu action whether the PDF is open or closed',()=>{
  for(const visible of [false,true]){
   const menu=flatten(documentCommands({kind:'text',relPath:'nested/main.tex',editable:true,preview:{kind:'tex',visible,linked:false}}));
   assert(menu.some(x=>x.id==='texBuild'));
-  assert.equal(menu.find(x=>x.id==='preview-toggle').checked,visible);
-  assert.equal(menu.find(x=>x.id==='preview-refresh').label,'刷新预览');
+  assert.deepEqual(menu.filter(x=>['preview-toggle','preview-refresh'].includes(x.id)),[{id:'preview-toggle',label:'预览'}]);
   assert(!menu.some(x=>x.id==='tex-auto'));
  }
  assert(!ids({kind:'text',preview:{kind:'markdown',visible:true}}).includes('preview-refresh'));

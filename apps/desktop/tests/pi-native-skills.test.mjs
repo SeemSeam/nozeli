@@ -42,6 +42,22 @@ test('restricted catalogs and limits cannot grant ordinary tools or larger budge
  assert.deepEqual(validateRestrictedTools(policy,[{name:'nozeli_project_read'}]),[{name:'nozeli_project_read'}]);
 });
 
+test('Worker discussion allows only native reads of trusted Worker skills',async()=>{
+ const resources=await trustedRoleResources('worker'),restricted=restrictedPolicy('worker-discussion');
+ const turn={restricted,allowedTools:new Set()},hooks=new Map();let reader;
+ nativeRoleExtension({cwd:process.cwd(),resources,getTurn:()=>turn,onApi:()=>{}})({registerTool:tool=>{reader=tool;},on:(name,handler)=>hooks.set(name,handler)});
+ assert.deepEqual(validateRestrictedTools(restricted,[]),[]);
+ assert.throws(()=>restrictedPolicy('worker-discussion',{maxTurns:13}),{code:'PI_INVALID_PARAMS'});
+ for(const name of ['write','edit','bash','nozeli_publish','nozeli_maintenance','read']){
+  assert.throws(()=>validateRestrictedTools(restricted,[{name}]),{code:'PI_INVALID_PARAMS'});
+  if(name!=='read')assert.equal((await hooks.get('tool_call')({toolName:name},{})).block,true);
+ }
+ assert.equal(await hooks.get('tool_call')({toolName:'read'},{}),undefined);
+ const skill=[...resources.allowed.keys()].find(file=>file.includes('worker-report'));
+ assert.equal((await reader.execute('trusted',{path:skill},undefined,undefined,{})).isError,undefined);
+ assert.equal((await reader.execute('project',{path:path.resolve('package.json')},undefined,undefined,{})).isError,true);
+});
+
 test('restricted native read reaches real Pi reader only for exact trusted skills',async()=>{
  const resources=await trustedRoleResources('orchestrator');
  let turn={restricted:restrictedPolicy('project-initialization',{maxToolCalls:2,maxTurns:1}),allowedTools:new Set(['nozeli_project_read'])};

@@ -41,10 +41,22 @@ async function appearance(theme,size){
  await shell.keyboard.press('Escape');
  await doc.waitForFunction(({theme,size})=>document.documentElement.dataset.theme===theme&&getComputedStyle(document.documentElement).getPropertyValue('--chrome-font-size').trim()===size+'px',{}, {theme,size});
 }
-async function normal(){
- await doc.click('#secondary-close');
+async function requestDeletion(){
+ const trigger=await visibleNoteControl('[data-tag-more]');
+ await trigger.click();await trigger.dispose();
+ const remove='.nozeli-context-menu:not([hidden]) [data-command=card-remove]';
+ await doc.waitForSelector(remove,{visible:true});
+ const menu=await doc.$eval(remove,button=>{
+   const panel=getComputedStyle(button.closest('[role=menu]')),caption=getComputedStyle(button.querySelector('span'));
+   return {theme:document.documentElement.dataset.theme,forced:matchMedia('(forced-colors:active)').matches,
+     background:panel.backgroundColor,ink:caption.color,fontSize:caption.fontSize,chrome:getComputedStyle(document.documentElement).getPropertyValue('--chrome-font-size').trim()};
+ });
+ assert.notEqual(menu.ink,menu.background);assert.equal(menu.fontSize,menu.chrome);
+ (report.cardMenus??=[]).push(menu);
+ await doc.click(remove);
  await doc.waitForSelector('#action-confirmation[open]',{visible:true});
- assert.equal(await doc.$eval('#action-confirmation-title',n=>n.textContent),'关闭对照文件？');
+ assert.equal(await doc.$eval('#action-confirmation-title',n=>n.textContent),'删除这条备注？');
+ assert.equal(await doc.$eval('#action-confirmation-cancel',n=>n===document.activeElement),true);
 }
 async function cancel(){
  await doc.keyboard.press('Escape');
@@ -71,7 +83,7 @@ try{
  const originals={'reading.md':'# Synthetic reading\n\nDisposable confirmation target sentence.\n\nKeep original source bytes.\n','comparison.md':'# Temporary comparison\n\nNo user content.\n'};
  for(const [name,text]of Object.entries(originals))await writeFile(path.join(project,name),text);
  const port=await new Promise(resolve=>{const s=net.createServer();s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});});
- const env={...process.env};for(const key of Object.keys(env))if(/^(NOZELI_|CCB_|CODEX_|OMP_|PI_)/.test(key)||/AUTH|TOKEN|SECRET|PASSWORD|CREDENTIAL|API_?KEY|PRIVATE_?KEY/i.test(key))delete env[key];
+ const env={...process.env};for(const key of Object.keys(env))if(key!=='XAUTHORITY'&&(/^(NOZELI_|CCB_|CODEX_|OMP_|PI_)/.test(key)||/AUTH|TOKEN|SECRET|PASSWORD|CREDENTIAL|API_?KEY|PRIVATE_?KEY/i.test(key)))delete env[key];
  Object.assign(env,{NOZELI_TEST_INSTANCE:'1',NOZELI_TEST_PICK:project,NOZELI_CONFIG_ROOT:config,NOZELI_USER_DATA:profile,NOZELI_DEBUG_PORT:String(port),NOZELI_HIDDEN:'0',NOZELI_SHOT_DIR:out});
  child=spawn(binary,[...(process.env.NOZELI_TEST_BINARY?[]:[path.join(source,'src/main/main.cjs')]),'--ozone-platform='+(process.env.NOZELI_OZONE||'wayland')],{cwd:os.tmpdir(),env,stdio:['ignore','pipe','pipe']});
  child.on('error',e=>report.launchError=String(e));for(const stream of [child.stdout,child.stderr])stream.on('data',b=>log+=b);
@@ -80,15 +92,13 @@ try{
  await shell.click('#file-tree [data-path="reading.md"]');doc=await scoped('document');await doc.waitForSelector('#text-preview p',{visible:true});
  doc.on('pageerror',e=>report.errors.push(String(e)));
  report.bootstrap=await invoke(doc,'workspace.bootstrap');
- // Native pane chrome hides close-subject. Use the real visible comparison-close action instead.
- report.legacyClose=await doc.$eval('#close-subject',n=>({hidden:n.hidden,bounds:n.getBoundingClientRect().toJSON(),display:getComputedStyle(n).display}));
- await contentToolForPage(doc,['history','compareFile']);await doc.waitForSelector('#beside-dialog[open]');await doc.select('#beside-file','comparison.md');await doc.click('#beside-open');await doc.waitForSelector('#secondary-close',{visible:true});
- // Persist the P0 baseline before annotation setup, so later fixture failures cannot erase it.
+ // Read-only comparison closes directly; the disposable note below exercises confirmation.
  await invoke(shell,'session.resize',{width:1440,height:900});
  for(const theme of ['light','dark']){
-  await appearance(theme,13);await normal();
-  await snapshot('baseline-1440-'+theme+'-13-normal','real GUI: visible comparison close; captured before annotation setup');
-  await cancel();
+  await appearance(theme,13);
+  await contentToolForPage(doc,['history','compareFile']);await doc.waitForSelector('#beside-dialog[open]');await doc.select('#beside-file','comparison.md');await doc.click('#beside-open');await doc.waitForSelector('#secondary-close',{visible:true});
+  await doc.click('#secondary-close');await doc.waitForSelector('#secondary-pane[hidden]');
+  assert.equal(await doc.$('#action-confirmation[open]'),null);report.checks.push(theme+': read-only comparison closed directly');
   await writeFile(path.join(out,'report.json'),JSON.stringify(report,null,2));
  }
  await appearance('light',13);
@@ -116,30 +126,44 @@ try{
  // Markdown keeps a hidden editor projection before the visible preview projection.
  // Select the real visible element, never Puppeteer's first (hidden) match.
  // Compact card: edit/delete live behind the card menu ([data-tag-more]).
- const editNote=await visibleNoteControl('.note-anchor.tag-note [data-tag-more]');await editNote.click();await editNote.dispose();
- await doc.click('.nozeli-context-menu:not([hidden]) [data-command=card-edit]');
- const noteEditor=await visibleNoteControl('.note-projection.tag-chat-window textarea');await noteEditor.type(' — KEEP_UNSAVED_NOTE_EDIT');await noteEditor.dispose();
- const continuity=()=>doc.evaluate(()=>({noteDraft:[...document.querySelectorAll('.note-projection.tag-chat-window textarea')].find(n=>n.getBoundingClientRect().height>0)?.value,noteInput:document.querySelector('#note-input').value,text:window.__nozeliInput?.text(),selection:window.__nozeliInput?.selection(),composer:document.querySelector('#composer').value,annotationCount:new Set([...document.querySelectorAll('.note-anchor')].map(n=>n.dataset.annotation)).size}));
- const before=await continuity();
  const matrix=process.env.NOZELI_CONFIRMATION_FULL_MATRIX==='1'
   ? [1440,390].flatMap(width=>['light','dark'].flatMap(theme=>[13,20].map(size=>({width,theme,size}))))
   : [{width:1440,theme:'light',size:13},{width:1440,theme:'dark',size:13},{width:390,theme:'dark',size:20}];
  for(const {width,theme,size} of matrix){
-  await invoke(shell,'session.resize',{width,height:900});await appearance(theme,size);await pause(150);
+  await invoke(shell,'session.resize',{width,height:900});await appearance(theme,size);
   const base=`${width}-${theme}-${size}`;
-  await normal();assert.equal(await doc.$eval('#action-confirmation-cancel',n=>n===document.activeElement),true);await snapshot(base+'-normal','real GUI: native content tools → compare file → close comparison');if(process.env.NOZELI_CONFIRMATION_KEYBOARD==='1')await keyboardEvidence(base+'-normal');await cancel();
-  assert.equal(await doc.$eval('#secondary-close',n=>n===document.activeElement),true);
-  const deleteNote=await visibleNoteControl('.note-anchor.tag-note [data-tag-more]');await deleteNote.click();await doc.click('.nozeli-context-menu:not([hidden]) [data-command=card-remove]');await doc.waitForSelector('#action-confirmation[open]',{visible:true});await snapshot(base+'-danger','real GUI: disposable local annotation → edit → delete; cancel only');if(process.env.NOZELI_CONFIRMATION_KEYBOARD==='1')await keyboardEvidence(base+'-danger');await cancel();
-  assert.equal(await deleteNote.evaluate(n=>n===document.activeElement),true);await deleteNote.dispose();
-  await normal();await doc.click('#action-confirmation-skip');
+  await requestDeletion();await snapshot(base+'-saved','real GUI: saved note deletion');
+  if(process.env.NOZELI_CONFIRMATION_KEYBOARD==='1')await keyboardEvidence(base+'-saved');
+  await cancel();assert(await doc.evaluate(()=>document.activeElement.matches('[data-tag-more]')));
+  await requestDeletion();await doc.click('#action-confirmation-skip');
   try{await chmod(store,0o500);storageBlocked=true;await doc.click('#action-confirmation-accept');await doc.waitForSelector('#action-confirmation-error:not([hidden])',{visible:true,timeout:10000});await doc.focus('#action-confirmation-cancel');await snapshot(base+'-error','real GUI + bounded filesystem fault injection: isolated profile layout storage read-only');}
   finally{await chmod(store,0o700);storageBlocked=false;}
   if(process.env.NOZELI_CONFIRMATION_KEYBOARD==='1')await keyboardEvidence(base+'-error');
+  await cancel();assert(await doc.evaluate(()=>document.activeElement.matches('[data-tag-more]')));
+ }
+ const light=report.cardMenus.find(menu=>menu.theme==='light'),dark=report.cardMenus.find(menu=>menu.theme==='dark');
+ if(!light.forced&&!dark.forced)assert.notEqual(light.background,dark.background);
+ await invoke(shell,'session.resize',{width:1440,height:900});await appearance('light',13);
+ const editNote=await visibleNoteControl('[data-tag-more]');await editNote.click();await editNote.dispose();
+ await doc.click('.nozeli-context-menu:not([hidden]) [data-command=card-edit]');
+ const noteEditor=await visibleNoteControl('.note-projection.tag-chat-window textarea');await noteEditor.type(' — KEEP_UNSAVED_NOTE_EDIT');await noteEditor.dispose();
+ // Seed an existing project opt-out through the native surface's real settings path.
+ const stored=await invoke(doc,'workspace.settings',{projectId:report.bootstrap.projectId,workspace:{confirmationSkips:{deleteNote:true}}});
+ assert.equal(stored.state.workspace.confirmationSkips.deleteNote,true);
+ await doc.waitForFunction(()=>!document.querySelector('#restore-action-confirmations').hidden);
+ const continuity=()=>doc.evaluate(()=>({noteDraft:[...document.querySelectorAll('.note-projection.tag-chat-window textarea')].find(n=>n.getBoundingClientRect().height>0)?.value,noteInput:document.querySelector('#note-input').value,text:window.__nozeliInput?.text(),selection:window.__nozeliInput?.selection(),composer:document.querySelector('#composer').value,annotationCount:new Set([...document.querySelectorAll('.note-anchor')].map(n=>n.dataset.annotation)).size}));
+ const before=await continuity();
+ for(const {width,theme,size} of matrix){
+  await invoke(shell,'session.resize',{width,height:900});await appearance(theme,size);await pause(150);
+  const base=`${width}-${theme}-${size}`;
+  await requestDeletion();assert(await doc.$eval('#action-confirmation-skip',n=>n.disabled&&!n.getClientRects().length));
+  await snapshot(base+'-danger','real GUI: edited note deletion cannot be skipped');
+  if(process.env.NOZELI_CONFIRMATION_KEYBOARD==='1')await keyboardEvidence(base+'-danger');
   await cancel();assert.deepEqual(await continuity(),before);
  }
- if(process.env.NOZELI_CONFIRMATION_KEYBOARD==='1'){await appearance('light',13);const cdp=await doc.createCDPSession();await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'forced-colors',value:'active'}]});await normal();await keyboardEvidence('forced-colors-normal',true);await cancel();await cdp.send('Emulation.setEmulatedMedia',{features:[]});await cdp.detach();}
+ if(process.env.NOZELI_CONFIRMATION_KEYBOARD==='1'){await appearance('light',13);const cdp=await doc.createCDPSession();await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'forced-colors',value:'active'}]});await requestDeletion();await keyboardEvidence('forced-colors-danger',true);await cancel();await cdp.send('Emulation.setEmulatedMedia',{features:[]});await cdp.detach();}
  for(const [name,text]of Object.entries(originals)){const bytes=await readFile(path.join(project,name));assert.equal(bytes.toString(),text);report.checks.push({source:name,sha256:createHash('sha256').update(bytes).digest('hex'),unchanged:true});}
- report.checks.push('Normal/danger/error cancel restores trigger focus; annotation and editor/composer drafts preserved across matrix. No confirmation accepted successfully; no model configured.');
+ report.checks.push('Saved note cancellation and failed preferences restore focus. Even an existing project opt-out cannot skip deletion of an edited note. Drafts preserved; no model configured.');
  report.ok=true;
  }catch(error){report.error=error.stack;report.failureDOM=await doc?.evaluate(()=>({notes:[...document.querySelectorAll('.note-anchor')].map(n=>({html:n.outerHTML.slice(0,6000),bounds:n.getBoundingClientRect().toJSON()})),body:document.body.innerText.slice(-2000)})).catch(()=>null);await doc?.screenshot({path:path.join(out,'failure-document-wcv.png')}).catch(()=>{});}
 finally{

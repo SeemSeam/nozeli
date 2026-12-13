@@ -208,6 +208,19 @@ test('declared ignored JSON and executable freeze exactly, exclude caches and re
  await finish(f);assert.equal(await f.read('build/validation.json'),'{"ok":true}\n');assert.equal((await fs.stat(path.join(f.project,'build/run'))).mode&0o111,0o111);assert.equal(await str(f.project,['show','HEAD:build/validation.json']),'{"ok":true}');await assert.rejects(fs.stat(path.join(f.project,'build/cache.bin')));
 });
 
+test('publishing a regular artifact preserves an unrelated tracked submodule pointer',async t=>{
+ const f=await fixture(t),base=await str(f.project,['rev-parse','HEAD']);
+ await git(f.project,['update-index','--add','--cacheinfo','160000,'+base+',tex']);
+ await git(f.project,['-c','user.name=Test','-c','user.email=test@example.invalid','commit','-m','track gitlink']);
+ const m=await f.execution.prepare(f.work.id);
+ await fs.mkdir(path.join(m.directory,'tex'),{recursive:true});
+ await fs.writeFile(path.join(m.directory,'worker.txt'),'new candidate\n');
+ const {candidate}=await f.execution.publish(f.work,{id:'with-gitlink'},()=>true,null,{explicitFiles:['worker.txt']});
+ assert.deepEqual(candidate.files,['worker.txt']);
+ assert.match(await str(f.project,['ls-tree',candidate.commit,'tex']),new RegExp('^160000 commit '+base));
+ await assert.rejects(f.execution.publish(f.work,{id:'explicit-gitlink'},()=>true,null,{explicitFiles:['tex']}),{code:'PATH_REJECTED'});
+});
+
 test('explicit capture refuses missing files, credentials and protected metadata without changing target',async t=>{
  const f=await fixture(t),m=await f.execution.prepare(f.work.id),head=await str(f.project,['rev-parse','HEAD']);
  await fs.writeFile(path.join(m.directory,'.env'),'synthetic secret');

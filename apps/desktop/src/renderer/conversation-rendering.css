@@ -18,12 +18,16 @@
 .cm-quote button.ui-icon-button{width:22px;min-width:22px;height:22px;min-height:22px;flex:0 0 22px;padding:2px}
 .cm-quote button .ui-icon{width:13px;height:13px}
 .cm-chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.cm-chips[hidden],.cm-quote[hidden]{display:none}
 .cm-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border:1px solid var(--line);border-radius:13px;background:var(--paper);font-size:11px;max-width:100%}
+.cm-chip:has(.cm-chip-reason){display:grid;grid-template-columns:minmax(0,1fr) auto}
+.cm-chip-reason{grid-column:1/-1;overflow-wrap:anywhere;color:var(--amber)}
+.cm-chip-main:disabled{cursor:default;opacity:1}
 .cm-chip-main{border:0;background:transparent;padding:0;font:inherit;color:inherit;display:inline-flex;align-items:center;gap:6px;cursor:pointer;min-width:0}
 .cm-chip-main:hover{color:var(--green)}
-.cm-chip-main small{color:var(--muted);font-size:10px;white-space:nowrap}
+.cm-chip-main small{color:var(--muted);font-size:10px;white-space:nowrap;min-width:0;overflow:hidden;text-overflow:ellipsis}
 .cm-chip-main span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:22ch}
-.cm-chip-status{border:1px solid var(--line);border-radius:9px;padding:0 5px;font-size:10px;color:var(--muted)}
+.cm-chip-status{flex:none;border:1px solid var(--line);border-radius:9px;padding:0 5px;font-size:10px;color:var(--muted)}
 .cm-chip-status[data-status="ok"]{color:var(--green);border-color:var(--green)}
 .cm-chip-status[data-status="error"],.cm-chip-status[data-status="dup"]{color:var(--amber);border-color:var(--amber)}
 .cm-chip-x{border:0;background:transparent;cursor:pointer;color:var(--muted);padding:0 2px}

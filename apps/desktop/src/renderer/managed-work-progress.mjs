@@ -3,41 +3,7 @@ import './managed-work-progress.css';
 // M3 查看保留进展：只读呈现层。任务中心的简明中文在前，技术细节收进可选
 // 折叠区。本模块不直接发起 managed IPC、不改任务状态、不提供任何“继续/
 // 恢复/重放”入口——打开与复制动作全部经调用方（面板）注入的回调完成。
-//
-// ── 挂载契约（父面板接线；稳定导出）─────────────────────────────────────
-//   const view=mountWorkProgress({root, document, loadProgress,
-//     onOpenReport, onOpenFile, onListFiles, onCopyText, onReturnReading});
-//     loadProgress():Promise<DTO>   面侧调用 managed.work.progress.read
-//                                    {projectId,workId} 并返回 DTO
-//     onOpenReport(pub)             打开冻结报告；pub.open={op:'history.read',
-//                                    args}；当前成果报告另带 pub.reviewOpen=
-//                                    {op:'review.read',args}；面板可先关闭本
-//                                    视图所在 dialog 再打开冻结内容
-//     onOpenFile(pub,file)          打开冻结文件；file.open={op:'artifact.read',
-//                                    args:{projectId,objectId,relPath}}
-//     onListFiles(pub)              可选；完整文件列表
-//                                    pub.files.listOpen={op:'artifact.list',args}
-//     onCopyText(text,label)        可选；复制原文；缺省走宿主
-//                                    document.clipboard（window.nozeli.invoke
-//                                    ('document.clipboard',{action:'write'}))
-//     onReturnReading()             可选；就近“返回阅读”动作（U3-02）。提供时
-//                                    首屏动作区渲染 [data-progress-return-
-//                                    reading]；不提供则只留面板自己的返回入口
-//   view.node / view.refresh() / view.close() / view.closed
-//     refresh 重读并做竞态保护（过期结果不覆盖新结果）；close 撤销节点、清
-//     理挂起计时器，之后 refresh 为 no-op。
-//
-// ── 低层纯渲染（测试与自定义容器用）────────────────────────────────────
-//   renderWorkProgress({document,progress,onOpenReport,onOpenFile,onListFiles,
-//     onCopyText,onReturnReading}) → HTMLElement
-//     section.managed-work-progress[data-work-progress=workId]
-//     首屏：当前情况（DTO next.notices 平实要点）+ 就近真实动作；诊断原文、
-//     原始时间与传输记录一律收进默认收起的 <details>，完整保留不删改。
-//     钩子属性：[data-progress-open-report=objectId] [data-progress-file=
-//     "objectId|relPath"] [data-progress-list-files=objectId]
-//     [data-progress-copy="request|supplement:jobId"] [data-progress-return-reading]
-//     [data-progress-diagnostics=jobId] [data-progress-unverified-diagnostics]
-//     [data-progress-advanced]
+// 概览按需挂载；完整文件清单只在对应冻结报告中呈现，不能从截断的 DTO 重建。
 const statusKinds={failed:'failure',pending:'pending',unconfirmed:'unconfirmed'};
 
 const copyViaHost=async(text,label)=>{
@@ -50,33 +16,40 @@ const copyViaHost=async(text,label)=>{
   throw Error(label+'：当前环境不支持复制');
 };
 
-export function mountWorkProgress({root,document,loadProgress,onOpenReport=null,onOpenFile=null,onListFiles=null,onCopyText=null,onReturnReading=null}){
+export function mountWorkProgress({root,document,loadProgress,onOpenReport=null,onCopyText=null}){
   const timers=new Set();
   let closed=false,token=0;
   const make=(tag,className,text)=>{const node=document.createElement(tag);if(className)node.className=className;if(text!=null)node.textContent=text;return node;};
   const frame=make('div','managed-work-progress-mount');
   const status=make('p','managed-work-progress-note','正在读取已保留的事实…');
-  frame.append(status);
+  status.setAttribute('role','status');
+  const reload=make('button','managed-work-progress-action','重新读取');
+  reload.type='button';reload.dataset.progressReload='';
+  const content=make('div');
+  frame.append(reload,status,content);
   root.append(frame);
-  const render=progress=>frame.replaceChildren(renderWorkProgress({document,progress,onOpenReport,onOpenFile,onListFiles,onCopyText,onReturnReading,trackTimer:timer=>{timers.add(timer);return timer;}}));
+  const render=progress=>content.replaceChildren(renderWorkProgress({document,progress,onOpenReport,onCopyText,trackTimer:timer=>timers.add(timer)}));
   const refresh=async()=>{
     if(closed)return;
     const current=++token;
-    frame.replaceChildren(status);
+    reload.setAttribute('aria-disabled','true');
+    status.hidden=false;
     status.className='managed-work-progress-note';
     status.textContent='正在读取已保留的事实…';
     try{
       const progress=await loadProgress();
       if(closed||current!==token)return;
       render(progress);
+      status.hidden=true;
+      reload.textContent='重新读取';
     }catch(error){
       if(closed||current!==token)return;
       status.className='managed-work-progress-error';
       status.textContent='读取保留进展失败：'+(error?.message||error);
-      const retry=make('button','managed-work-progress-action','重试');
-      retry.type='button';
-      retry.addEventListener('click',()=>{if(!closed)refresh();});
-      frame.replaceChildren(status,retry);
+      if(content.childNodes.length)status.textContent+='。下方为上次读取的记录。';
+      reload.textContent='重试读取';
+    }finally{
+      if(!closed&&current===token)reload.setAttribute('aria-disabled','false');
     }
   };
   const close=()=>{
@@ -86,11 +59,12 @@ export function mountWorkProgress({root,document,loadProgress,onOpenReport=null,
     timers.clear();
     frame.remove();
   };
+  reload.addEventListener('click',()=>{if(reload.getAttribute('aria-disabled')!=='true')return refresh();});
   void refresh();
   return {get node(){return frame;},refresh,close,get closed(){return closed;}};
 }
 
-export function renderWorkProgress({document,progress,onOpenReport=null,onOpenFile=null,onListFiles=null,onCopyText=null,onReturnReading=null,trackTimer=null}){
+export function renderWorkProgress({document,progress,onOpenReport=null,onCopyText=null,trackTimer=null}){
   const later=fn=>trackTimer?trackTimer(fn):fn;
   const make=(tag,className,text)=>{const node=document.createElement(tag);if(className)node.className=className;if(text!=null)node.textContent=text;return node;};
 
@@ -120,7 +94,6 @@ export function renderWorkProgress({document,progress,onOpenReport=null,onOpenFi
     return node;
   };
 
-  // 外层弹窗已带“保留进展”标题；这里不再重复标题，只保留状态与摘要。
   const header=make('header','managed-work-progress-header');
   header.append(make('p','managed-work-progress-status',(progress.work?.statusLabel||'状态待确认')+(progress.work?.readOnly?' · 历史只读':'')));
   header.append(make('p','managed-work-progress-summary',progress.next?.summary||''));
@@ -129,7 +102,6 @@ export function renderWorkProgress({document,progress,onOpenReport=null,onOpenFi
   // U3-02 首屏：先用平实语言说清“补充是否完成、哪些还在、任务能否继续”，
   // 再把真实可用的动作就近放在一起。诊断原文/原始时间/传输记录不在首屏。
   const supplements=progress.supplements?.items||[];
-  const focus=progress.publications?.items?.find(publication=>publication.current)||progress.publications?.items?.[0]||null;
   const now=make('section','managed-work-progress-now');
   now.dataset.progressNow='';
   now.append(make('h4','','当前情况'));
@@ -140,37 +112,7 @@ export function renderWorkProgress({document,progress,onOpenReport=null,onOpenFi
     noticeList.append(item);
   }
   if(noticeList.childNodes.length)now.append(noticeList);
-  const nowActions=make('div','managed-work-progress-actions managed-work-progress-now-actions');
-  if(focus&&typeof onOpenReport==='function'){
-    const open=actionButton(focus.current?'打开最新报告':'打开最近的报告',()=>onOpenReport(focus));
-    open.setAttribute('data-progress-open-report',focus.objectId);
-    nowActions.append(open);
-  }
-  if(focus&&typeof onOpenFile==='function')for(const file of (focus.files?.items||[]).slice(0,3)){
-    const fileButton=actionButton(file.relPath,()=>onOpenFile(focus,file));
-    fileButton.classList.add('managed-work-progress-file');
-    fileButton.setAttribute('data-progress-file',focus.objectId+'|'+file.relPath);
-    fileButton.title=file.size!=null?file.relPath+' · '+file.size+' 字节':file.relPath;
-    nowActions.append(fileButton);
-  }
-  if(focus?.files&&focus.files.total>3)nowActions.append(make('span','managed-work-progress-note','其余文件见下方“已保留的报告”'));
-  // 复制按钮只保留原文所在区块内的一份，首屏动作区不重复。
-  if(typeof onReturnReading==='function'){
-    const back=actionButton('返回阅读',()=>onReturnReading());
-    back.setAttribute('data-progress-return-reading','');
-    back.classList.add('managed-work-progress-return');
-    nowActions.append(back);
-  }
-  if(nowActions.childNodes.length)now.append(nowActions);
   root.append(now);
-
-  // 原始请求：原文展示（DTO 保证截断必带说明），一键复制。
-  const request=make('section','managed-work-progress-request');
-  request.append(make('h4','','原始请求'));
-  request.append(make('p','managed-work-progress-request-text',progress.request?.text||'（账本中没有可读的原文；这不是丢失声明，可从时间线核对原始输入。）'));
-  if(progress.request?.truncated&&progress.request.note)request.append(make('p','managed-work-progress-note',progress.request.note));
-  if(progress.request?.text)request.append(copyButton('复制原文',progress.request.text,'原始请求','request'));
-  root.append(request);
 
   // 已保留的报告：冻结正文/文件只给打开入口，绝不内嵌输出内容。
   const publications=make('section','managed-work-progress-publications');
@@ -182,38 +124,17 @@ export function renderWorkProgress({document,progress,onOpenReport=null,onOpenFi
     // 版次用发布序号（publicationNumber，与其他入口一致的“第 N 版”），
     // 绝不混入 Work 修订号，避免 U2-01 式同屏歧义。
     // 原始发布时间（ISO 原文）属诊断记录，收进“高级详情”，不进首屏。
-    const version=publication.current?'当前版':publication.publicationNumber!=null?`旧版（第 ${publication.publicationNumber} 版）`:'旧版';
+    const version=(publication.current?'当前版':'旧版')+(publication.publicationNumber!=null?`（第 ${publication.publicationNumber} 版）`:'');
     row.append(make('p','managed-work-progress-publication-title',(publication.kindLabel||'报告')+' · '+version));
     if(publication.title)row.append(make('p','managed-work-progress-publication-name',publication.title));
-    if(publication.excerpt)row.append(make('p','managed-work-progress-publication-excerpt',publication.excerpt));
-    const actions=make('div','managed-work-progress-actions');
+    if(publication.excerpt)row.append(make('p','managed-work-progress-publication-excerpt','摘要：'+publication.excerpt));
+    const total=publication.files?.total;
+    const label=publication.current?'打开最新报告':'打开历史报告';
     if(typeof onOpenReport==='function'){
-      const open=actionButton('打开报告',()=>onOpenReport(publication));
+      const open=actionButton(label+(total>0?`与全部文件（${total}）`:''),()=>onOpenReport(publication));
       open.setAttribute('data-progress-open-report',publication.objectId);
-      actions.append(open);
-    }
-    for(const file of (publication.files?.items||[])){
-      if(typeof onOpenFile==='function'){
-        const fileButton=actionButton(file.relPath,()=>onOpenFile(publication,file));
-        fileButton.classList.add('managed-work-progress-file');
-        fileButton.setAttribute('data-progress-file',publication.objectId+'|'+file.relPath);
-        fileButton.title=file.size!=null?file.relPath+' · '+file.size+' 字节':file.relPath;
-        actions.append(fileButton);
-      }else{
-        const name=make('span','managed-work-progress-file-name',file.relPath);
-        name.title=file.relPath;
-        actions.append(name);
-      }
-    }
-    if(publication.files?.omitted>0){
-      if(typeof onListFiles==='function'){
-        const more=actionButton('查看全部文件',()=>onListFiles(publication));
-        more.setAttribute('data-progress-list-files',publication.objectId);
-        actions.append(more);
-      }
-      actions.append(make('span','managed-work-progress-note',`另有 ${publication.files.omitted} 个文件未列出`));
-    }
-    if(actions.childNodes.length)row.append(actions);
+      row.append(open);
+    }else if(total>0)row.append(make('p','managed-work-progress-note',`共 ${total} 个文件`));
     publications.append(row);
   }
   if(progress.publications?.omitted>0)publications.append(make('p','managed-work-progress-note',`另有 ${progress.publications.omitted} 份更早的发布未列出；它们仍保留在历史中。`));
@@ -271,6 +192,14 @@ export function renderWorkProgress({document,progress,onOpenReport=null,onOpenFi
     root.append(section);
   }
 
+  // 原始请求：原文展示（DTO 保证截断必带说明），一键复制。
+  const request=make('section','managed-work-progress-request');
+  request.append(make('h4','','原始请求'));
+  request.append(make('p','managed-work-progress-request-text',progress.request?.text||'（账本中没有可读的原文；这不是丢失声明，可从时间线核对原始输入。）'));
+  if(progress.request?.truncated&&progress.request.note)request.append(make('p','managed-work-progress-note',progress.request.note));
+  if(progress.request?.text)request.append(copyButton('复制原文',progress.request.text,'原始请求','request'));
+  root.append(request);
+
   // 下一步：具体、安全；明确没有自动恢复。
   const next=make('section','managed-work-progress-next');
   next.append(make('h4','','下一步'));
@@ -287,7 +216,7 @@ export function renderWorkProgress({document,progress,onOpenReport=null,onOpenFi
   const facts=make('dl');
   const fact=(term,value)=>{facts.append(make('dt','',term),make('dd','',value));};
   fact('Work',progress.workId);
-  if(progress.work?.revision!=null)fact('当前版本','第 '+progress.work.revision+' 版');
+  if(progress.work?.revision!=null)fact('工作修订',String(progress.work.revision));
   if(progress.work?.threadId)fact('原线程',progress.work.threadId);
   if(progress.work?.readOnly)fact('历史身份','只读历史会话');
   for(const publication of (progress.publications?.items||[]))fact('报告 '+(publication.kindLabel||'')+'（'+(publication.current?'当前':'旧版')+(publication.publicationNumber!=null?' · 第 '+publication.publicationNumber+' 版':'')+'）',publication.objectId+(publication.at?' · 发布时间 '+publication.at:'')+' · 打开方式 '+publication.open.op+(publication.reviewOpen?' 或 '+publication.reviewOpen.op:''));

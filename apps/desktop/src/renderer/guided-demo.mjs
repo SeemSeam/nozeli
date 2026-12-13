@@ -5,16 +5,21 @@ const flow=demoChapters[0];
 export function createStartPage({project,start,browse,compact=false}){
   const root=document.createElement('section');root.className='guided-start'+(project?' guided-start-project':' guided-start-welcome')+(compact?' guided-start-compact':'');if(!compact)root.id='start-page';
   if(!project){const ideals=document.createElement('p');ideals.className='guided-start-ideals';ideals.textContent='直观 · 专注 · 控制';root.append(ideals);}
-  if(project){
-    const heading=document.createElement('h2');heading.textContent=compact||!browse?'此分区暂无内容':'打开一份文件';
-    const description=document.createElement('p');description.className='guided-start-description';description.textContent=browse?'从左侧选择项目文件，开始阅读或编辑。':'从主窗口打开文件，在此继续阅读。';root.append(heading,description);
+  if(project&&!browse){
+    const heading=document.createElement('h2');heading.textContent='此分区暂无内容';
+    const description=document.createElement('p');description.className='guided-start-description';description.textContent='从主窗口打开文件，在此继续阅读。';root.append(heading,description);
+    return root;
   }
   const actions=document.createElement('div');actions.className='guided-start-actions';
   const button=(text,run,id,primary=false)=>{const b=document.createElement('button');b.type='button';b.textContent=text;if(id)b.id=id;if(primary)b.className='guided-start-primary';b.onclick=run;actions.append(b);return b;};
-  if(project){if(browse)button('浏览文件',browse,undefined,true).dataset.startBrowse='true';}
-  else{button('打开本地项目',()=>document.getElementById('pick-project')?.click(),undefined,true);button('体验演示',start,compact?undefined:'start-demo-entry');}
-  if(!project&&!compact){const elective=button('管理助手与技能移植教学',null);elective.dataset.agentLesson='';elective.setAttribute('aria-haspopup','dialog');}
-  if(actions.children.length)root.append(actions);
+  if(project)button('查找项目文件',browse,undefined,true).dataset.startBrowse='true';
+  else{
+    const open=button('打开本地项目',()=>document.getElementById('pick-project')?.click(),undefined,true);
+    open.autofocus=true;
+    button('体验演示',start,compact?undefined:'start-demo-entry');
+    if(!compact){const elective=button('管理助手与技能移植教学',null);elective.dataset.agentLesson='';elective.setAttribute('aria-haspopup','dialog');}
+  }
+  root.append(actions);
   if(project)return root;
   const viewer=document.createElement('dialog');viewer.className='guided-start-viewer';viewer.setAttribute('aria-label','功能图片');
   const header=document.createElement('header'),title=document.createElement('strong'),close=document.createElement('button');close.type='button';setActionButton(close,'close-view',{label:'关闭图片',text:''});close.onclick=()=>viewer.close();header.append(title,close);
@@ -34,6 +39,54 @@ export function createStartPage({project,start,browse,compact=false}){
     picture.onclick=()=>{title.textContent=label;large.src=image.src;large.alt=image.alt;viewer.dataset.size='fit';viewer.showModal();scroll.scrollTo(0,0);};heading.textContent=label;description.textContent=text;item.append(picture,heading,description);features.append(item);
   }
   root.append(features,viewer);return root;
+}
+
+// Only the shell welcome page owns this shortcut. project.recent already
+// orders by lastOpenedAt; the rail's creation order is not a usage history.
+export function mountStartResume(page,{scope,toast}){
+  const open=page.querySelector('.guided-start-primary'),demo=page.querySelector('#start-demo-entry');
+  let button=null,currentId=null,busy=false,opening=false;
+  function removeEntry(){button?.remove();button=null;currentId=null;}
+  function sync(){
+    open.disabled=demo.disabled=busy||opening;
+    if(!button)return;
+    button.disabled=busy||opening;
+    button.setAttribute('aria-busy',String(opening));
+  }
+  function setRecentProjects(projects,activateProject){
+    const project=scope.role==='shell'&&!scope.projectId&&typeof activateProject==='function'&&Array.isArray(projects)&&projects.find(p=>
+      p?.available===true&&p.lastOpenedAt!==''&&!p.removed&&!p.demo&&p.source!=='demo-fixture'&&
+      typeof p.id==='string'&&p.id.trim()&&typeof p.name==='string'&&p.name.trim());
+    if(!project){removeEntry();return;}
+    const {id,name}=project;
+    // Preserve keyboard focus on refresh, but never retarget a focused
+    // button to a different project (even one with the same display name).
+    if(id!==currentId||opening){
+      removeEntry();currentId=id;
+      button=document.createElement('button');button.type='button';button.dataset.startResume='';
+      open.after(button);
+    }
+    const entry=button;
+    const path=project.rootDisplay||'';
+    const duplicate=path&&projects.some(p=>p&&p.id!==id&&p.name===name);
+    entry.textContent='继续项目：'+name+(duplicate?' · '+path:'');
+    entry.title=path;
+    entry.onclick=async()=>{
+      if(entry!==button||!entry.isConnected||busy||opening||scope.projectId||scope.role!=='shell')return;
+      opening=true;sync();
+      try{
+        const result=await activateProject(id);
+        // If the root disappeared after the snapshot, leave recovery to the
+        // rail. Never retry a different project, or remove a newer shortcut.
+        const code=result?.error?.code;
+        if(entry===button&&code?.startsWith('PROJECT_')&&code!=='PROJECT_SWITCH_SUPERSEDED')removeEntry();
+      }catch(error){
+        if(entry===button&&entry.isConnected){removeEntry();toast(error.message);}
+      }finally{opening=false;sync();}
+    };
+    sync();
+  }
+  return {setRecentProjects,setBusy(value){busy=value;sync();}};
 }
 
 export function mountGuidedDemo({invoke,subscribe,openProject,openFile,captureReturn,restoreReturn,onExit=async()=>{},getProjectId,onError=()=>{}}){
@@ -75,8 +128,14 @@ export function mountGuidedDemo({invoke,subscribe,openProject,openFile,captureRe
   }
   const end=add('stop','结束演示',exitDemo,true);
   function fail(error){failureMessage=error.message;onError(error.message);void transition('pause').catch(()=>{});paint();}
+  let demoTransition=false;
   function paint(){
     if(disposed)return;
+    // Preparing the fixture and restoring home both extend beyond project.open.
+    if(demoTransition!==(creating||exiting)){
+      demoTransition=creating||exiting;
+      window.dispatchEvent(new CustomEvent('nozeli-demo-transition',{detail:{active:demoTransition}}));
+    }
     if(currentHint&&currentHint.stepIndex===session?.stepIndex)publishHint();
     let model=null;
     if(session){

@@ -1,6 +1,85 @@
-html,body{margin:0;width:100%;height:100%;overflow:hidden}body{display:flex;flex-direction:column}#notice{font:12px system-ui;margin:0;padding:6px;background:var(--notice-bg,#faf0dc);color:var(--notice-ink,#966419);border-bottom:1px solid var(--notice-line,#e1e6de)}#sheet{flex:1;min-height:0;width:100%}
-/* Appearance belongs to this notice only; Fortune's grid and cell colors stay native. */
+html,body{margin:0;width:100%;height:100%;overflow:hidden}body{display:flex;flex-direction:column}#sheet{flex:1;min-height:0;width:100%}
+/* Keep the native grid and cell colors independent of the tool strip. */
+#notice{font:13px system-ui;padding:3px 6px;background:var(--notice-bg,#faf0dc);color:var(--notice-ink,#966419);border-bottom:1px solid var(--notice-line,#e1e6de)}
+#notice:not([hidden]){display:flex;align-items:center;gap:5px;overflow-x:auto}
+#notice button{flex:none;font:inherit;color:inherit;background:transparent;padding:3px 9px;border:1px solid currentColor;border-radius:5px;cursor:pointer}
+#notice button:hover:enabled,#notice button[aria-expanded=true]{background:color-mix(in srgb,currentColor 12%,transparent)}
+#notice button:disabled{opacity:.55;cursor:default}
+#notice button:focus-visible,.nozeli-chart-toolbar button:focus-visible{outline:2px solid currentColor;outline-offset:1px}
+#sheet-tool-hint{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body .nozeli-context-menu{--paper:#fffefa;--ink:#263932;--muted:#65766d;--line:#e1e6de;--ui-control-ink:var(--muted);--ui-control-hover:#eaf0e6;--ui-control-focus:#466b55}
+html[data-palette=slate] .nozeli-context-menu{--paper:#fbfcfe;--ink:#263544;--muted:#586b7e;--line:#ccd6e0;--ui-control-hover:#e4edf6;--ui-control-focus:#355f88}
+html[data-theme=dark] .nozeli-context-menu{--paper:#222b25;--ink:#e1e9e3;--muted:#a9b8ad;--line:#435148;--ui-control-hover:#34493a;--ui-control-focus:#a6cba9}
+html[data-theme=dark][data-palette=slate] .nozeli-context-menu{--paper:#222d3a;--ink:#e3eaf2;--muted:#acbdcf;--line:#46596d;--ui-control-hover:#30465f;--ui-control-focus:#a4c7ed}
+@media(max-width:480px){
+ body .nozeli-context-menu{min-width:0;width:min(158px,calc(100vw - 12px))}
+ body .nozeli-context-menu>button{gap:4px;white-space:normal}
+ .nozeli-context-menu>button:not([aria-haspopup]) kbd{display:none}
+ #sheet-context-menu:has(>[aria-haspopup]){left:6px!important}
+}
+#sheet-find{max-width:calc(100vw - 24px);box-sizing:border-box}
+#sheet-find input{min-width:0;max-width:100%;box-sizing:border-box}
 html[data-theme=light][data-palette=sage] #notice{--notice-bg:#faf0dc;--notice-ink:#966419;--notice-line:#e1e6de}html[data-theme=dark][data-palette=sage] #notice{--notice-bg:#433923;--notice-ink:#e3bd76;--notice-line:#435148}html[data-theme=light][data-palette=slate] #notice{--notice-bg:#f7eedb;--notice-ink:#855b19;--notice-line:#ccd6e0}html[data-theme=dark][data-palette=slate] #notice{--notice-bg:#443a28;--notice-ink:#e4bf7d;--notice-line:#46596d}
 .luckysheet-sheets-add,.fortune-sheet-add-row{display:none!important}
 #luckysheet-sheet-content > .fortune-sheettab-button,#luckysheet-bottom-controll-row{display:none!important}
 .fortune-context-menu{display:none!important}
+.luckysheet-sheets-item-function{display:none!important}
+#sheet-format-dialog{width:min(280px,calc(100vw - 40px));box-sizing:border-box;border:1px solid #c8ced4;border-radius:8px;padding:16px;font:14px system-ui;color:#17212b;background:#fff}
+#sheet-format-dialog label{display:grid;gap:8px}#sheet-format-dialog input,#sheet-format-dialog select{min-height:28px;width:100%;box-sizing:border-box}#sheet-format-dialog form>div{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+html[data-theme=dark] #sheet-format-dialog{color-scheme:dark;background:#242b32;color:#e5e9ee;border-color:#535d66}
+#sheet{position:relative}
+#nozeli-chart-overlay{position:absolute;z-index:20;pointer-events:none;overflow:clip}
+.nozeli-chart-overlay{position:absolute;box-sizing:border-box;display:flex;flex-direction:column;padding:6px;border:1px solid #aeb8c2;border-radius:4px;background:#fff;color:#243142;pointer-events:auto;cursor:move;touch-action:none;overflow:hidden}
+.nozeli-chart-overlay header{flex:none;font:600 13px system-ui;text-align:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nozeli-chart-overlay p{overflow:auto;margin:4px 0;font:13px system-ui;overflow-wrap:anywhere}
+.nozeli-chart-overlay canvas{display:block;width:100%;min-height:0;flex:1}
+.nozeli-chart-overlay[data-readonly=true]{cursor:default;border-style:dashed}
+.nozeli-chart-overlay.is-selected{border-color:#3178c6;outline:1px solid #3178c6}
+/* The action row follows the visible part of the chart, not its clipped edge. */
+.nozeli-chart-overlay[data-readonly=false]:is(.is-selected,:focus-within){overflow:visible;z-index:1}
+.nozeli-chart-toolbar{position:absolute;box-sizing:border-box;display:none;gap:3px;padding:3px;border:1px solid #aeb8c2;border-radius:5px;background:#fff;max-width:var(--actions-width);left:var(--actions-left);top:var(--actions-top);width:max-content;overflow:auto;cursor:default}
+.nozeli-chart-toolbar button{flex:none;white-space:nowrap;padding:2px 5px;font:13px/17px system-ui}
+.nozeli-chart-overlay:is(.is-selected,:focus-within) .nozeli-chart-toolbar{display:flex}
+.nozeli-chart-toolbar button,#nozeli-chart-history button{border:1px solid #aeb8c2;border-radius:4px;background:#fff;color:#243142;cursor:pointer}
+.nozeli-chart-toolbar button:disabled,#nozeli-chart-history button:disabled{opacity:.55;cursor:default}
+.nozeli-chart-resize{position:absolute;bottom:2px;right:2px;width:12px;height:12px;cursor:nwse-resize;border-right:2px solid #3178c6;border-bottom:2px solid #3178c6;display:none}
+.nozeli-chart-overlay.is-selected .nozeli-chart-resize{display:block}
+.nozeli-chart-dialog-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;grid-column:1/-1}
+.nozeli-chart-dialog-actions button{flex:none;min-height:28px}
+#nozeli-chart-history{position:absolute;right:8px;bottom:8px;display:flex;gap:4px;padding:4px;border:1px solid #aeb8c2;border-radius:4px;background:#fff;pointer-events:auto}
+#sheet-format-dialog.nozeli-chart-dialog{width:min(860px,calc(100vw - 16px));max-width:none;height:min(730px,calc(100dvh - 16px));max-height:none;overflow:auto;padding:12px}
+#sheet-format-dialog.nozeli-chart-dialog[open]{display:flex;flex-direction:column;gap:8px}
+.nozeli-chart-dialog h2{margin:0;font-size:1.1rem}
+.nozeli-chart-form{display:grid;flex:1;min-height:0;grid-template-columns:minmax(0,1fr) minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto;gap:10px}
+.nozeli-chart-fields,.nozeli-chart-data,.nozeli-chart-series{display:grid;align-content:start;gap:8px;min-width:0}
+.nozeli-chart-fields{overflow:auto;min-height:0;padding:2px 5px 2px 2px;scroll-padding:8px}
+.nozeli-chart-fields p{margin:0}
+.nozeli-chart-dialog [role=alert]:empty{display:none}
+.nozeli-chart-dialog [role=alert]{margin:0 auto 0 0;max-height:18dvh;overflow:auto;color:#b42318}
+html[data-theme=dark] .nozeli-chart-dialog [role=alert]{color:#ffb4a9}
+.nozeli-chart-appearance,.nozeli-chart-elements,.nozeli-chart-series-row,.nozeli-chart-axes:not([hidden]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 10px}
+.nozeli-chart-axes,.nozeli-chart-appearance label:nth-of-type(3),.nozeli-chart-series-row label:first-of-type{grid-column:1/-1}
+.nozeli-chart-fields fieldset{min-inline-size:0;margin:0;padding:8px;border:1px solid #aeb8c2;border-radius:4px}
+.nozeli-chart-fields legend{font-weight:600}
+.nozeli-chart-fields,.nozeli-chart-data,.nozeli-chart-series{grid-template-columns:minmax(0,1fr)}
+#sheet-format-dialog .nozeli-chart-fields label{gap:2px;min-width:0;grid-template-columns:minmax(0,1fr)}
+#sheet-format-dialog .nozeli-chart-fields :is(input,select){min-width:0}
+.nozeli-chart-fields button{justify-self:start}
+#sheet-format-dialog .nozeli-chart-toggle{display:flex;align-items:center}
+#sheet-format-dialog .nozeli-chart-toggle input{order:-1;width:auto;min-height:0;margin:0 4px 0 0}
+.nozeli-chart-preview{align-self:start;display:grid;grid-template-columns:minmax(0,1fr);min-width:0;gap:4px;margin:0;padding:8px;border:1px solid #aeb8c2;border-radius:4px}
+.nozeli-chart-preview figcaption{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:center}
+.nozeli-chart-preview canvas{display:block;width:100%;height:auto;max-height:45dvh;object-fit:contain}
+@media(max-width:600px){
+  .nozeli-chart-form{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto;gap:6px}
+  .nozeli-chart-preview{grid-row:1;padding:4px}
+  .nozeli-chart-preview canvas{max-height:min(150px,23dvh)}
+}
+@media(max-width:340px){
+  .nozeli-chart-appearance,.nozeli-chart-elements,.nozeli-chart-series-row,.nozeli-chart-axes:not([hidden]){grid-template-columns:minmax(0,1fr)}
+}
+@media(max-height:320px){
+  .nozeli-chart-preview figcaption{display:none}
+  .nozeli-chart-fields{min-height:64px}
+  .nozeli-chart-form{min-height:min-content}
+}

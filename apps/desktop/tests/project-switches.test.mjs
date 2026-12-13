@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
 import {createProjectSwitches,requireProjectSwitch} from '../src/renderer/project-switches.mjs';
 
 const deferred=()=>{let resolve;const promise=new Promise(done=>{resolve=done;});return {promise,resolve};};
@@ -174,4 +175,101 @@ for(const rejected of [false,true])test(`unentered scheduling slot (${rejected?'
   assert.deepEqual(await Promise.all([b,duplicate]),[failure,failure]);
   assert.deepEqual(errors,[error]);assert.equal(switches.pending(),null);assert.equal(project,'source');assert.deepEqual(transitions,[]);
   assert.equal((await switches.request('B')).ok,true);assert.deepEqual(transitions,['B']);
+});
+
+// Load the actual welcome renderer under Node, omitting the stylesheet only.
+const startUrl=new URL('../src/renderer/guided-demo.mjs',import.meta.url);
+const startSource=(await readFile(startUrl,'utf8')).replace("import './guided-demo.css';",'')
+  .replace(/from '(\.[^']+)'/g,(_,path)=>'from '+JSON.stringify(new URL(path,startUrl).href));
+const {createStartPage,mountStartResume}=await import('data:text/javascript;base64,'+Buffer.from(startSource).toString('base64'));
+
+function welcome(t){
+  const previous={document:globalThis.document,window:globalThis.window};
+  t.after(()=>{for(const [key,value] of Object.entries(previous))if(value===undefined)delete globalThis[key];else globalThis[key]=value;});
+  function element(tag){
+    return {tag,ownerDocument:document,dataset:{},children:[],attributes:{},className:'',classList:{add(){},toggle(){}},
+      append(...nodes){for(const node of nodes){node.parent=this;this.children.push(node);}},
+      replaceChildren(...nodes){this.children=[];this.append(...nodes);},
+      after(node){node.parent=this.parent;this.parent.children.splice(this.parent.children.indexOf(this)+1,0,node);},
+      remove(){this.parent.children.splice(this.parent.children.indexOf(this),1);this.parent=null;},
+      get isConnected(){return this===document.body||Boolean(this.parent?.isConnected);},
+      setAttribute(key,value){this.attributes[key]=String(value);},removeAttribute(key){delete this.attributes[key];},
+      querySelector(selector){
+        for(const node of this.children){
+          if('#'+node.id===selector||'.'+node.className===selector)return node;
+          const child=node.querySelector(selector);if(child)return child;
+        }
+        return null;
+      }};
+  }
+  globalThis.window={location:{href:'file:///renderer/index.html'}};
+  globalThis.document={createElement:element,createElementNS:(_,tag)=>element(tag),addEventListener(){}};
+  document.body=element('body');
+  const scope={role:'shell',projectId:null},page=createStartPage({start:()=>assert.fail('unexpected demo')});
+  document.body.append(page);
+  const resume=mountStartResume(page,{scope,toast:assert.fail});
+  const actions=page.querySelector('.guided-start-actions');
+  return {scope,page,resume,actions,entries:()=>actions.children.filter(node=>'startResume' in node.dataset)};
+}
+
+test('welcome offers one explicitly named real recent project, without replaying or replacing the welcome page',async t=>{
+  const {page,resume,actions,entries,scope}=welcome(t),calls=[];
+  const activate=id=>{calls.push(id);return {ok:true};};
+  const project={id:'real',name:'课题 <A>',available:true};
+  const excluded=[null,{...project,id:' '},{...project,name:''},{...project,available:undefined},
+    {...project,lastOpenedAt:''},{...project,available:false},{...project,removed:true},{...project,demo:true},{...project,source:'demo-fixture'}];
+  const pictures=page.querySelector('.guided-start-features');
+  for(const rows of [undefined,[],excluded]){resume.setRecentProjects(rows,activate);assert.equal(entries().length,0);}
+  resume.setRecentProjects([project],undefined);assert.equal(entries().length,0);
+  scope.role='detached';resume.setRecentProjects([project],activate);assert.equal(entries().length,0);
+  scope.role='shell';resume.setRecentProjects([...excluded,project,{...project,id:'older',name:'旧项目'}],activate);
+  const [entry]=entries();
+  assert.equal(entries().length,1);assert.equal(entry.textContent,'继续项目：课题 <A>');
+  assert.equal(actions.children[0].autofocus,true);assert.equal(actions.children[1],entry);
+  assert.equal(page.querySelector('.guided-start-features'),pictures);assert.equal(pictures.children.length,4);
+  resume.setRecentProjects([project],activate);assert.equal(entries()[0],entry);assert.deepEqual(calls,[]);
+  await entry.onclick();assert.deepEqual(calls,['real']);
+  resume.setRecentProjects([{...project,available:false}],activate);assert.equal(entries().length,0);
+  await entry.onclick();assert.deepEqual(calls,['real']);
+});
+
+test('welcome cannot replace a pending switch or open twice; stale failures cannot remove a newer same-name choice',async t=>{
+  const {scope,page,resume,entries}=welcome(t),f=fixture(),calls=[];
+  const a={id:'A',name:'同名',available:true,rootDisplay:'/甲/同名'},b={...a,id:'B',rootDisplay:'/乙/同名'};
+  const activate=id=>{calls.push(id);return f.switches.request(id);};
+  resume.setBusy(true);resume.setRecentProjects([a,b],activate);
+  const [first]=entries();assert.equal(first.disabled,true);await first.onclick();assert.deepEqual(calls,[]);
+  assert.match(first.textContent,/甲\/同名/);assert.equal(first.title,a.rootDisplay);
+  assert.equal(page.querySelector('.guided-start-primary').disabled,true);
+  resume.setBusy(false);
+  const failure={ok:false,error:{code:'PROJECT_ROOT_MISSING'}},gate=f.block('A',failure);
+  const flight=first.onclick();await gate.entered;
+  assert.equal(first.disabled,true);assert.equal(page.querySelector('#start-demo-entry').disabled,true);
+  await first.onclick();resume.setRecentProjects([b],activate);
+  const [second]=entries();assert.notEqual(first,second);assert.equal(second.disabled,true);await second.onclick();
+  gate.release();await flight;
+  assert.deepEqual(calls,['A']);assert.equal(entries()[0],second);assert.equal(second.disabled,false);
+  await first.onclick();scope.projectId='bound';await second.onclick();scope.projectId=null;
+  assert.deepEqual(calls,['A']);await second.onclick();assert.equal(f.project,'B');assert.deepEqual(calls,['A','B']);
+  page.remove();await second.onclick();assert.deepEqual(calls,['A','B']);
+});
+
+test('a project lost since refresh is not silently retried or replaced with the next project',async t=>{
+  const {entries,resume}=welcome(t),calls=[];
+  resume.setRecentProjects(['A','B'].map(id=>({id,name:id,available:true})),id=>{
+    calls.push(id);return {ok:false,error:{code:'PROJECT_SWITCH_FAILED'}};
+  });
+  const [entry]=entries();await entry.onclick();await entry.onclick();
+  assert.deepEqual(calls,['A']);assert.equal(entries().length,0);
+});
+
+test('empty project offers file search only where browsing is supported',t=>{
+  welcome(t);let focused=0;
+  for(const compact of [false,true]){
+    const project={id:'A'},pane=createStartPage({project,compact,browse:()=>focused++});
+    const buttons=pane.querySelector('.guided-start-actions').children;
+    assert.deepEqual(buttons.map(node=>node.textContent),['查找项目文件']);buttons[0].onclick();
+    assert.equal(createStartPage({project,compact}).querySelector('.guided-start-actions'),null);
+  }
+  assert.equal(focused,2);
 });

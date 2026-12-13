@@ -182,7 +182,7 @@ const openSettings=async()=>{
   await shell.waitForSelector('#settings-dialog[open]',{timeout:30_000});
   if(await shell.$('#configuration-setup[open]')){await shell.click('#configuration-independent');await shell.waitForFunction(()=>!document.querySelector('#configuration-setup').open,{timeout:30_000});}
 };
-const openModelsSection=async()=>{await shell.click('[data-settings-section="settings-models"]');await shell.waitForFunction(()=>document.querySelector('#settings-dialog').open&&!document.querySelector('#settings-models').hidden&&document.querySelector('[data-settings-section="settings-models"]').getAttribute('aria-current')==='page');};
+const openModelsSection=async()=>{await shell.click('[data-settings-section="settings-provider"]');await shell.click('[data-settings-section="settings-models"]');await shell.waitForFunction(()=>document.querySelector('#settings-dialog').open&&!document.querySelector('#settings-models').hidden&&document.querySelector('[data-settings-section="settings-models"]').getAttribute('aria-current')==='page');};
 async function settleModels({values=null,options=3,enabled=true,label}){
   return until(async()=>{
     const state=await menuState();

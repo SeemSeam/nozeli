@@ -15,21 +15,42 @@ import {MainObserver} from './post-install-startup-recovery-fixture.mjs';
 
 const app=path.resolve(import.meta.dirname,'..'),out=await fs.mkdtemp(path.join(os.tmpdir(),'nozeli-approval-discussion-'));
 const configRoot=path.join(out,'.Nozeli'),profile=path.join(configRoot,'desktop'),projectRoot=path.join(out,'project');
-await fs.mkdir(projectRoot);await fs.writeFile(path.join(projectRoot,'candidate.txt'),'original project baseline\n');
+const candidateBase='original project baseline\n',candidateV1='initial frozen candidate\n',candidateV2='updated candidate from approval discussion\n';
+const earlyPath='first-round.txt',earlyText='Delivered in the first round and kept in the final version.\n';
+const revertedPath='reverted.txt',revertedBase='original tracked text\n',revertedV1='temporary first-round revision\n';
+await fs.mkdir(projectRoot);
+await fs.writeFile(path.join(projectRoot,'candidate.txt'),candidateBase);
+await fs.writeFile(path.join(projectRoot,revertedPath),revertedBase);
+await fs.writeFile(path.join(projectRoot,'.gitignore'),'/.nozeli/\n');
+const texText='\\documentclass{article}\n\\begin{document}\nFrozen report TeX reference.\n\\end{document}\n';
+await fs.writeFile(path.join(projectRoot,'reference.tex'),texText);
+await fs.copyFile(path.join(import.meta.dirname,'fixtures/pdf/nozeli-sample.zh.pdf'),path.join(projectRoot,'reference.pdf'));
 const exec=promisify(execFile);
 for(const args of [['init','--initial-branch=main'],['add','.'],['-c','user.name=Review Smoke','-c','user.email=review@example.invalid','commit','-m','isolated baseline']])await exec('git',args,{cwd:projectRoot});
+const git=async(...args)=>(await exec('git',args,{cwd:projectRoot})).stdout;
+const baselineHead=(await git('rev-parse','HEAD')).trim();
+async function assertProjectAtBaseline(){
+ assert.equal((await git('rev-parse','HEAD')).trim(),baselineHead);
+ assert.equal(await git('status','--porcelain','--untracked-files=all'),'');
+ assert.equal(await fs.readFile(path.join(projectRoot,revertedPath),'utf8'),revertedBase);
+ await assert.rejects(fs.stat(path.join(projectRoot,earlyPath)),{code:'ENOENT'});
+}
 const host=new DesktopHost(profile),project=(await host.pick(projectRoot)).project;
 const otherRoot=path.join(out,'other-project');await fs.mkdir(otherRoot);await fs.writeFile(path.join(otherRoot,'readme.md'),'isolated second project');const otherProject=(await host.pick(otherRoot)).project;
 for(const p of [project,otherProject]){const registered=await host.storage.requireRegistered(p.id);registered.semanticInitializationEligible=false;await host.storage.db.request(host.storage.catalog,'put',{collection:'instances',id:p.id,value:registered});}
 await host.storage.db.close();
 const wireText=message=>typeof message?.content==='string'?message.content:message?.content?.filter(part=>part.type==='text').map(part=>part.text).join('')||'';
 const trace=[];
-let releaseQueuedTurn;
+const holdInput='DISCUSS_HOLD',steerInput='DISCUSS_STEER\nKeep the exact wording and punctuation: 原文？',queuedInput='DISCUSS_QUEUED';
+const holdReadId='review-hold-read',holdReply='REVIEW_HOLD_REPLY: the active round incorporated the steering input.';
+const busyCalls=[];
+let releaseHoldRead,releaseHoldReply;
 const skillMarker='NOZELI_TEST_FROZEN_SKILL_ALPHA';
 const skillWire=[];
 const paraPath='skills/paracloud-gpu-capacity/SKILL.md',paraText='Call nozeli_paracloud_capacity for an advisory snapshot. Missing authorization is not proof of capacity.';
 const paraResults=[];
-const queuedTurnGate=new Promise(resolve=>{releaseQueuedTurn=resolve;});
+const holdReadGate=new Promise(resolve=>{releaseHoldRead=resolve;});
+const holdReplyGate=new Promise(resolve=>{releaseHoldReply=resolve;});
 let releaseIntake;
 const intakeGate=new Promise(resolve=>{releaseIntake=resolve;});
 const provider=await serve(async request=>{
@@ -57,19 +78,36 @@ const provider=await serve(async request=>{
  if(tools.includes('nozeli_handoff')){trace.push('frontdesk');return {tool:'nozeli_handoff',id:'review-handoff',args:{reason:'Run the explicitly requested isolated candidate task.'}};}
  if(tools.includes('nozeli_dispatch')){trace.push('orchestrator');await intakeGate;return {tool:'nozeli_dispatch',id:'review-dispatch',args:{name:'审批讨论真实接线',brief:'Create candidate.txt with initial candidate content and publish the HTML report for explicit review.'}};}
  const user=request.messages.filter(row=>row.role==='user').map(wireText);
- const phase=user.findLast(text=>['DISCUSS_QUESTION','DISCUSS_MODIFY','DISCUSS_AFTER','DISCUSS_HOLD','DISCUSS_QUEUED'].includes(text.trim()))?.trim()||'initial';
+ const phase=user.findLast(text=>['DISCUSS_QUESTION','DISCUSS_MODIFY','DISCUSS_AFTER',holdInput,steerInput,queuedInput].includes(text.trim()))?.trim()||'initial';
  trace.push(phase);
- if(phase==='DISCUSS_HOLD'){await queuedTurnGate;return {text:'REVIEW_HOLD_REPLY: first queued round completed.'};}
- if(phase==='DISCUSS_QUEUED')return {text:'REVIEW_QUEUED_REPLY: second round ran after the first.'};
+ if(phase===holdInput||phase===steerInput){
+  const readResult=request.messages.find(row=>row.role==='tool'&&row.tool_call_id===holdReadId);
+  if(!readResult){
+   busyCalls.push({stage:'before-read',user});
+   await holdReadGate;
+   return {tool:'read',id:holdReadId,args:{path:'candidate.txt'}};
+  }
+  busyCalls.push({stage:'after-read',user,readResult:wireText(readResult)});
+  await holdReplyGate;
+  return {text:holdReply};
+ }
+ if(phase===queuedInput){
+  busyCalls.push({stage:'queued-turn',user,hasHoldReply:request.messages.some(row=>row.role==='assistant'&&wireText(row)===holdReply)});
+  return {text:'REVIEW_QUEUED_REPLY: the Tab input ran after the active round settled.'};
+ }
  if(phase==='DISCUSS_QUESTION')return {text:'REVIEW_ANSWER_ORIGINAL_THREAD: this explanation does not change the report or files.'};
  if(phase==='DISCUSS_AFTER')return {text:'REVIEW_ANSWER_AFTER_UPDATE: the revised report and candidate are retained in this same task.'};
  if(phase==='DISCUSS_MODIFY'){
-  if(!request.messages.some(row=>row.tool_call_id==='review-modify-write'))return {tool:'write',id:'review-modify-write',args:{path:'candidate.txt',content:'updated candidate from approval discussion\n'}};
+  if(!request.messages.some(row=>row.tool_call_id==='review-modify-write'))return {tool:'write',id:'review-modify-write',args:{path:'candidate.txt',content:candidateV2}};
+  if(!request.messages.some(row=>row.tool_call_id==='review-revert-write'))return {tool:'write',id:'review-revert-write',args:{path:revertedPath,content:revertedBase}};
   if(!request.messages.some(row=>row.tool_call_id==='review-para-write'))return {tool:'write',id:'review-para-write',args:{path:paraPath,content:paraText}};
-  return {tool:'nozeli_publish',id:'review-modify-publish',args:{kind:'result',content:staticReport('REVIEW_REPORT_V2 updated after direct Worker discussion.'),files:['candidate.txt',paraPath]}};
+  const content=staticReport('REVIEW_REPORT_V2 updated after direct Worker discussion.').replace('</main>', '<p><a href="reference.tex">Read candidate TeX</a> <a href="reference.pdf">Read candidate PDF</a></p></main>');
+  return {tool:'nozeli_publish',id:'review-modify-publish',args:{kind:'result',content,files:['candidate.txt',earlyPath,paraPath,'reference.tex','reference.pdf']}};
  }
- if(!request.messages.some(row=>row.tool_call_id==='review-initial-write'))return {tool:'write',id:'review-initial-write',args:{path:'candidate.txt',content:'initial frozen candidate\n'}};
- return {tool:'nozeli_publish',id:'review-initial-publish',args:{kind:'result',content:staticReport('REVIEW_REPORT_V1 original frozen report.'),files:['candidate.txt']}};
+ if(!request.messages.some(row=>row.tool_call_id==='review-initial-write'))return {tool:'write',id:'review-initial-write',args:{path:'candidate.txt',content:candidateV1}};
+ if(!request.messages.some(row=>row.tool_call_id==='review-early-write'))return {tool:'write',id:'review-early-write',args:{path:earlyPath,content:earlyText}};
+ if(!request.messages.some(row=>row.tool_call_id==='review-temporary-write'))return {tool:'write',id:'review-temporary-write',args:{path:revertedPath,content:revertedV1}};
+ return {tool:'nozeli_publish',id:'review-initial-publish',args:{kind:'result',content:staticReport('REVIEW_REPORT_V1 original frozen report.'),files:['candidate.txt',earlyPath,revertedPath]}};
 });
 const port=await new Promise(resolve=>{const s=net.createServer();s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});});
 const env={...process.env};for(const key of Object.keys(env))if(key!=='XAUTHORITY'&&(/^(NOZELI_|CCB_|CODEX_|OMP_|PI_)/.test(key)||/AUTH|TOKEN|SECRET|PASSWORD|CREDENTIAL|API_?KEY/i.test(key)||['NODE_OPTIONS','ELECTRON_RUN_AS_NODE'].includes(key)))delete env[key];
@@ -138,24 +176,47 @@ async function visibleReport(marker){
  const file=path.join(out,marker+'.png');await guest.screenshot({path:file});report.screenshots.push(file);
  return guest;
 }
+const discussionInput='[data-review-instruction]';
+async function fillDiscussion(text){
+ await discussionVisible(discussionInput);
+ await discussionPage.waitForSelector(`${discussionInput}:not([disabled]):not([readonly])`,{visible:true});
+ await discussionPage.$eval(discussionInput,(node,text)=>{node.value=text;node.dispatchEvent(new Event('input',{bubbles:true}));},text);
+ await discussionPage.focus(discussionInput);
+}
 async function send(text){
- await discussionVisible('[data-review-instruction]');await discussionPage.waitForSelector('[data-review-instruction]:not([disabled])',{visible:true});
- await discussionPage.$eval('[data-review-instruction]',(node,text)=>{node.value=text;node.dispatchEvent(new Event('input',{bubbles:true}));},text);
+ await fillDiscussion(text);
  await discussionPage.waitForSelector('[data-review-action="send"]:not([disabled])',{visible:true});
- const input='[data-review-instruction]',shortcut=process.platform==='darwin'?'Meta':'Control';
+ const input=discussionInput;
  await discussionPage.focus(input);await discussionPage.$eval(input,node=>node.setSelectionRange(node.value.length,node.value.length));
- await discussionPage.keyboard.press('Enter');assert.equal(await discussionPage.$eval(input,node=>node.value),text+'\n','plain Enter inserts a native newline');
+ await discussionPage.keyboard.down('Shift');try{await discussionPage.keyboard.press('Enter');}finally{await discussionPage.keyboard.up('Shift');}
+ assert.equal(await discussionPage.$eval(input,node=>node.value),text+'\n','Shift+Enter inserts a native newline');
  await discussionPage.keyboard.press('Backspace');
- await discussionPage.keyboard.down(shortcut);try{await discussionPage.keyboard.press('Enter');}finally{await discussionPage.keyboard.up(shortcut);}
+ await discussionPage.keyboard.press('Enter');
  await until(async()=>{const s=await state(),job=s.jobs.findLast(row=>row.text===text);if(job?.status==='failed'||job?.status==='unknown')throw Error(JSON.stringify(job));return job?.status==='completed'&&s.works.find(work=>work.id===job.target)?.status==='review'&&!s.jobs.some(row=>row.target===job.target&&['queued','running'].includes(row.status));},text+' settles');
 }
-try{
+async function launch(){
+ log='';
  child=spawn(process.env.NOZELI_TEST_BINARY||require('electron'),[...(process.env.NOZELI_TEST_BINARY?[]:[path.join(app,'src/main/main.cjs')]),'--ozone-platform='+ozone,'--inspect=0'],{cwd:projectRoot,env,stdio:['ignore','pipe','pipe']});
  exit=new Promise(resolve=>child.once('exit',(code,signal)=>resolve({code,signal})));for(const stream of [child.stdout,child.stderr])stream.on('data',chunk=>log+=chunk);
  browser=await until(()=>puppeteer.connect({browserURL:'http://127.0.0.1:'+port,defaultViewport:null}).catch(()=>null),'CDP');
  browser.on('targetcreated',async target=>{const page=await target.page().catch(()=>null);page?.on('pageerror',error=>errors.push(error.message));});
  shell=await until(async()=>{for(const p of await browser.pages())if(await p.evaluate(()=>window.__nozeliReady&&window.__workspaceScope?.role==='shell').catch(()=>false))return p;},'shell');
  observer=await MainObserver.connect(await until(()=>log.match(/Debugger listening on (ws:\/\/127\.0\.0\.1:\d+\/\S+)/)?.[1],'native main observer'));
+}
+async function closeNormally(){
+ observer.close();observer=null;
+ await invoke(shell,'session.requestClose');
+ assert.deepEqual(await Promise.race([exit,pause(20000).then(()=>null)]),{code:0,signal:null});
+ child=null;
+ await browser.disconnect();
+ browser=shell=reviewPage=discussionPage=null;
+}
+async function findReport(objectId){
+ return until(async()=>{for(const page of await browser.pages())if(await page.evaluate(id=>window.__nozeliReady&&window.__workspaceScope?.kind==='report'&&window.__workspaceScope?.viewState?.report?.objectId===id,objectId).catch(()=>false))return page;},'report workspace for '+objectId);
+}
+
+try{
+ await launch();
  await invoke(shell,'config.initialize',{mode:'independent'});
  if(await shell.$eval('#configuration-setup',node=>node.open).catch(()=>false))await shell.click('#configuration-cancel');
  await invoke(shell,'settings.providers.save',{operation:'create',provider:'approval-local',baseUrl:provider.url,api:'openai-completions',models:[{id:'scripted'},{id:'alternate'}],credential:{action:'replace',value:'local-nonsecret'}});
@@ -201,8 +262,6 @@ try{
  await shell.keyboard.press('Escape');await shell.waitForSelector('#local-resource-store[hidden]');
  const skill={id:installed.id,version:installed.version};
  assert((await invoke(shell,'store.imports.list',{projectId:project.id})).some(row=>row.name==='reading-summary'&&row.roles.length===1&&row.roles[0].id==='frontdesk'));
- const workerGrant={projectId:project.id,...skill,role:'worker'};
- await invoke(shell,'store.imports.disable',workerGrant);
  async function selectSkill(page,role){const selector=`[data-imported-skill="${role}"]`,value=JSON.stringify([skill.id,skill.version]);
   assert.equal(await page.$('#compose-form [data-skill-role]'),null,'Skill choices do not occupy composer rows');
   await page.click('[data-chat-more]');
@@ -261,6 +320,16 @@ try{
  const sharedWindow=discussionPage;
  await discussionVisible('[data-local-window-hide]');
  await reviewPage.waitForSelector('[data-review-action="open-discussion"][aria-expanded="true"]');
+ await clickDiscussion('[data-review-action="work-control"]');
+ const controls='.managed-control-dialog[open]';
+ await discussionPage.waitForSelector(`${controls} [data-work-control-action="pause"]:not([disabled])`);
+ await discussionPage.click(`${controls} [data-work-control-action="pause"]`);
+ await until(async()=>(await state()).works.find(w=>w.id===work.id)?.manualControl?.pause,'pause from Worker window');
+ await discussionPage.waitForSelector(`${controls} [data-work-control-action="resume"]:not([disabled])`);
+ await discussionPage.click(`${controls} [data-work-control-action="resume"]`);
+ await until(async()=>!(await state()).works.find(w=>w.id===work.id)?.manualControl?.pause,'resume from Worker window');
+ await discussionPage.click(`${controls} .ui-icon-button`);
+ check('Worker discussion pauses and resumes its own Work through native IPC');
  if(ozone==='x11'){
   await dragDiscussion('[data-local-window-header] .tag-window-title',-75,-55);
   check('A trusted drag starting on the report discussion title moves the actual native window without resizing it');
@@ -306,8 +375,8 @@ try{
  assert.equal(await discussion(),sharedWindow,'right-hand Work reuses the original native child');
  await discussionPage.waitForFunction(()=>window.__workspaceScope.objectId===null);
  const workChat=await invoke(discussionPage,'managed.work.chat.read',{projectId:project.id,workId:work.id});
- assert(workChat.reasons.includes('REVIEW_BINDING_REQUIRED'));
- assert.equal(workChat.canSend,false);
+ assert.equal(workChat.canSend,true,JSON.stringify(workChat.reasons));
+ assert.equal(workChat.latestObjectId,originalReceipt.objectId);
  assert(!await discussionPage.$eval('[data-review-discussion]',node=>node.innerText.includes('请从报告的「追加讨论」进入')));
  await clickDiscussion('[data-local-window-hide]');
  await reviewPage.click('[data-review-action="open-discussion"]');
@@ -334,47 +403,73 @@ try{
  await visibleReport('REVIEW_REPORT_V1');
  check('Todo opens the original report first; only its bottom button opens the separate nonmodal Work discussion');await shot('approval-open');
  await shell.evaluate(()=>{window.__presentedMessages=[];window.nozeli.subscribe('workspace.control',event=>{if(event.type==='attention-presented')window.__presentedMessages.push(event);});});
- const picker='[data-imported-skill="worker"]',skillValue=JSON.stringify([skill.id,skill.version]);
- await discussionPage.click('[data-skill-role="worker"] summary');
- await discussionPage.waitForFunction(selector=>document.querySelector(selector)?.options.length===1,{},picker);
- assert.equal((await invoke(discussionPage,'managed.skill.options',{projectId:project.id,target:work.id})).length,0);
- await invoke(shell,'store.imports.enable',workerGrant);
- await discussionPage.waitForFunction((selector,value)=>Array.from(document.querySelector(selector)?.options??[]).some(o=>o.value===value),{},picker,skillValue);
- await discussionPage.select(picker,skillValue);
+ assert.equal(await discussionPage.$('.discussion-composer [data-skill-role]'),null,'Review discussion keeps skills out of the composer');
  await send('DISCUSS_QUESTION');await discussionPage.waitForFunction(()=>document.querySelector('[data-review-discussion-history]')?.textContent.includes('REVIEW_ANSWER_ORIGINAL_THREAD'));
  let current=await state();assert.equal(current.works.length,1);assert.equal(current.works[0].threadId,originalThread);assert.equal(current.receipts.filter(r=>r.workId===work.id&&r.kind==='result').length,1);assert.equal(current.works[0].status,'review');
  assert.equal(await fs.readFile(path.join(projectRoot,'candidate.txt'),'utf8'),sourceBefore);
  assert(skillWire.some(call=>call.tools.includes('nozeli_handoff')&&call.text.includes('FOREGROUND_READ_MARKER')));
  assert(skillWire.some(call=>call.tools.includes('nozeli_dispatch')&&call.text.includes('Create a candidate')));
- assert(skillWire.some(call=>call.text.includes('DISCUSS_QUESTION')));
- assert(!skillWire.some(call=>call.text.includes('initial frozen candidate')&&!call.text.includes('DISCUSS_QUESTION')),'worker does not inherit the Orchestrator skill');
+ assert(!skillWire.some(call=>call.text.includes('DISCUSS_QUESTION')||call.text.includes('initial frozen candidate')),'Worker discussion does not inherit a skill selected for a different request');
  const skillJobs=(await state()).jobs.filter(j=>j.context?.importedSkill?.id===skill.id);
- assert.equal(skillJobs.length,3);
+ assert.equal(skillJobs.length,2);
  assert(skillJobs.every(j=>j.delivery?.importedSkill?.outboundVerifiedCalls>0));
- check('Store batch installation reaches all three real Pi roles only on explicitly selected requests');
+ check('Store batch installation reaches native Pi requests with explicit skill selection');
  check('Original Worker answers a pure review question in its original native thread without a new report or project mutation');
  await discussionPage.bringToFront();await observer.evaluate(`(()=>{const{BrowserWindow}=process.mainModule.require('electron');for(const win of BrowserWindow.getAllWindows())if(win.getParentWindow()){win.focus();win.webContents.focus();}})()`);await discussionPage.click('[data-review-instruction]');await discussionPage.waitForFunction(()=>document.hasFocus());
- await discussionPage.$eval('[data-review-discussion-history]',node=>{node.scrollTop=node.scrollHeight;node.dispatchEvent(new Event('scroll'));});
- const validMessage=await until(()=>shell.evaluate(()=>window.__presentedMessages?.find(event=>event.messageId&&event.sessionId)),'canonical review message presented through native bridge');
+ const answerId=await discussionPage.$eval('[data-review-discussion-history]',history=>{
+  const answer=Array.from(history.querySelectorAll('[data-message]')).find(node=>node.textContent.includes('REVIEW_ANSWER_ORIGINAL_THREAD'));
+  answer.scrollIntoView({block:'center'});
+  history.dispatchEvent(new Event('scroll'));
+  return answer.dataset.message;
+ });
+ const validMessage=await until(()=>shell.evaluate(id=>window.__presentedMessages?.find(event=>event.messageId===id&&event.sessionId),answerId),'canonical review message presented through native bridge');
  assert.equal(validMessage.projectId,project.id);assert.equal(validMessage.objectId,originalReceipt.objectId);
  const rejected=await shell.evaluate(detail=>window.nozeli.invoke('workspace.attention.presented',detail),validMessage);assert.equal(rejected.ok,false,'shell cannot claim a message was shown on a child');
  assert.equal((await state()).todos.find(row=>row.id===todo.id).status,'open','reading does not resolve pending review');
  check('Visible exact native message is relayed to shell; shell spoof is denied and pending review stays open');
- await discussionPage.waitForFunction(()=>{const e=document.querySelector('[data-review-instruction]');return e&&!e.disabled&&!e.readOnly;});
- await discussionVisible('[data-review-instruction]');await discussionPage.$eval('[data-review-instruction]',node=>{node.value='DISCUSS_HOLD';node.dispatchEvent(new Event('input',{bubbles:true}));});await discussionPage.waitForSelector('[data-review-action="send"]:not([disabled])',{visible:true});await clickDiscussion('[data-review-action="send"]');
- await until(()=>trace.includes('DISCUSS_HOLD'),'held native discussion started');
+ await fillDiscussion(holdInput);
+ await discussionPage.waitForSelector('[data-review-action="send"]:not([disabled])',{visible:true});
+ await clickDiscussion('[data-review-action="send"]');
+ await until(()=>busyCalls[0]?.stage==='before-read','held native discussion started');
+ const held=await until(async()=>(await state()).jobs.find(job=>job.target===work.id&&job.text===holdInput&&job.status==='running'),'active Work job');
  await discussionPage.waitForFunction(()=>document.querySelector('.session-task-flow')?.dataset.running==='true');
  assert.match(await discussionPage.$eval('.session-task-detail',node=>node.textContent),/./,'real discussion activity is visible while the Task remains in review');
  assert.equal(await discussionPage.$$eval('.session-task-trail[data-returning=true]',nodes=>nodes.length),0,'a question is not fabricated as an approval modification return');
- await discussionPage.waitForFunction(()=>{const e=document.querySelector('[data-review-instruction]');return e&&!e.disabled&&!e.readOnly;});
- await discussionVisible('[data-review-instruction]');await discussionPage.$eval('[data-review-instruction]',node=>{node.value='DISCUSS_QUEUED';node.dispatchEvent(new Event('input',{bubbles:true}));});await discussionPage.waitForSelector('[data-review-action="send"]:not([disabled])',{visible:true});await clickDiscussion('[data-review-action="send"]');
- await until(async()=>{const s=await state();return s.jobs.some(j=>j.text==='DISCUSS_QUEUED'&&j.status==='queued');},'second discussion durably queued');
- assert(!trace.includes('DISCUSS_QUEUED'),'second provider turn must not overlap held first turn');
+
+ await fillDiscussion(queuedInput);
+ await discussionPage.keyboard.press('Tab');
+ const queued=await until(async()=>(await state()).jobs.find(job=>job.target===work.id&&job.text===queuedInput&&job.status==='queued'),'Tab input durably queued');
+ await discussionPage.waitForFunction(selector=>document.querySelector(selector)?.value==='',{},discussionInput);
+
+ await fillDiscussion(steerInput);
+ await discussionPage.waitForSelector('[data-review-action="send"]:not([disabled])',{visible:true});
+ await discussionPage.keyboard.press('Enter');
+ await discussionPage.waitForFunction(selector=>document.querySelector(selector)?.value==='',{},discussionInput);
+ releaseHoldRead();
+ const continuation=await until(()=>busyCalls.find(call=>call.stage==='after-read'),'Worker continues past the read tool');
+ assert.match(continuation.readResult,/initial frozen candidate/);
+ assert.deepEqual(continuation.user.filter(text=>text.includes('DISCUSS_STEER')),[steerInput],'the active tool continuation receives the exact Enter input once');
+ assert(!continuation.user.some(text=>text.includes(queuedInput)),'the Tab input is absent even after the tool boundary');
+ const during=await state();
+ assert.equal(during.jobs.find(job=>job.id===held.id)?.status,'running');
+ assert.equal(during.jobs.find(job=>job.id===queued.id)?.status,'queued');
+ assert.equal(during.works.find(row=>row.id===work.id)?.threadId,originalThread);
  assert.equal(await reviewPage.$eval('[data-review-action="accept"]',node=>node.disabled),true);
- releaseQueuedTurn();
- await until(async()=>{const s=await state();return s.jobs.find(j=>j.text==='DISCUSS_QUEUED')?.status==='completed'&&s.works[0].status==='review';},'native FIFO discussions settle');
+
+ releaseHoldReply();
+ const settled=await until(async()=>{
+  const s=await state();
+  return s.jobs.find(job=>job.id===held.id)?.status==='completed'&&s.jobs.find(job=>job.id===queued.id)?.status==='completed'&&
+   s.works.find(row=>row.id===work.id)?.status==='review'&&!s.jobs.some(job=>job.target===work.id&&['queued','running'].includes(job.status))?s:null;
+ },'active and queued discussions settle');
+ assert.equal(settled.works.find(row=>row.id===work.id)?.threadId,originalThread);
+ assert.deepEqual(busyCalls.map(call=>call.stage),['before-read','after-read','queued-turn']);
+ const queuedCall=busyCalls[2];
+ assert.equal(queuedCall.hasHoldReply,true,'the Tab turn sees the completed active reply in the original native thread');
+ assert.deepEqual(queuedCall.user.filter(text=>text.includes(queuedInput)),[queuedInput]);
+ assert.deepEqual(queuedCall.user.filter(text=>text.includes('DISCUSS_STEER')),[steerInput],'the next turn retains exactly one copy of the steering input');
  await discussionPage.waitForFunction(()=>document.querySelector('[data-review-discussion-history]')?.textContent.includes('REVIEW_QUEUED_REPLY'));
- check('Busy approval input enters a durable FIFO queue, executes on the same native owner without overlap and blocks acceptance until drained');
+ check('Busy Worker Enter steers at the read tool boundary while Tab waits durably for the active run to finish');
  await send('DISCUSS_MODIFY');
  current=await state();assert.equal(current.works.length,1);assert.equal(current.works[0].threadId,originalThread);
  const publications=current.receipts.filter(r=>r.workId===work.id&&r.kind==='result');assert.equal(publications.length,2);const updated=publications.at(-1);assert.notEqual(updated.objectId,originalReceipt.objectId);
@@ -382,19 +477,52 @@ try{
  assert.equal(await discussionPage.evaluate(()=>window.__workspaceScope.objectId),originalReceipt.objectId,'discussion read binding remains on the original publication');
  const originalReportPage=reviewPage;
  await clickDiscussion('[data-review-action="latest-discussion"]:not([hidden])');
- reviewPage=await until(async()=>{for(const page of await browser.pages())if(await page.evaluate(id=>window.__nozeliReady&&window.__workspaceScope?.kind==='report'&&window.__workspaceScope?.viewState?.report?.objectId===id,updated.objectId).catch(()=>false))return page;},'separate latest report workspace');
+ reviewPage=await findReport(updated.objectId);
  assert.notEqual(reviewPage,originalReportPage);
  assert.equal(await originalReportPage.evaluate(()=>window.__workspaceScope.viewState.report.objectId),originalReceipt.objectId);
  assert.equal(await discussionPage.evaluate(()=>window.__workspaceScope.objectId),originalReceipt.objectId,'opening the new report does not rebind the discussion');
  await visibleReport('REVIEW_REPORT_V2');
  assert.equal(await fs.readFile(path.join(projectRoot,'candidate.txt'),'utf8'),sourceBefore);
+ const readReview=objectId=>invoke(shell,'managed.review.read',{projectId:project.id,workId:work.id,objectId});
+ const summarizeFiles=review=>review.files.map(({relPath,change})=>[relPath,change]).sort(([a],[b])=>a.localeCompare(b));
+ const firstReview=await readReview(originalReceipt.objectId),finalReview=await readReview(updated.objectId);
+ assert.deepEqual(summarizeFiles(firstReview),[['candidate.txt','modified'],[earlyPath,'added'],[revertedPath,'modified']]);
+ assert.equal(firstReview.files.find(f=>f.relPath===revertedPath).candidateText,revertedV1);
+ assert.deepEqual(summarizeFiles(finalReview),[['candidate.txt','modified'],[earlyPath,'added'],['reference.pdf','unchanged'],['reference.tex','unchanged'],[paraPath,'added']].sort(([a],[b])=>a.localeCompare(b)));
+ const finalCandidate=finalReview.files.find(f=>f.relPath==='candidate.txt');
+ assert.equal(finalCandidate.baselineText,candidateBase);
+ assert.equal(finalCandidate.candidateText,candidateV2);
+ assert.equal(finalReview.files.find(f=>f.relPath===earlyPath).candidateText,earlyText);
+ assert.equal(firstReview.files.find(f=>f.relPath==='candidate.txt').candidateText,candidateV1);
+ assert.match(finalReview.reviewVersion,/^[a-f0-9]{64}$/);
+ assert.notEqual(finalReview.reviewVersion,firstReview.reviewVersion);
+ await assertProjectAtBaseline();
+ check('The latest frozen report compares against the task start, carries forward the first-round file, and excludes the reverted edit');
  check('Publishing leaves the old report and conversation pinned; explicit latest opens a separate report without another Work');await shot('approval-updated');
- const updatedGuest=await visibleReport('REVIEW_REPORT_V2');await updatedGuest.waitForSelector('[data-nozeli-endmatter-action="file"]');await updatedGuest.click('[data-nozeli-endmatter-action="file"]');
+ const updatedGuest=await visibleReport('REVIEW_REPORT_V2');await updatedGuest.waitForSelector('[data-nozeli-endmatter-action="file"]');
+ const endmatterPaths=await updatedGuest.$$eval('[data-nozeli-report-endmatter] .nozeli-end-files code.nozeli-end-path',nodes=>nodes.map(node=>node.textContent));
+ assert(endmatterPaths.includes(earlyPath));assert(!endmatterPaths.includes(revertedPath));
+ const candidateLink=await updatedGuest.evaluateHandle(()=>Array.from(document.querySelectorAll('[data-nozeli-report-endmatter] .nozeli-end-files li')).find(row=>row.querySelector('code.nozeli-end-path')?.textContent==='candidate.txt')?.querySelector('[data-nozeli-endmatter-action="file"]'));
+ assert(candidateLink.asElement(),'the final report offers the exact candidate link');
+ await candidateLink.asElement().click();
  const candidatePage=await until(async()=>{for(const p of await browser.pages())if(await p.evaluate(objectId=>window.__nozeliReady&&window.__workspaceScope?.kind==='document'&&window.__workspaceScope?.relPath==='candidate.txt'&&window.__workspaceScope.documentSource?.objectId===objectId,updated.objectId).catch(()=>false))return p;},'single candidate native document');
  await candidatePage.waitForFunction(()=>window.__nozeliInput?.text().includes('updated candidate from approval discussion'));
  assert.equal(await reviewPage.$('dialog[open]'),null,'opening the candidate leaves no modal over the review');
  const reportViewId=await reviewPage.evaluate(()=>window.__workspaceScope.viewId),layout=await shell.evaluate(()=>window.__workspaceGroups.snapshot());
  await invoke(shell,'workspace.command',{projectId:project.id,expectedRevision:layout.revision,requestKey:'approval-smoke-return-report',command:{type:'activate',viewId:reportViewId}});
+ for(const [relPath,label] of [['reference.tex','Read candidate TeX'],['reference.pdf','Read candidate PDF']]){
+  const link=await updatedGuest.evaluateHandle(label=>[...document.querySelectorAll('main a')].find(a=>a.textContent===label),label);
+  await link.asElement().click();
+  const referenced=await until(async()=>{
+   for(const page of await browser.pages())if(await page.evaluate(({relPath,objectId})=>window.__nozeliReady&&window.__workspaceScope?.kind==='document'&&window.__workspaceScope.relPath===relPath&&window.__workspaceScope.documentSource?.objectId===objectId,{relPath,objectId:updated.objectId}).catch(()=>false))return page;
+  },'report body opens '+relPath);
+  if(relPath.endsWith('.pdf'))await referenced.waitForSelector('#pdf-host canvas',{visible:true});
+  else await referenced.waitForFunction(text=>window.__nozeliInput?.text()===text,{},texText);
+  assert.equal(await reviewPage.$('dialog[open]'),null);
+  const revision=await shell.evaluate(()=>window.__workspaceGroups.snapshot().revision);
+  await invoke(shell,'workspace.command',{projectId:project.id,expectedRevision:revision,requestKey:'return-from-'+relPath,command:{type:'activate',viewId:reportViewId}});
+ }
+ check('Report body links open the frozen TeX and PDF in their native workspace readers');
  check('Single-file review directly opens the exact native candidate and returns without a leftover modal or project overwrite');
  assert.equal(await reviewPage.$('[data-review-discussion]'),null);await reviewPage.click('[data-review-action="open-discussion"]');
  await discussionPage.waitForFunction(objectId=>window.__workspaceScope.objectId===objectId,{},updated.objectId);
@@ -445,12 +573,55 @@ try{
  check('Actual narrow/short native surfaces retain the movable discussion and reachable input; adoption belongs to the report footer');
  check('Latest report discussion remains in the original thread, and collapsing/reopening retains the Work-scoped unsent draft');
  await clickDiscussion('[data-local-window-hide]');
+ const beforeRestart=await state(),requestsBeforeRestart=provider.requests.length;
+ const latestTodo=beforeRestart.todos.find(t=>t.objectId===updated.objectId&&t.kind==='result'&&t.status==='open');
+ assert(latestTodo,'the exact final report still has a pending review');
+ await until(async()=>(await invoke(shell,'managed.review.instruction.read',{projectId:project.id,workId:work.id,objectId:updated.objectId})).text==='UNSENT_APPROVAL_DRAFT','final review instruction persisted');
+ await closeNormally();
+ await launch();
+ await shell.waitForSelector('[data-project-id="'+project.id+'"]',{visible:true});
+ await shell.click('[data-project-id="'+project.id+'"]');
+ await until(()=>shell.evaluate(id=>window.__workspaceGroups?.snapshot()?.projectId===id,project.id),'reopened project binding');
+ if(await shell.$eval('#toggle-sidebar',node=>node.getAttribute('aria-expanded')!=='true'))await shell.click('#toggle-sidebar');
+ const latestTodoSelector='[data-managed-todo="'+latestTodo.id+'"]';
+ await shell.waitForSelector(latestTodoSelector,{visible:true});await shell.click(latestTodoSelector);
+ reviewPage=await findReport(updated.objectId);
+ await reviewPage.waitForSelector('.managed-report-body .isolated-status[data-state="ready"]');
+ const reopened=await state();
+ assert.equal(reopened.works.length,1);
+ assert.equal(reopened.works[0].status,'review');
+ assert.equal(reopened.works[0].threadId,originalThread);
+ assert.deepEqual(reopened.jobs.map(job=>job.id),beforeRestart.jobs.map(job=>job.id));
+ const reopenedReview=await readReview(updated.objectId);
+ assert.equal(reopenedReview.reviewVersion,finalReview.reviewVersion);
+ assert.deepEqual(summarizeFiles(reopenedReview),summarizeFiles(finalReview));
+ await activateTestShell();
+ await reviewPage.click('[data-review-action="open-discussion"]');await discussion();
+ await discussionPage.waitForFunction(()=>document.querySelector('[data-review-instruction]')?.value==='UNSENT_APPROVAL_DRAFT');
+ await clickDiscussion('[data-local-window-hide]');
+ assert.equal(provider.requests.length,requestsBeforeRestart,'reopening a pending review makes no model calls');
+ await assertProjectAtBaseline();
+ check('Cold reopen from the pending review keeps the final report version, original thread, and unsent draft without replay');
  await reviewPage.waitForSelector('[data-review-action="accept"]:not([disabled])',{visible:true});await reviewPage.click('[data-review-action="accept"]');await reviewPage.waitForSelector('[data-confirmation-dialog][open]');report.acceptConfirmation=await reviewPage.$eval('[data-confirmation-dialog]',node=>node.innerText);await shot('approval-accept-confirmation');await reviewPage.click('[data-confirmation-cancel]');
  assert.equal((await state()).works[0].status,'review');
+ await assertProjectAtBaseline();
  await reviewPage.click('[data-review-action="accept"]');await reviewPage.waitForSelector('[data-confirmation-dialog][open]');await reviewPage.click('[data-confirmation-confirm]');
  await until(async()=>{const w=(await state()).works[0];return ['closing','ended'].includes(w.status)&&w.outcome==='accept';},'exact-version accept recorded');
  await until(async()=>{const w=(await state()).works[0];if(w.closure?.phase==='blocked')throw Error('closure blocked: '+JSON.stringify(w.closure));return w.status==='ended'&&w.closure?.phase==='complete';},'host merge and original task closure',60000);
- assert.equal(await fs.readFile(path.join(projectRoot,'candidate.txt'),'utf8'),'updated candidate from approval discussion\n');
+ assert.equal(await fs.readFile(path.join(projectRoot,'candidate.txt'),'utf8'),candidateV2);
+ assert.equal(await fs.readFile(path.join(projectRoot,earlyPath),'utf8'),earlyText);
+ assert.equal(await fs.readFile(path.join(projectRoot,revertedPath),'utf8'),revertedBase);
+ assert.equal(await git('show','HEAD:candidate.txt'),candidateV2);
+ assert.equal(await git('show','HEAD:'+earlyPath),earlyText);
+ assert.equal(await git('show','HEAD:'+paraPath),paraText);
+ assert.deepEqual((await git('diff','--name-status',baselineHead,'HEAD')).trim().split('\n').sort(),['M\tcandidate.txt','A\t'+earlyPath,'A\t'+paraPath].sort());
+ assert.equal(await git('status','--porcelain','--untracked-files=all'),'');
+ const accepted=await readReview(updated.objectId),historical=await readReview(originalReceipt.objectId);
+ assert.equal(accepted.accepted?.reviewVersion,reopenedReview.reviewVersion);
+ assert.deepEqual(accepted.accepted.files.map(({relPath,candidateDigest,reviewedDigest})=>({relPath,candidateDigest,reviewedDigest})),reopenedReview.files.map(({relPath,candidateDigest})=>({relPath,candidateDigest,reviewedDigest:candidateDigest})));
+ assert.equal(historical.accepted,undefined);
+ assert.equal(historical.files.find(f=>f.relPath===revertedPath).candidateText,revertedV1);
+ check('Accepting the exact final version commits only its net file changes, with byte-for-byte Git and worktree contents');
  const final=await state();assert.equal(final.works.length,1);assert.equal(final.jobs.filter(j=>j.text==='UNSENT_APPROVAL_DRAFT').length,0);assert.equal(final.works[0].threadId,originalThread);
  check('Footer acceptance supports cancel then explicit exact-version accept, starts original closure and does not dispatch the unsent draft');
  assert.equal(await fs.readFile(path.join(projectRoot,paraPath),'utf8'),paraText);
@@ -463,10 +634,12 @@ try{
  await shell.click('[data-import-candidate]');await candidateRole(reviewedId,'frontdesk');await shell.click('[data-import-enable]');await storeAction('install');
  const capacitySkill=await until(async()=>(await invoke(shell,'store.imports.list',{projectId:project.id})).find(row=>row.name==='paracloud-gpu-capacity'),'reviewed capacity skill installed');
  await shell.click('#local-resource-store .store-close');
+ await shell.click('#workspace-open-conversation');
+ const restoredConversationPage=await until(async()=>{for(const page of await browser.pages())if(await page.evaluate(()=>window.__nozeliReady&&window.__workspaceScope?.kind==='conversation').catch(()=>false))return page;},'real foreground conversation after restart');
  const frontOwner=(await state()).agents.find(row=>row.target==='frontdesk');
  for(const [text,selected,expected] of [['PARACLOUD_SCOPE_TEST',false,'CAPACITY_SCOPE'],['PARACLOUD_SKILL_TEST',true,'CAPACITY_NOT_CONFIGURED'],['PARACLOUD_ADVISORY_TEST',true,'eligibility-unverified'],['PARACLOUD_QUEUE_TEST',true,'PENDING'],['PARACLOUD_WRITE_DENIED_TEST',true,'CAPACITY_WRITE_NOT_AUTHORIZED']]){
   if(text==='PARACLOUD_ADVISORY_TEST')await invoke(shell,'store.imports.saveCapacityConfig',{projectId:project.id,config:{sshAlias:'capacity-fixture',partition:'gpu-research'}});
-  await invoke(conversationPage,'managed.send',{projectId:project.id,target:'frontdesk',lane:'next',requestKey:text,text,...(selected?{importedSkill:{id:capacitySkill.id,version:capacitySkill.version}}:{})});
+  await invoke(restoredConversationPage,'managed.send',{projectId:project.id,target:'frontdesk',lane:'next',requestKey:text,text,...(selected?{importedSkill:{id:capacitySkill.id,version:capacitySkill.version}}:{})});
   await until(async()=>{const job=(await state()).jobs.find(row=>row.text===text);if(job?.status==='failed')throw Error(job.error||job.errorCode);return job?.status==='completed';},text);
   assert.match(paraResults.at(-1),new RegExp(expected));
   if(text==='PARACLOUD_ADVISORY_TEST'){assert.match(paraResults.at(-1),/"resourceFit"\s*:\s*"fit"/);assert(!paraResults.at(-1).includes('fixture-node'));}
@@ -474,12 +647,12 @@ try{
  assert.equal((await state()).agents.find(row=>row.target==='frontdesk').threadId,frontOwner.threadId);
  check('Accepted ParaCloud skill reaches native capacity and queue tools while writes require project authorization');
  assert.deepEqual(provider.errors,[]);assert.deepEqual(errors,[]);report.providerCalls=provider.requests.length;report.trace=trace;report.finalStatus=final.works[0].status;report.ok=true;
- observer.close();observer=null;
- await invoke(shell,'session.requestClose');assert.deepEqual(await Promise.race([exit,pause(20000).then(()=>null)]),{code:0,signal:null});child=null;
+ await closeNormally();
 }catch(error){report.error=error.stack;process.exitCode=1;report.nativeDiscussion=await nativeDiscussionState().catch(()=>null);report.childSurface=await discussionPage?.evaluate(()=>({scope:window.__workspaceScope,html:document.querySelector('[data-review-discussion]')?.outerHTML,body:document.body.innerText})).catch(()=>null);report.surface=await reviewPage?.evaluate(()=>({scope:window.__workspaceScope,text:document.body.innerText.slice(-7000)})).catch(()=>null);await reviewPage?.screenshot({path:path.join(out,'failure.png')}).catch(()=>{});}
 finally{
  observer?.close();
- releaseQueuedTurn();
+ releaseHoldRead();
+ releaseHoldReply();
  releaseIntake();
  if(child?.exitCode===null){try{await Promise.race([invoke(shell,'session.requestClose'),pause(10000)]);await Promise.race([exit,pause(10000)]);}catch{}if(child.exitCode===null)child.kill('SIGTERM');}
  await browser?.disconnect().catch(()=>{});await provider.close();report.errors=errors;await fs.writeFile(path.join(out,'report.json'),JSON.stringify(report,null,2));await fs.writeFile(path.join(out,'electron.log'),log);console.log(JSON.stringify(report,null,2));

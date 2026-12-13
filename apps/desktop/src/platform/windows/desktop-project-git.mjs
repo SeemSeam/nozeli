@@ -3,9 +3,10 @@
 import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {createRequire} from 'node:module';
+import {setImmediate} from 'node:timers/promises';
 import {runGit} from '../../agents/managed/git-runtime.mjs';
 import {experimentalWindowsReadFilesystem as reads} from './experimental-filesystem.mjs';
-import {ensureExperimentalPrivateDirectory} from './experimental-directories.mjs';
+import {experimentalPrivateDirectoryComponents,ensureExperimentalPrivateDirectory} from './experimental-directories.mjs';
 import {openExperimentalPersistenceParent,createExperimentalWindowsPersistence} from './experimental-persistence.mjs';
 import {openExperimentalSourceDirectory} from './experimental-source-directory.mjs';
 import {openExperimentalPrivateTree} from './experimental-private-tree.mjs';
@@ -15,6 +16,15 @@ const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const missing=error=>error.code==='WIN32_IO_ERROR'&&[2,3].includes(error.win32Code);
 const identity=text=>{const [dev,ino]=text.split(':');return {dev,ino,kind:'windows-file-id-128'};};
 const gitConfig=['-c','core.fsync=all','-c','core.fsyncMethod=fsync'];
+
+// Parent before child. Keep all 256 object prefixes private before Git runs.
+const skeleton=['refs','refs/heads','refs/tags','refs/remotes','objects','objects/info','objects/pack','info','hooks','logs','logs/refs','logs/refs/heads','logs/refs/remotes','worktrees'];
+for(let n=0;n<256;n++)skeleton.push('objects/'+n.toString(16).padStart(2,'0'));
+const layout=skeleton.map(component=>{
+ const slash=component.lastIndexOf('/');
+ return {component,parent:slash<0?'':component.slice(0,slash),name:component.slice(slash+1)};
+});
+const branches=new Set(layout.map(entry=>entry.parent));
 
 export function createWindowsDesktopProjectGitIO(project){
  if(process.platform!=='win32'||process.arch!=='x64')throw fail('FS_PLATFORM_UNSUPPORTED','Native Windows x64 project Git required');
@@ -125,10 +135,58 @@ export function createWindowsDesktopProjectGitIO(project){
   async allocateRepository(ownGit,marker,operationId){
    check();if(ownGit!==path.join(project,'.git')||marker!==path.join(ownGit,'nozeli-initialization'))throw fail('PROJECT_GIT_SCOPE_REQUIRED','Repository allocation outside selected project');
    const p=parent(ownGit);let dir;
-   try{dir=p.createPrivateDirectoryExclusive('.git');dir.syncDirectory();p.syncDirectory();await persistence(marker).writeStream(relative(marker),[Buffer.from(operationId)],{expectedSha256:null});}
+   try{
+    dir=p.createPrivateDirectoryExclusive('.git');dir.syncDirectory();p.syncDirectory();
+    await directoryIdentity(ownGit);
+    await persistence(marker).writeStream(relative(marker),[Buffer.from(operationId)],{expectedSha256:null,beforePublish:check});
+   }
    finally{try{dir?.close();}finally{p.close();}}
-   const skeleton=['refs','refs/heads','refs/tags','refs/remotes','objects','objects/info','objects/pack','info','hooks','logs','logs/refs','logs/refs/heads','logs/refs/remotes','worktrees'];for(let n=0;n<256;n++)skeleton.push('objects/'+n.toString(16).padStart(2,'0'));for(const component of skeleton)await ensureExperimentalPrivateDirectory(project,path.join(ownGit,component));
-   await directoryIdentity(ownGit);repositoryRoot=project;
+  },
+  async ensureInitialLayout(ownGit,operationId){
+   check();
+   if(ownGit!==path.join(project,'.git')||!pins.has(ownGit))throw fail('PROJECT_GIT_SCOPE_REQUIRED','Pinned initial repository required');
+   for(const component of skeleton)experimentalPrivateDirectoryComponents(project,path.join(ownGit,component));
+   // Native children retain and recheck the full ancestor identity/ACL chain.
+   // Flush each edge once, rather than reopening and flushing .git and objects
+   // for every leaf. Only retain branch handles across event loop turns.
+   const p=parent(ownGit),leases=new Map(),createdDirectories=[];
+   let marker,leaf,primary;
+   try{
+    const git=p.openPrivateDirectory('.git',false);leases.set('',git);
+    marker=git.openPrivateObjectRead('nozeli-initialization');
+    const expected=Buffer.from(operationId);
+    if(marker.stat().size!==BigInt(expected.length)||!marker.readAt(0,expected.length).equals(expected))throw fail('PROJECT_GIT_CONFLICT','Repository initialization ownership changed');
+    marker.verify();git.syncDirectory();p.syncDirectory();git.verify();p.verify();
+    let deadline=performance.now()+8,edges=0;
+    for(const {component,parent:prefix,name} of layout){
+     if(edges>=8||performance.now()>=deadline){
+      // Awaiting synchronous native calls only schedules microtasks; let IPC
+      // run, then reject a closed scope or changed ownership before writing.
+      await setImmediate();check();marker.verify();
+      deadline=performance.now()+8;edges=0;
+     }
+     const cursor=leases.get(prefix);
+     leaf=cursor.openPrivateDirectory(name,true);
+     if(leaf.created)createdDirectories.push({relative:'.git/'+component,identity:leaf.identity()});
+     leaf.syncDirectory();cursor.syncDirectory();leaf.verify();cursor.verify();
+     if(branches.has(component))leases.set(component,leaf);
+     else leaf.close();
+     leaf=undefined;
+     edges++;
+    }
+    check();marker.verify();
+   }catch(error){
+    primary=error;error.createdDirectories=createdDirectories;
+    if(createdDirectories.length||error.committed){error.committed=true;error.durability='uncertain';}
+    throw error;
+   }finally{
+    const cleanupErrors=[];
+    for(const lease of [leaf,marker,...[...leases.values()].reverse(),p])try{lease?.close();}catch(error){cleanupErrors.push(error);}
+    if(cleanupErrors.length){
+     if(primary)primary.cleanupErrors=cleanupErrors;
+     else throw Object.assign(cleanupErrors[0],{committed:true,durability:'uncertain',createdDirectories});
+    }
+   }
   },
   async ensureIgnore(file,rule,effective,verifyRoot){
    check();if(!repositoryRoot||file!==path.join(repositoryRoot,'.gitignore'))throw fail('PROJECT_GIT_SCOPE_REQUIRED','Ignore file outside discovered repository');

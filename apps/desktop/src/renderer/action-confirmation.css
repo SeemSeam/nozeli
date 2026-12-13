@@ -3,6 +3,7 @@
 #action-confirmation-name { margin:0 0 8px;font-size:var(--chrome-font-size,13px);font-weight:600;overflow-wrap:anywhere; }
 #action-confirmation-description { margin:0 0 16px;font-size:max(12px,calc(var(--chrome-font-size,13px) - 1px));color:var(--muted);line-height:1.6;overflow-wrap:anywhere; }
 #action-confirmation .confirmation-skip { display:flex;align-items:center;gap:8px;font-size:var(--chrome-font-size,13px); }
+#action-confirmation .confirmation-skip[hidden] { display:none; }
 #action-confirmation-skip { flex:0 0 auto;width:16px;height:16px;padding:0;margin:0;accent-color:var(--green); }
 #action-confirmation .confirmation-actions { display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:20px; }
 #action-confirmation .confirmation-actions button { min-height:32px;max-width:100%;padding:4px 12px;border-radius:6px;font-family:inherit;font-size:var(--chrome-font-size,13px);line-height:1.5;overflow-wrap:anywhere; }

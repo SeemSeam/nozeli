@@ -5,7 +5,7 @@ import {usesNativeWindowChrome,windowBrand,windowControls} from './window-chrome
 import {mountContextMenu} from './context-menu.mjs';
 import {setActionButton} from './ui-actions.mjs';
 import {mountWorkspaceTitleDrag} from './workspace-title-drag.mjs';
-import {createStartPage} from './guided-demo.mjs';
+import {createStartPage,mountStartResume} from './guided-demo.mjs';
 import {localWindowOcclusions,subscribeLocalWindowOcclusions} from './local-window.mjs';
 
 // Renders the layout tree as single-content panes. The layout/domain owns assignment;
@@ -16,7 +16,12 @@ export function mountWorkspaceGroups({invoke,scope,toast=()=>{}}){
   let resizeInput=null;
   let boundsSequence=0;
   let transitioning=false,transitionGeneration=0;
-  window.addEventListener('nozeli-project-transition',event=>{transitioning=event.detail.active;transitionGeneration++;if(!transitioning)scheduleBounds();});
+  let resume=null,projectPending=false,demoTransition=false;
+  const syncStart=()=>resume?.setBusy(projectPending||transitioning||demoTransition);
+  function setProjectPending(pending){projectPending=pending;syncStart();}
+  function setRecentProjects(projects,activateProject){resume?.setRecentProjects(projects,activateProject);}
+  window.addEventListener('nozeli-demo-transition',event=>{demoTransition=event.detail.active;syncStart();});
+  window.addEventListener('nozeli-project-transition',event=>{transitioning=event.detail.active;transitionGeneration++;syncStart();if(!transitioning)scheduleBounds();});
   const host=document.createElement('section');host.id='workspace-groups';host.setAttribute('aria-label','工作区');
   const tree=document.createElement('div');tree.className='workspace-tree';
   if(scope.role==='shell'){
@@ -75,10 +80,9 @@ export function mountWorkspaceGroups({invoke,scope,toast=()=>{}}){
     const actions=new Map(),items=[],add=(id,label,run)=>{actions.set(id,run);items.push({id,label});};
     const otherViews=Object.values(layout.views).filter(v=>v.id!==view?.id);
     if(otherViews.length)add('switch-content','切换已打开内容…',()=>titleMenu.open(otherViews.map(v=>({id:v.id,label:viewTitle(v)})),{x:event.clientX,y:event.clientY,run:id=>activate(id,node.id)}));
-    if(view?.kind==='document')add('tools','文档全部操作',()=>call('workspace.control',{type:'content-tools',projectId:layout.projectId,viewId:view.id}));
-    if(view?.kind==='document')for(const [key,label]of documentCommands(view))add('content-'+key,label,()=>call('workspace.control',{type:'content-command',projectId:layout.projectId,viewId:view.id,command:key}));
     if(view&&['report','history'].includes(view.kind))add('report-tools','报告全部操作',()=>call('workspace.control',{type:'content-command',projectId:layout.projectId,viewId:view.id,command:'report-tools'}));
-    if(view&&view.kind!=='conversation')add('closeContentView',view.kind==='project-terminal'?'关闭终端并结束 Shell':'关闭当前内容',()=>command({type:'close',viewId:view.id}));
+    if(view&&!['conversation','document','diff'].includes(view.kind))add('closeContentView',view.kind==='project-terminal'?'关闭终端并结束 Shell':'关闭当前内容',()=>command({type:'close',viewId:view.id}));
+    if(view&&['document','diff'].includes(view.kind)&&scope.role!=='detached')add('float','打开独立窗口',()=>command({type:'floatOpen',viewId:view.id}));
     for(const [axis,label]of [['x','向右拆分'],['y','向下拆分']])add('split-'+axis,label,()=>command({type:'split',groupId:node.id,axis,side:'after'}));
     if(scope.role==='detached'){
       add('drawing','涂鸦当前窗口',async()=>{await bounds();window.dispatchEvent(new Event('nozeli-draw-current-window'));});
@@ -94,14 +98,10 @@ export function mountWorkspaceGroups({invoke,scope,toast=()=>{}}){
         add('layout-delete-'+index,'删除布局 · '+saved.name,()=>namedAction('delete',{name:saved.name},projectId));
       }
     }
-    titleMenu.open(items,{x:event.clientX,y:event.clientY,run:id=>actions.get(id)?.()});
+    titleMenu.open(items,{x:event.clientX,y:event.clientY,run:id=>actions.get(id)?.(),onDismiss:event.onDismiss});
   }
   function activate(viewId,groupId){return command({type:'activate',viewId,groupId:groupId||group()?.id});}
   const minimum=node=>{if(!node||node.kind==='group')return {width:280,height:180};const a=minimum(node.first),b=minimum(node.second);return node.axis==='x'?{width:a.width+b.width+6,height:Math.max(a.height,b.height)}:{width:Math.max(a.width,b.width),height:a.height+b.height+6};};
-  function documentCommands(view){
-    const ext=view.relPath?.split('.').pop()?.toLowerCase();
-    return ext==='pdf'?[['find','查找'],['page-prev','上一页'],['page-next','下一页'],['zoom-out','缩小'],['zoom-in','放大']]:ext==='docx'?[['fit','适应宽度'],['zoom-out','缩小'],['zoom-in','放大'],['region','区域框选']]:ext==='pptx'?[['region','区域框选']]:ext==='tex'?[['find','查找'],['texBuild','编译'],['preview-toggle','预览']]:['md','markdown','txt','js','mjs','cjs','ts','tsx','jsx','json','css','html','py','rs','c','cpp','h','yml','yaml','toml'].includes(ext)?[['find','查找'],['text-mode','阅读／编辑'],['document-font-smaller','缩小正文'],['document-font-larger','放大正文']]:[];
-  }
   function paneHeader(node,view){
     const bar=document.createElement('header');bar.className='workspace-pane-header';bar.dataset.sourceGroup=node.id;if(view)bar.dataset.sourceView=view.id;
     const label=document.createElement('strong');label.className='workspace-pane-title';label.textContent=(view?viewTitle(view):'工作区')+(view?.viewState?.documentStatus?.dirty?' · 未保存':'');label.title=view?.relPath||label.textContent;bar.append(label);
@@ -122,7 +122,7 @@ export function mountWorkspaceGroups({invoke,scope,toast=()=>{}}){
     const node=isConversation(focused)?(narrow?null:groups().find(g=>g.activeViewId&&!isConversation(g))):focused;
     const view=layout?.views[node?.activeViewId];
     const target=node&&tree.querySelector(`[data-workspace-group="${CSS.escape(node.id)}"]`);
-    if(!node||!target){tree.querySelector('.workspace-pane-header')?.remove();return;}
+    if(!node||!target||['diff','document'].includes(view?.kind)){tree.querySelector('.workspace-pane-header')?.remove();return;}
     const key=JSON.stringify([node.id,view?.id,view&&viewTitle(view),view?.viewState?.documentStatus?.dirty]);
     let header=tree.querySelector('.workspace-pane-header');
     if(header?.dataset.controlKey!==key){header?.remove();header=paneHeader(node,view);header.dataset.controlKey=key;}
@@ -132,7 +132,7 @@ export function mountWorkspaceGroups({invoke,scope,toast=()=>{}}){
     const el=document.createElement('section');el.className='workspace-pane';el.dataset.workspaceGroup=node.id;el.classList.toggle('is-focused',node.id===activeGroup);
     el.addEventListener('pointerdown',event=>{if(event.target.closest('.workspace-pane-header'))return;activeGroup=node.id;for(const p of tree.querySelectorAll('[data-workspace-group]'))p.classList.toggle('is-focused',p===el);scheduleBounds();});
     const view=node.activeViewId&&layout.views[node.activeViewId];
-    if(scope.role==='detached'&&view?.kind!=='conversation')el.append(paneHeader(node,view));
+    if(scope.role==='detached'&&!['conversation','diff','document'].includes(view?.kind))el.append(paneHeader(node,view));
     const content=document.createElement('div');content.className='workspace-content';content.dataset.workspaceContent=node.id;
     if(view)content.dataset.viewId=view.id;
     else{
@@ -183,7 +183,7 @@ export function mountWorkspaceGroups({invoke,scope,toast=()=>{}}){
   function updateRatios(node){if(node?.kind!=='split')return;const el=tree.querySelector('[data-split-id="'+CSS.escape(node.id)+'"]');if(!resizing.has(node.id)){el?.style.setProperty('--ratio',node.ratio);el?.querySelector(':scope>.workspace-divider')?.setAttribute('aria-valuenow',Math.round(node.ratio*100));}updateRatios(node.first);updateRatios(node.second);}
   // Only the topology key rebuilds the tree; switching a pane's active view swaps that
   // pane in place so other panes keep their headers, menus and measured bounds.
-  function render(){if(!layout)return;const root=windowId==='main'?layout.mainRoot:layout.detached.find(w=>w.id===windowId)?.root;const shape=node=>!node?null:node.kind==='group'?[node.id]:[node.id,node.axis,shape(node.first),shape(node.second)];const key=JSON.stringify(shape(root));if(key!==renderedKey){tree.replaceChildren();if(root)tree.append(build(root));renderedKey=key;renderedPanes.clear();for(const el of tree.querySelectorAll('[data-workspace-group]'))renderedPanes.set(el.dataset.workspaceGroup,el.querySelector('[data-view-id]')?.dataset.viewId||'');}
+  function render(){if(!layout)return;resume=null;const root=windowId==='main'?layout.mainRoot:layout.detached.find(w=>w.id===windowId)?.root;const shape=node=>!node?null:node.kind==='group'?[node.id]:[node.id,node.axis,shape(node.first),shape(node.second)];const key=JSON.stringify(shape(root));if(key!==renderedKey){tree.replaceChildren();if(root)tree.append(build(root));renderedKey=key;renderedPanes.clear();for(const el of tree.querySelectorAll('[data-workspace-group]'))renderedPanes.set(el.dataset.workspaceGroup,el.querySelector('[data-view-id]')?.dataset.viewId||'');}
     for(const g of groups()){let el=tree.querySelector('[data-workspace-group="'+CSS.escape(g.id)+'"]');const viewId=g.activeViewId||'';
       if(el&&renderedPanes.get(g.id)!==viewId){const next=pane(g);next.dataset.renderedView=viewId;el.replaceWith(next);renderedPanes.set(g.id,viewId);el=next;}
       else if(!el){const next=pane(g);next.dataset.renderedView=viewId;renderedPanes.set(g.id,viewId);}
@@ -243,12 +243,25 @@ export function mountWorkspaceGroups({invoke,scope,toast=()=>{}}){
     await call('workspace.focus',{projectId:layout.projectId,viewId});
   }
 
-  window.nozeli.subscribe('workspace.control',event=>{if(event.type!=='conversation-layout-menu'||event.projectId!==layout?.projectId)return;const node=groups().find(g=>g.activeViewId===event.viewId);if(node)void openPaneMenu({preventDefault(){},clientX:event.clientX,clientY:event.clientY},node,layout.views[event.viewId]).catch(e=>toast(e.message));});
+  window.nozeli.subscribe('workspace.control',event=>{
+    if(!['conversation-layout-menu','document-layout-menu'].includes(event.type)||event.projectId!==layout?.projectId)return;
+    const node=groups().find(g=>g.activeViewId===event.viewId);
+    if(!node)return;
+    const onDismiss=event.type==='document-layout-menu'?()=>{
+      void call('workspace.focus',{projectId:event.projectId,viewId:event.viewId,target:'document-layout-trigger'}).catch(e=>toast(e.message));
+    }:undefined;
+    void openPaneMenu({preventDefault(){},clientX:event.clientX,clientY:event.clientY,onDismiss},node,layout.views[event.viewId]).catch(e=>toast(e.message));
+  });
   async function focusPane(event={}){const all=groups();if(!all.length)return;const current=event.viewId?all.findIndex(g=>g.activeViewId===event.viewId):all.findIndex(g=>g.id===activeGroup),index=Number.isInteger(event.index)?event.index:(Math.max(0,current)+(event.direction||1)+all.length)%all.length,target=all[index];if(!target)return;activeGroup=target.id;render();if(target.activeViewId){await activate(target.activeViewId,target.id);await call('workspace.focus',{projectId:layout.projectId,viewId:target.activeViewId});}}
   window.nozeli.subscribe('workspace.control',event=>{if(event.type==='group-focus')void focusPane(event).catch(e=>toast(e.message));if(event.type==='surface-focus'&&layout){const target=groups().find(g=>g.activeViewId===event.viewId);if(target){activeGroup=target.id;render();}}if(event.type==='workspace-action'){const target=groups().find(g=>g.activeViewId===event.viewId),request={...event.command};if(!request.viewId&&request.type!=='dock')request.groupId??=target?.id;void command(request).catch(e=>toast(e.message));}});
   document.addEventListener('workspace-action',event=>{const request={...event.detail.command};if(!request.viewId&&request.type!=='dock')request.groupId??=group()?.id;void command(request).catch(e=>toast(e.message));});
   document.addEventListener('keydown',event=>{const numbered=(event.ctrlKey||event.metaKey)&&!event.altKey&&!event.shiftKey&&/^[1-9]$/.test(event.key);if(event.key==='F6'||numbered){event.preventDefault();void focusPane(numbered?{index:Number(event.key)-1}:{direction:event.shiftKey?-1:1}).catch(e=>toast(e.message));}});
-  function clear(){layout=null;activeGroup=null;renderedKey='';renderedPanes.clear();tree.replaceChildren();tree.append(createStartPage({start:()=>window.dispatchEvent(new Event('nozeli-demo-start'))}));}
+  function clear(){
+    layout=null;activeGroup=null;renderedKey='';renderedPanes.clear();tree.replaceChildren();
+    if(scope.role!=='shell')return;
+    const page=createStartPage({start:()=>window.dispatchEvent(new Event('nozeli-demo-start'))});
+    tree.append(page);resume=mountStartResume(page,{scope,toast});syncStart();
+  }
   clear();
-  const api={snapshot:()=>layout,clear,command,bindProject,flushBounds,open,activate,focusView,activeGroup:()=>group()?.id,activeView:()=>layout?.views[group()?.activeViewId]};window.__workspaceGroups=api;return api;
+  const api={snapshot:()=>layout,clear,setRecentProjects,setProjectPending,command,bindProject,flushBounds,open,activate,focusView,activeGroup:()=>group()?.id,activeView:()=>layout?.views[group()?.activeViewId]};window.__workspaceGroups=api;return api;
 }

@@ -122,7 +122,7 @@ export function mountMonaco({ parent, projectId, relPath, documentSource={type:'
       if (!item?.anchor && !Number.isInteger(item?.start)) return item;
       const anchor = item.anchor || item;
       const mapped = item.point ? mapTextPointAnchor(anchor, old, after, changes) : mapTextAnchor(anchor, old, after, changes);
-      return { ...item, ...(item.anchor ? { anchor: mapped.anchor } : mapped.anchor), ...(item.anchor ? {} : mapped.anchor), locationStatus: mapped.locationStatus, contentStatus: mapped.contentStatus };
+      return { ...item, ...mapped.anchor, anchor:mapped.anchor, locationStatus:mapped.locationStatus, contentStatus:mapped.contentStatus };
     });
     setProjections(items);
     if (onChange.length > 1) onChange(facade, change);
@@ -162,6 +162,14 @@ export function mountMonaco({ parent, projectId, relPath, documentSource={type:'
       ? makeAnchorTag({ ...source, anchor: item.anchor }, projectionActions)
       : makeNoteTag({ ...source, anchor: item.anchor }, noteActions);
     const state = { item, signature: projectionSignature(item), node };
+    node.quoteBounds=()=>{
+      const {start,end=start}=state.item.anchor;
+      const first=editor.getScrolledVisiblePosition(model.getPositionAt(start));
+      if(!first)return null;
+      const last=editor.getScrolledVisiblePosition(model.getPositionAt(end))||first;
+      const y=editor.getDomNode().getBoundingClientRect().top;
+      return {top:y+first.top,bottom:y+last.top+last.height};
+    };
     // Keep card drag/input out of Monaco's selection mouse handler. Pointer
     // moves still bubble to the document listener used by the shared tag.
     node.addEventListener('mousedown', event => event.stopPropagation());
@@ -183,7 +191,7 @@ export function mountMonaco({ parent, projectId, relPath, documentSource={type:'
   };
   const setProjections = items => {
     live();
-    const next = new Map((items || []).filter(item => item?.anchor).map(item => [projectionId(item), item]));
+    const next = new Map((items || []).filter(item => item?.anchor && item.locationStatus !== 'orphaned' && item.locationStatus !== 'unresolved').map(item => [projectionId(item), item]));
     decoration.set([...next.values()].flatMap(item => {
       const start = Math.max(0, Math.min(model.getValue().length, Number.isInteger(item.anchor.start) ? item.anchor.start : 0));
       const end = Math.max(start, Math.min(model.getValue().length, Number.isInteger(item.anchor.end) ? item.anchor.end : start));
@@ -305,6 +313,7 @@ export function mountMonaco({ parent, projectId, relPath, documentSource={type:'
     command(name) { live(); editor.focus(); return editor.trigger('nozeli-menu', { find: 'actions.find', replace: 'editor.action.startFindReplaceAction', comment: 'editor.action.commentLine',wordWrap:'nozeli.word-wrap' }[name], {}); },
     subscribe(listener) { live(); listeners.add(listener); return () => listeners.delete(listener); },
     getText() { live(); return model.getValue(); },
+    textLength() { live(); return model.getValueLength(); },
     getSelection() { live(); const s = editor.getSelection(); if (!s) return { anchor: 0, head: 0, from: 0, to: 0 }; const anchor = model.getOffsetAt(s.getSelectionStart()), head = model.getOffsetAt(s.getPosition()); return { anchor, head, from: Math.min(anchor, head), to: Math.max(anchor, head) }; },
     getEditorElement() { live(); return editor.getDomNode(); },
     getScrollElement() { live(); return editor.getDomNode(); },
@@ -318,7 +327,7 @@ export function mountMonaco({ parent, projectId, relPath, documentSource={type:'
       const pos = editor.getTargetAtClientPoint(box.left + info.contentLeft + 8, box.top + info.height * fraction)?.position;
       return pos ? model.getOffsetAt(pos) : model.getOffsetAt(editor.getVisibleRanges()[0]?.getStartPosition() || { lineNumber: 1, column: 1 });
     },
-    onScroll(listener) { live(); const disposable = editor.onDidScrollChange(event => { if (event.scrollTopChanged) listener(); }); return () => disposable.dispose(); },
+    onScroll(listener) { live(); const disposable = editor.onDidScrollChange(event => { if (event.scrollTopChanged||event.scrollLeftChanged) listener(); }); return () => disposable.dispose(); },
     setViewportHeight(height) {
       live();
       const node = editor.getDomNode();
@@ -339,6 +348,7 @@ export function mountMonaco({ parent, projectId, relPath, documentSource={type:'
     applyEdit(edit) { live(); if (readOnly) throw new Error('Editor is read-only.'); const e = validateEdit(this.getText(), edit); editor.pushUndoStop(); editor.executeEdits('nozeli', [{ range: range(e.from, e.to), text: e.insert }]); editor.pushUndoStop(); },
     applyEdits(edits) { live(); if (readOnly) throw new Error('Editor is read-only.'); const text = this.getText(); const valid = edits.map(edit => validateEdit(text, edit)); editor.pushUndoStop(); editor.executeEdits('nozeli', valid.map(e => ({ range: range(e.from, e.to), text: e.insert }))); editor.pushUndoStop(); },
     revealRange(from, to = from) { live(); this.setSelection(from, to); editor.revealRangeInCenter(range(from, to)); },
+    revealAnnotation(offset) { live(); editor.revealPositionNearTop(model.getPositionAt(offset), monaco.editor.ScrollType.Immediate); },
     setProjections,
     focus() { live(); editor.focus(); },
     undo() { live(); if (!readOnly) editor.trigger('nozeli', 'undo'); },

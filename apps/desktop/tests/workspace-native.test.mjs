@@ -389,7 +389,8 @@ test('hidden resident reading state persists without recursively requiring its b
  const resident=[...native.surfaces.values()][0];layout=reduceLayout(layout,{type:'open',view:{kind:'document',relPath:'active.txt'}});native.layouts.set('p',layout);await native.reconcile(layout);for(const surface of native.surfaces.values())receipt(native,surface);
  assert.equal(resident.view.visible,false);
  resident.wc.onSend=(channel,requestId)=>{if(channel==='nozeli:flush')queueMicrotask(()=>native.acknowledge(resident,{requestId,ok:false,error:{code:'REENTRANT_FLUSH',message:'Renderer is waiting for this reading-state write.'}}));};
- const state={scrollTop:240,readingSelection:'preserved resident selection'};await native.invoke(resident,'workspace.command',{projectId:'p',requestKey:'resident-state',command:{type:'restoreViewState',viewId:resident.viewId,viewState:state}});
+ const state={scrollTop:240,fileView:{selection:{anchor:0,head:1},materialDigest:'a'.repeat(64),readingPosition:{offset:450,inset:110}}};
+ await native.invoke(resident,'workspace.command',{projectId:'p',requestKey:'resident-state',command:{type:'restoreViewState',viewId:resident.viewId,viewState:state}});
  assert.deepEqual(native.layouts.get('p').views[resident.viewId].viewState,state);assert.equal(native.layouts.get('p').revision,layout.revision);assert.equal(resident.view.visible,false);native.layouts.delete('p');assert.deepEqual((await native.layout('p')).views[resident.viewId].viewState,state);
 });
 
@@ -524,6 +525,48 @@ test('frontdesk context clear is limited to shell or same-project conversation s
  assert.equal(native.authorize(event(root),op,{projectId:'p'}),root);
  const conversation=native.register(new Contents(),{role:'surface',projectId:'p',viewId:'conversation',windowId:'main',kind:'conversation'});assert.equal(native.authorize(event(conversation),op,{projectId:'p'}),conversation);
  const document=native.register(new Contents(),{role:'surface',projectId:'p',viewId:'document',windowId:'main',kind:'document',relPath:'a.txt'});assert.throws(()=>native.authorize(event(document),op,{projectId:'p'}),{code:'CONVERSATION_OWNER_REQUIRED'});assert.throws(()=>native.authorize(event(conversation),op,{projectId:'foreign'}),{code:'PROJECT_SCOPE_DENIED'});
+});
+
+test('a content surface switches the frontdesk model only for an existing discussion tag on its own document',async t=>{
+ const {native}=await fixture(t),event=r=>({sender:r.wc,senderFrame:r.wc.mainFrame});
+ const document=native.register(new Contents(),{role:'surface',projectId:'p',viewId:'document',windowId:'main',kind:'document',relPath:'a.txt'});
+ const tags={'a.txt':[{id:'tag-discuss',projection:{kind:'discuss'}},{id:'tag-note',projection:{kind:'note'}},{id:'tag-removed',projection:{kind:'discuss',removed:true}}],'b.txt':[{id:'tag-elsewhere',projection:{kind:'discuss'}}]};
+ native.host.tagStore=async(projectId)=>{assert.equal(projectId,'p');return {all:async()=>Object.entries(tags).map(([relPath,list])=>({file:{relPath},tags:list}))};};
+ const request=(annotationId,extra={})=>native.resolvePayload(document,'managed.model.set',{projectId:'p',target:'frontdesk',model:'x',...(annotationId===undefined?{}:{annotationId}),...extra});
+ const denied={code:'CONVERSATION_OWNER_REQUIRED'};
+ // Reading state and options stays read-only for every content surface.
+ assert.equal(native.authorize(event(document),'managed.model.options',{projectId:'p',target:'frontdesk'}),document);
+ assert.equal(native.authorize(event(document),'managed.collaboration.status',{projectId:'p',target:'frontdesk'}),document);
+ // No tag, an unknown tag, a note, a removed tag or a tag on another document grants nothing.
+ await assert.rejects(request(),denied);
+ for(const id of ['missing','tag-note','tag-removed','tag-elsewhere'])await assert.rejects(request(id),denied);
+ // Another Agent target, no explicit target and another project are refused.
+ await assert.rejects(request('tag-discuss',{target:'orchestrator'}),denied);
+ await assert.rejects(request('tag-discuss',{target:undefined}),denied);
+ await assert.rejects(request('tag-discuss',{projectId:'foreign'}),{code:'PROJECT_SCOPE_DENIED'});
+ // A client-supplied tag id carries no proof and never authorizes by itself.
+ assert.throws(()=>native.authorize(event(document),'managed.model.set',{projectId:'p',target:'frontdesk',model:'x',annotationId:'tag-discuss'}),denied);
+ // The existing discussion tag on the displayed document admits exactly one switch.
+ const resolved=await request('tag-discuss');
+ assert.equal(Object.hasOwn(resolved,'annotationId'),false,'the tag id is consumed and never forwarded to the controller');
+ assert.equal(native.authorize(event(document),'managed.model.set',resolved),document);
+ // The proof is bound to this payload: a copy carries none and grants nothing.
+ assert.throws(()=>native.authorize(event(document),'managed.model.set',{...resolved}),denied);
+ assert.throws(()=>native.authorize(event(document),'managed.model.set',structuredClone(resolved)),denied);
+ assert.throws(()=>native.authorize(event(document),'managed.frontdesk.context.clear',{projectId:'p'}),denied);
+ assert.throws(()=>native.authorize(event(document),'managed.session.command',{projectId:'p'}),denied);
+ // A review document is read-only for tags in the UI. The host refuses it even
+ // when the view holds the lease (not read-only) and the tag really exists.
+ const review=native.register(new Contents(),{role:'surface',projectId:'p',viewId:'review',windowId:'main',kind:'document',relPath:'a.txt',documentSource:{type:'review-version',objectId:'publication-1'}});
+ assert.equal(review.readOnly??false,false);
+ await assert.rejects(native.resolvePayload(review,'managed.model.set',{projectId:'p',target:'frontdesk',model:'x',annotationId:'tag-discuss'}),denied);
+ // Removing the tag withdraws the capability on the very next attempt.
+ tags['a.txt']=tags['a.txt'].filter(tag=>tag.id!=='tag-discuss');
+ await assert.rejects(request('tag-discuss'),denied);
+ // A read-only surface cannot switch, even for its own discussion tag.
+ tags['a.txt'].push({id:'tag-discuss',projection:{kind:'discuss'}});
+ document.readOnly=true;
+ await assert.rejects(request('tag-discuss'),denied);
 });
 
 test('detached moved and resized events coalesce and persist only the final bounds',async t=>{

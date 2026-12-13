@@ -6,6 +6,7 @@ import os from 'node:os';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {WorkChanges} from '../src/agents/managed/work-changes.mjs';
+import {ManagedProjects} from '../src/agents/managed-projects.mjs';
 import {ExecutionWorkspace} from '../src/agents/managed/execution-workspace.mjs';
 import {ProjectStorage} from '../src/main/project-storage.mjs';
 
@@ -205,4 +206,70 @@ test('discard releases only unreferenced local evidence and preserves immutable 
  assert.deepEqual(await f.storage.getProject(f.projectId, 'managed_change_sets', changeSetId), reference);
  await fs.rm(f.runtimeRoot, {recursive: true});
  assert.deepEqual(await Promise.all(files.map(file => f.changes.read({changeSetId, fileId: file.fileId}))), expected);
+});
+
+async function texFixture(t) {
+ const root = await fs.mkdtemp(path.join(os.tmpdir(), 'nozeli-frozen-tex-')); t.after(() => fs.rm(root, {recursive: true, force: true}));
+ const repo = path.join(root, 'project'), worker = path.join(root, 'worker'), portable = path.join(root, 'portable');
+ await fs.mkdir(repo); await fs.mkdir(path.join(repo, 'figures')); await fs.mkdir(portable);
+ await git(repo, ['init', '--initial-branch=main']);
+ const main = stage => `\\documentclass{article}\n\\begin{document}${stage}\\end{document}\n`;
+ const write = (base, name, bytes) => fs.writeFile(path.join(base, name), bytes);
+ await write(repo, 'main.tex', main('V1')); await write(repo, 'figures/plot.pdf', Buffer.from([0x25, 0x50, 0x44, 0x46]));
+ await git(repo, ['add', '.']); await git(repo, ['commit', '-m', 'input']);
+ await git(repo, ['worktree', 'add', '-b', 'candidate', worker, (await str(repo, ['rev-parse', 'HEAD']))]);
+ await fs.mkdir(path.join(worker, 'sections'));
+ await write(worker, 'main.tex', main('V2')); await write(worker, 'sections/chapter.tex', 'chapter\n');
+ // Generated output and dot files never belong to a frozen compile tree.
+ await write(worker, 'main.aux', 'generated\n'); await write(worker, '.hidden.tex', 'hidden\n'); await write(worker, 'refs.bib', '@book{k}\n');
+ await git(worker, ['add', '.']); await git(worker, ['commit', '-m', 'first report']);
+ const storage = new ProjectStorage(path.join(root, 'profile')); t.after(() => storage.db.close());
+ const projectId = (await storage.register(portable)).id, state = {receipts: []};
+ const options = {runtimeRoot: path.join(root, 'runtime'), storage, projectId, state}, changes = new WorkChanges(options);
+ const identity = {projectId, workId: 'work-a', jobId: 'job-a', receiptId: 'receipt-a'};
+ const input = {...identity, revision: 1, repo, commonDir: await fs.realpath(path.join(repo, '.git')), inputCommit: await str(repo, ['rev-parse', 'main']), candidateCommit: await str(worker, ['rev-parse', 'HEAD'])};
+ return {repo, worker, changes, state, identity, input, main};
+}
+
+test('frozen TeX inputs read both archived compile trees, skip generated or non-regular entries and keep their binding', async t => {
+ const f = await texFixture(t), {changeSetId} = await f.changes.capture(f.input), files = await allFiles(f.changes, changeSetId);
+ const byPath = new Map(files.map(file => [file.path, file])), fileId = byPath.get('main.tex').fileId;
+ const inputs = await f.changes.frozenTexInputs({changeSetId, fileId, expectedBinding: f.identity});
+ assert.deepEqual(inputs.before.map(file => file.relPath), ['figures/plot.pdf', 'main.tex']);
+ assert.deepEqual(inputs.after.map(file => file.relPath), ['figures/plot.pdf', 'main.tex', 'refs.bib', 'sections/chapter.tex']);
+ assert.equal(Buffer.from(inputs.before.find(file => file.relPath === 'main.tex').bytes).toString(), f.main('V1'));
+ assert.equal(Buffer.from(inputs.after.find(file => file.relPath === 'main.tex').bytes).toString(), f.main('V2'));
+ assert.deepEqual([...inputs.after.find(file => file.relPath === 'figures/plot.pdf').bytes], [0x25, 0x50, 0x44, 0x46]);
+ assert.deepEqual([inputs.beforePath, inputs.afterPath], ['main.tex', 'main.tex']);
+ // A file the report added has no archived "before" copy, so only the path hint is absent.
+ const added = await f.changes.frozenTexInputs({changeSetId, fileId: byPath.get('sections/chapter.tex').fileId, expectedBinding: f.identity});
+ assert.deepEqual([added.beforePath, added.afterPath], [null, 'sections/chapter.tex']);
+ for (const expectedBinding of [{receiptId: 'receipt-b'}, {workId: 'work-b'}, {revision: 2}, {projectId: 'project-b'}, {jobId: 'job-b'}])
+  await assert.rejects(f.changes.frozenTexInputs({changeSetId, fileId, expectedBinding}), {code: 'CHANGES_BINDING'});
+ await assert.rejects(f.changes.frozenTexInputs({changeSetId, fileId: 'f_unknown', expectedBinding: f.identity}), {code: 'CHANGES_FILE'});
+});
+
+test('a report compares against an earlier frozen version only through receipts of the same Work', async t => {
+ const f = await texFixture(t), first = await f.changes.capture(f.input);
+ await fs.writeFile(path.join(f.worker, 'main.tex'), f.main('V3')); await git(f.worker, ['add', '.']); await git(f.worker, ['commit', '-m', 'second report']);
+ const second = await f.changes.capture({...f.input, revision: 2, jobId: 'job-b', receiptId: 'receipt-b', inputCommit: f.input.candidateCommit, candidateCommit: await str(f.worker, ['rev-parse', 'HEAD'])});
+ const mainFile = async changeSetId => (await allFiles(f.changes, changeSetId)).find(file => file.path === 'main.tex').fileId;
+ const [at, later] = ['2026-12-01T00:00:00.000Z', '2026-12-02T00:00:00.000Z'];
+ // Another Work's receipt points at the first archive and must never lend its version.
+ f.state.receipts.push({id: 'receipt-other', workId: 'work-b', revision: 0, sourceJobId: 'job-z', changeSetId: first.changeSetId, kind: 'result', at});
+ f.state.receipts.push({id: 'receipt-a', workId: 'work-a', revision: 1, sourceJobId: 'job-a', changeSetId: first.changeSetId, kind: 'result', at});
+ f.state.receipts.push({id: 'receipt-b', workId: 'work-a', revision: 2, sourceJobId: 'job-b', changeSetId: second.changeSetId, kind: 'result', at: later});
+ const project = Object.assign(Object.create(ManagedProjects.prototype), {projectionSource: async () => ({state: f.state, changes: f.changes})});
+ const compare = async (baseline, changeSetId = second.changeSetId) => project.frozenComparisonText(f.identity.projectId, {changeSetId, fileId: await mainFile(changeSetId)}, baseline);
+ const latest = await compare(undefined);
+ assert.deepEqual(latest.choices.map(choice => choice.id), ['initial', 'current', first.changeSetId]);
+ assert.equal(latest.baseline.id, 'initial'); assert.equal(latest.before.text, f.main('V1')); assert.equal(latest.after.text, f.main('V3'));
+ assert.equal((await compare(first.changeSetId)).before.text, f.main('V2'));
+ assert.equal((await compare('current')).before.text, f.main('V2'));
+ await assert.rejects(compare('report-missing'), {code: 'CHANGES_BINDING'});
+ await assert.rejects(compare(undefined, first.changeSetId), {code: 'CHANGES_BINDING'});
+ const tex = await project.frozenTexInputs(f.identity.projectId, {changeSetId: second.changeSetId, fileId: await mainFile(second.changeSetId), baseline: first.changeSetId});
+ assert.deepEqual([tex.beforePath, tex.afterPath], ['main.tex', 'main.tex']);
+ assert.equal(Buffer.from(tex.before.find(file => file.relPath === 'main.tex').bytes).toString(), f.main('V2'));
+ assert.equal(Buffer.from(tex.after.find(file => file.relPath === 'main.tex').bytes).toString(), f.main('V3'));
 });

@@ -74,6 +74,12 @@ export function turnPresentation(entries,state){
  const job=state?.jobs?.find(job=>job.id===jobId||!jobId&&first.requestId&&job.collabAttempts?.some(attempt=>attempt.requestId===first.requestId&&attempt.sessionId===first.sessionId));
  const agent=job&&['running','transferring'].includes(job.status)?state?.agents?.find(agent=>agent.target===job.target&&(!first.sessionId||agent.threadId===first.sessionId)):null;
  let status='unknown';
+ if(job?.target==='frontdesk'&&job.completion==='user-transfer'){
+  const intake=state.jobs.find(item=>item.type==='intake'&&item.target==='orchestrator'&&item.transfer?.sourceJobIds.includes(job.id));
+  if(intake?.transfer.status==='settled')return {status:'completed',label:'已转交后台',terminal:true,pending:[],priorFailuresInProcess:true};
+  if(intake?.status==='transferring')return {status:'waiting',label:'正在转交后台',terminal:false,pending:[],priorFailuresInProcess:true};
+ }
+ const frontdeskRunning=job?.target==='frontdesk'&&job.status==='running';
  const deliveredWork=deliveredResultWork(first,job,state);
  const answered=job?.status==='completed'&&entries.some(entry=>entry.speaker==='agent'&&!entry.failed&&entry.status!=='failed'&&!entry.toolCalls?.length&&entry.complete&&hasReadableText(entry));
  // A genuinely answered turn keeps its real completion even with a stale bound debug ledger.
@@ -82,7 +88,7 @@ export function turnPresentation(entries,state){
  if(job?.status==='failed')status='failed';
  else if(['cancelled','canceled','aborted','interrupted'].includes(job?.status))status='interrupted';
  else if(job?.status==='unknown')status='unknown';
- else if(!answered&&entries.some(entry=>isImportantEntry(entry)&&(!deliveredWork||!entry.tool)))status='failed';
+ else if(!answered&&entries.some(entry=>isImportantEntry(entry)&&(!deliveredWork||!entry.tool)&&!(frontdeskRunning&&entry.source==='native'&&entry.speaker==='agent')))status='failed';
  else if(readBlocked(entries,job))status='blocked';
  else if(job?.status==='blocked')status='blocked';
  else if(['completed','complete'].includes(job?.status))status='completed';
@@ -94,14 +100,20 @@ export function turnPresentation(entries,state){
  else if(job?.status==='running'||entries.some(entry=>entry.speaker==='agent'&&entry.streaming&&entry.reasoning))status='thinking';
  else if(job?.status==='transferring')status='waiting';
  else if(!job&&entries.some(entry=>entry.speaker==='agent'&&!entry.toolCalls?.length&&entry.complete&&hasReadableText(entry)))status='completed';
- return {status,label:status==='completed'&&deliveredWork?(deliveredWork.revision===job.revision&&deliveredWork.status==='review'?'已交付 · 待审核':'已交付'):executionLabels[status],terminal:terminal.has(status),pending:terminal.has(status)?[]:pendingTools(entries)};
+ return {status,label:status==='completed'&&deliveredWork?(deliveredWork.revision===job.revision&&deliveredWork.status==='review'?'已交付 · 待审核':'已交付'):executionLabels[status],terminal:terminal.has(status),pending:terminal.has(status)?[]:pendingTools(entries),...(frontdeskRunning&&status!=='failed'?{priorFailuresInProcess:true}:{})};
 }
 export function replyPresentation(entries,state){
+ const execution=turnPresentation(entries,state);
  let answer=null;
- for(let i=entries.length-1;i>=0;i--){const item=entries[i];if(item.speaker==='system'&&item.text||item.speaker==='agent'&&(item.failed||item.status==='failed'||!item.tool&&!item.toolCalls?.length&&(hasReadableText(item)||item.availability==='read-required'))){answer=item;break;}}
- const last=entries.at(-1),model=entries.findLast(item=>item.speaker==='agent'&&item.model),execution=turnPresentation(entries,state);
+ for(let i=entries.length-1;i>=0;i--){
+  const item=entries[i];
+  const failed=item.failed||item.status==='failed';
+  if(execution.priorFailuresInProcess&&item.source==='native'&&item.speaker==='agent'&&failed)continue;
+  if(item.speaker==='system'&&item.text||item.speaker==='agent'&&(failed||!item.tool&&!item.toolCalls?.length&&(hasReadableText(item)||item.availability==='read-required'))){answer=item;break;}
+ }
+ const last=entries.at(-1),model=entries.findLast(item=>item.speaker==='agent'&&item.model);
  // Process-only rounds remain inspectable, without inventing an assistant reply.
- const entry=answer||{...last,speaker:'agent',text:'',availability:'available',tool:null,toolCalls:[],reasoning:null,provider:model?.provider,model:model?.model,modelStatus:model?.modelStatus};
+ const entry=answer||{...last,speaker:'agent',text:'',availability:'available',tool:null,toolCalls:[],reasoning:null,failed:false,status:execution.status,provider:model?.provider,model:model?.model,modelStatus:model?.modelStatus};
  return {answer,entry,execution};
 }
 export function processSummary(entries,execution){

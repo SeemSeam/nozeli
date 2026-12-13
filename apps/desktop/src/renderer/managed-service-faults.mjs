@@ -28,7 +28,13 @@ export function mountServiceFaults({root,invoke,current,onChange=()=>{}}){
  async function call(op,payload){const r=await invoke('managed.fault.'+op,payload);if(!r.ok)throw Error(r.error?.message||'故障状态未确认');return r.value;}
  const identity=()=>JSON.stringify(current());
  const still=(gen,id)=>generation===gen&&identity()===id;
- function paint(){const visible=[...values.values()].filter(f=>f.userCritical&&f.state==='active');const count=statusSummary?.critical??visible.length;banner.hidden=!count&&!readError;overviewText.textContent=count?'故障待处理 · '+count+'项'+(stale?' · 状态待核实':count===1&&visible[0]?.title?' · '+visible[0].title:''):'故障状态待核实';banner.dataset.state=stale?'stale':'active';faultMore.hidden=!statusCursor;faultMore.disabled=stale||!!flight;const wanted=new Set(visible.map(f=>f.faultRef));for(const [id,card]of cards)if(!wanted.has(id)){card.remove();cards.delete(id);}
+ function paint(){
+  const visible=[...values.values()].filter(f=>f.userCritical&&f.state==='active');
+  const count=statusSummary?.critical??visible.length;
+  banner.hidden=!count&&!readError;
+  overviewText.textContent=count?'故障待处理 · '+count+'项'+(stale?' · 状态待核实':''):'故障状态待核实';
+  banner.dataset.state=stale?'stale':'active';faultMore.hidden=!statusCursor;faultMore.disabled=stale||!!flight;
+  const wanted=new Set(visible.map(f=>f.faultRef));for(const [id,card]of cards)if(!wanted.has(id)){card.remove();cards.delete(id);}
   for(const fault of visible){let card=cards.get(fault.faultRef);if(!card){card=node('article');const title=node('strong'),scope=node('span'),reason=node('span'),release=node('button','故障解除，继续'),details=node('button','详情'),result=node('p');release.type=details.type='button';release.dataset.faultRelease='';details.dataset.faultDetails='';reason.dataset.faultReleaseReason='';result.setAttribute('role','status');card.append(title,scope,reason,release,details,result);cards.set(fault.faultRef,card);faultList.append(card);}const [title,scope,reason,release,details,result]=card.children;title.textContent=fault.title;scope.textContent=fault.detail;
    // 不可解除的原因直显在本行，不只留在 title。
    reason.textContent=stale?'状态待核实，请从详情刷新':!fault.release?.available?(fault.release?.reason||'当前没有可解除的已启用项目成员'):'';
@@ -74,6 +80,17 @@ export function mountServiceFaults({root,invoke,current,onChange=()=>{}}){
  }
  faultMore.onclick=()=>void refresh({next:true});
  function clear(){generation++;context=null;flight=null;again=false;stale=true;readError=false;values.clear();cards.clear();faultList.replaceChildren();receiptBox.hidden=true;lastReceipt=null;statusCursor=null;statusRevision=null;statusSummary=null;chooser.replaceChildren();chooser.hidden=true;faultMore.hidden=true;banner.hidden=true;selected=null;batch=null;cursor=null;detailSerial++;if(dialog.open){suppressClosed=true;dialog.close();}}
- function open({onClosed:returnWhenClosed}={}){onClosed=returnWhenClosed??null;const first=[...values.values()].find(f=>f.userCritical&&f.state==='active')?.faultRef??values.keys().next().value;if(first)return openDetails(first);selected=null;batch=null;cursor=null;detailSerial++;heading.textContent='服务故障与记录';facts.replaceChildren(node('p','正在读取服务故障状态…'));chooser.hidden=true;more.hidden=true;notice.textContent='';const prepared=refresh();if(!dialog.open)dialog.showModal();void prepared;}
+ function open({onClosed:returnWhenClosed,record}={}){
+  onClosed=returnWhenClosed??null;
+  const rows=[...values.values()],related=record&&rows.find(fault=>workRecordServiceState(record,current().projectId,[fault]));
+  const first=related??rows.find(f=>f.userCritical&&f.state==='active')??rows[0];
+  if(first&&(!record||related))return openDetails(first.faultRef);
+  selected=null;batch=null;cursor=null;detailSerial++;heading.textContent='服务故障与记录';more.hidden=true;
+  if(record){
+   facts.replaceChildren(node('p',stale?'故障状态待核实，请刷新。':'当前页未查到原任务的故障，请核对故障列表。'));notice.textContent='';
+   syncChooser();if(!dialog.open)dialog.showModal();return;
+  }
+  facts.replaceChildren(node('p','正在读取服务故障状态…'));chooser.hidden=true;notice.textContent='';const prepared=refresh();if(!dialog.open)dialog.showModal();void prepared;
+ }
  return {refresh,clear,recordState(record,projectId){return workRecordServiceState(record,projectId,values.values());},open};
 }

@@ -11,6 +11,7 @@ import {createHash} from 'node:crypto';
 import {performance} from 'node:perf_hooks';
 import puppeteer from 'puppeteer-core';
 import {prepareFrozenWorkflow} from './desktop-frozen-workflow.fixture.mjs';
+import {documentLayoutAction} from './native-content-tools.fixture.mjs';
 const appRoot=process.env.NOZELI_TEST_APP_ROOT||path.resolve(import.meta.dirname,'..');
 const {Controller}=await import(path.join(appRoot,'src/agents/managed/controller.mjs')); 
 import {staticReport} from './static-report.fixture.mjs';
@@ -146,8 +147,11 @@ try{
  const reportWindowId=(await windows()).find(window=>window.surfaces.some(surface=>surface.viewId===coldReport.scope.viewId)).id;
  await shell.waitForSelector('#file-tree button[data-path="peer.txt"]');await shell.click('#file-tree button[data-path="peer.txt"]');
  const peer=await scoped('document','peer.txt');await visible(peer.scope.viewId);
- await shell.click('.workspace-pane:has([data-view-id="'+peer.scope.viewId+'"]) [data-workspace-command="floatOpen"]');
- await until(async()=>(await windows()).length===3,'independent native document window');
+ await documentLayoutAction(shell,peer.page,'float');
+ await until(async()=>{
+  const list=await windows();
+  return list.length===3&&list.some(w=>w.id!=='main'&&w.id!==reportWindowId&&w.surfaces.some(s=>s.viewId===peer.scope.viewId&&s.visible));
+ },'independent native document window');
  await shell.waitForSelector('#file-tree button[data-path="reading.txt"]');await shell.click('#file-tree button[data-path="reading.txt"]');
  const reading=await scoped('document','reading.txt');await visible(reading.scope.viewId);
  await shell.click('#open-settings');await shell.waitForSelector('#settings-dialog[open]',{visible:true});
@@ -194,10 +198,11 @@ try{
  // still works unchanged afterwards.
  const gateReceiptFile=path.join(await fixture.storage.recoveryDirectory(fixture.a.id),'drawing-captures',snapshotSession.captureId+'.result.json');
  assert(!await fs.stat(gateReceiptFile).then(()=>true,()=>false),'no receipt exists before any handoff');
- await shell.click('.snapshot-card-send');
+ const sendDiscussion='.snapshot-card-panel button[aria-label="发送讨论"]';
+ await shell.click(sendDiscussion);
  await shell.waitForFunction(()=>{const line=document.querySelector('.snapshot-discussion-window .snapshot-card-status');return line&&line.textContent.includes('发送未发出');},{timeout:10000});
  assert.equal(await shell.$eval('[aria-label="讨论说明"]',node=>node.value),'请解释这里的红色标记。','a refused direct send keeps the question editable');
- assert.equal(await shell.$eval('.snapshot-card-send',node=>node.disabled),false,'the refused card stays retryable');
+ assert.equal(await shell.$eval(sendDiscussion,node=>node.disabled),false,'the refused card stays retryable');
  assert.equal((await snapshot()).state.jobs.length,initial.state.jobs.length,'a refused direct send dispatches no work');
  assert(!await fs.stat(gateReceiptFile).then(()=>true,()=>false),'a refused direct send persists no capture receipt');
  report.checks.push('Direct send is refused by the shared agent gate without committing or dispatching anything');
@@ -208,7 +213,7 @@ try{
  assert.equal(materials.pending.filter(p=>p.source==='drawing').length,1);
  assert(materials.pending.find(p=>p.source==='drawing').sources.length>=1,'static sources ride along with the image');
  assert.equal(materials.pending.find(p=>p.source==='drawing').frozenText,'请解释这里的红色标记。');
- assert((await chat.page.evaluate(()=>__composerMaterials.snapshot().text)).includes('请解释这里的红色标记。'));
+ assert(!(await chat.page.evaluate(()=>__composerMaterials.snapshot().text)).includes('请解释这里的红色标记。'),'the frozen attachment owns the explanation without duplicating it in the composer');
  assert.equal((await snapshot()).state.jobs.length,initial.state.jobs.length,'no model job created');
  report.checks.push('Single-window freeze, in-page pointer drawing and offline attachment with static sources verified');
  await chat.page.screenshot({path:path.join(out,'drawing-offline-draft.png')});

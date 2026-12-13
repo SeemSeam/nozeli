@@ -1,10 +1,10 @@
 import { appendDrawingMaterial } from '../domain/drawing-delivery.mjs';
 import { createFileIcon, fileIconType } from './file-icons.mjs';
 import {setActionButton} from './ui-actions.mjs';
-import {setUiHint} from './ui-tooltip.mjs';
 import {uiIcon} from './ui-icons.mjs';
 import './conversation-rendering.css';
 import {renderFrozenMaterialBody} from './frozen-material-viewer.mjs';
+import {bindComposerKeys,isPlainComposerKey} from './conversation-composer-keys.mjs';
 
 /* Composer materials and formatting for the main conversation.
  * - The original #composer textarea stays the single editing source.
@@ -28,7 +28,7 @@ const classify = (name, mime) => {
   return 'binary';
 };
 
-export function mountComposerMaterials({ invoke, toast, openProjectFile, getProjectFile , composerReady, exposeProjectRoot }) {
+export function mountComposerMaterials({ invoke, toast, openProjectFile, getProjectFile , composerReady, exposeProjectRoot, sentHistory = () => [] }) {
   const projectRootGetter = exposeProjectRoot;
   const composer = document.getElementById('composer');
   const form = document.getElementById('compose-form');
@@ -37,7 +37,6 @@ export function mountComposerMaterials({ invoke, toast, openProjectFile, getProj
   let projectId = null;
   let pending = [];       // [{key,name,mime,size,kind,source,status,digest?,relPath?,note?}]
   let quoteTo = null;
-  let seq = 0;
   let revision = 0;
   let materialOwner = { projectId, target: null, pending, quote: quoteTo, reads: 0 };
   const readingOwners = new Map();
@@ -76,6 +75,7 @@ export function mountComposerMaterials({ invoke, toast, openProjectFile, getProj
   const chipRow = document.createElement('div');
   chipRow.className = 'cm-chips';
   chipRow.setAttribute('aria-label', '待发送材料');
+  chipRow.hidden = true;
   footer.before(chipRow);
 
 
@@ -84,24 +84,14 @@ export function mountComposerMaterials({ invoke, toast, openProjectFile, getProj
   let composing = false;
   composer.addEventListener('compositionstart', () => { composing = true; });
   composer.addEventListener('compositionend', () => { composing = false; });
-  let leaveWithTab = false;
-  composer.addEventListener('blur', () => { leaveWithTab = false; });
-  form.addEventListener('keydown',event=>{if(event.target===composer&&event.key==='Escape'&&!composing&&!event.isComposing&&event.keyCode!==229&&composer.value.trim()&&!composer.readOnly&&!composer.disabled){leaveWithTab=true;statusEl.textContent='下一次 Tab 移动焦点，不排队';}},true);
-  const plainEnter = event => event.key === 'Enter' && !event.defaultPrevented && !composing && !event.isComposing && event.keyCode !== 229 && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey;
-  // Bubble after the textarea's @ and slash pickers so selection wins over sending.
-  form.addEventListener('keydown', event => {
-    if (event.target === composer && !event.defaultPrevented && !composing && !event.isComposing && event.keyCode !== 229 && composer.value.trim() && !composer.readOnly && !composer.disabled) {
-      if (event.key === 'Tab' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        if (leaveWithTab) { leaveWithTab = false; return; }
-        if (form.querySelector('#send-message').disabled) return;
-        event.preventDefault();
-        if (!event.repeat) void window.__agentSend?.({lane:'normal'});
-        return;
-      }
-    }
-    if (event.target !== composer || !plainEnter(event)) return;
-    event.preventDefault();
-    if (!event.repeat && !composer.readOnly && !composer.disabled && !form.querySelector('#send-message').disabled) form.requestSubmit();
+  const sendButton = form.querySelector('#send-message');
+  bindComposerKeys(composer,{
+    root:form,isComposing:()=>composing,
+    send:()=>{if(!sendButton.disabled)form.requestSubmit();},
+    canQueue:()=>sendButton.dataset.canQueue===undefined?!sendButton.disabled:sendButton.dataset.canQueue==='true',
+    queue:()=>void window.__agentSend?.({lane:'normal'}),
+    onLeaveTab:armed=>{if(armed)statusEl.textContent='下一次 Tab 移动焦点，不排队';},
+    history:sentHistory,
   });
 
   /* ---------- paste / drop images ------------------------------------------ */
@@ -128,9 +118,8 @@ export function mountComposerMaterials({ invoke, toast, openProjectFile, getProj
       // and subsequent file belongs to this container, even after switching.
       const entries = [];
       for (const file of files) {
-        const entry = { key: `f${++seq}`, name: file.name, mime: file.type || 'application/octet-stream', size: file.size, kind: classify(file.name, file.type), source, status: 'reading' };
+        const entry = { key: crypto.randomUUID(), name: file.name, mime: file.type || 'application/octet-stream', size: file.size, kind: classify(file.name, file.type), source, status: 'reading' };
         if (file.size > 8 * 1024 * 1024) { entry.status = 'error'; entry.note = '超过单文件 8 MiB 上限，未添加'; }
-        else if (owner.pending.some(a => a.name === file.name && a.size === file.size)) { entry.status = 'dup'; entry.note = '同名同大小材料已在列表'; }
         owner.pending.push(entry);
         if (entry.status === 'reading') entries.push({ file, entry });
       }
@@ -142,8 +131,11 @@ export function mountComposerMaterials({ invoke, toast, openProjectFile, getProj
           if (!owner.pending.includes(entry)) continue;
           const result = await invoke('material.attach', { projectId: owner.projectId, name: file.name, mime: entry.mime, size: file.size, source, bytes: b64(bytes) });
           if (!result?.ok) throw new Error(result?.error?.message || '材料保存失败');
+          if (!owner.pending.includes(entry)) continue;
           Object.assign(entry, result.value); entry.status = 'ok';
-          if (result.value.duplicate) entry.note = '相同内容已在历史材料中复用';
+          if (entry.digest && owner.pending.some(other => other !== entry && other.status === 'ok' && other.digest === entry.digest && other.name === entry.name && other.source === source)) {
+            owner.pending.splice(owner.pending.indexOf(entry), 1);
+          } else if (result.value.duplicate) entry.note = '相同内容已在历史材料中复用';
         } catch (error) { entry.status = 'error'; entry.note = String(error.message || error).slice(0, 80); }
         materialsChanged(owner);
       }
@@ -358,9 +350,9 @@ export function mountComposerMaterials({ invoke, toast, openProjectFile, getProj
       const entries = [];
       for (const [abs, info] of selected) {
         if (owner.pending.some(a => a.absPath === abs)) continue;
-        const inProject = owner.projectId && root && abs.startsWith(root);
-        const entry = { key: `e${++seq}`, name: info.name, absPath: abs, kind: 'binary', source: 'path-select', status: 'reading', note: inProject ? '项目文件 · 只读引用' : '项目外 · 只读材料' };
-        if (inProject) entry.relPath = abs.slice(root.length + 1).replace(/\\/g, '/');
+        const inProject = root && abs.startsWith(root.endsWith(pathSep()) ? root : root + pathSep());
+        const entry = { key: crypto.randomUUID(), name: info.name, absPath: abs, kind: 'binary', source: 'path-select', status: 'reading', note: inProject ? '项目文件 · 只读引用' : '项目外 · 只读材料' };
+        if (inProject) entry.relPath = abs.slice(root.length).replace(/^[\\/]/, '').replace(/\\/g, '/');
         owner.pending.push(entry); entries.push({ abs, entry, inProject });
       }
       materialsChanged(owner);
@@ -422,10 +414,11 @@ export function mountComposerMaterials({ invoke, toast, openProjectFile, getProj
       event.preventDefault();
       atIndex = (atIndex + (event.key === 'ArrowDown' ? 1 : atItems.length - 1)) % atItems.length;
       [...atPopup.children].forEach((n, i) => n.setAttribute('aria-selected', String(i === atIndex)));
-    } else if (plainEnter(event)) {
+    } else if (event.key === 'Enter' && isPlainComposerKey(event, composing)) {
       event.preventDefault();
       if (!event.repeat) insertAt('`' + atItems[atIndex] + '` ');
     } else if (event.key === 'Escape') {
+      event.preventDefault();
       event.stopPropagation(); closeAt();
     }
   });
@@ -441,32 +434,44 @@ export function mountComposerMaterials({ invoke, toast, openProjectFile, getProj
   }
 
   /* ---------- chips row + send preview ------------------------------------ */
-  function chipNode(a) {
+  function chipNode(a, index, ambiguous) {
     const chip = document.createElement('span');
-    chip.className = 'cm-chip' + (a.status === 'error' || a.status === 'dup' ? ' cm-chip-warn' : '');
+    const failed = a.status !== 'ok' && a.status !== 'reading';
+    chip.className = 'cm-chip' + (failed ? ' cm-chip-warn' : '');
     const main = document.createElement('button');
     main.type = 'button'; main.className = 'cm-chip-main';
     if (a.relPath && a.source !== 'selection') main.dataset.relPath = a.relPath;
-    else if (a.digest) main.dataset.digest = a.digest;
-    main.title = `${a.name}${a.size ? ' · ' + fmtSize(a.size) : ''} · ${sourceLabel(a.source)}${a.note ? ' · ' + a.note : ''}`;
+    else if (a.digest) { main.dataset.digest = a.digest; main.dataset.materialKey = a.key; }
+    const origin = a.source === 'path-select' ? a.relPath ? '项目文件' : '项目外' : sourceLabel(a.source);
+    const identity = ambiguous ? `第 ${index + 1} 项 · ${origin}${a.digest ? ' · ' + a.digest.slice(0,8) : ''}` : origin;
+    main.title = `${a.relPath || a.name}${a.size ? ' · ' + fmtSize(a.size) : ''} · ${identity}${a.note ? ' · ' + a.note : ''}`;
+    main.disabled = a.status !== 'ok';
     main.append(createFileIcon(a.relPath || a.name, { kind: a.kind === 'binary' ? undefined : a.kind }));
     const label = document.createElement('span'); label.textContent = a.name;
     const meta = document.createElement('small');
-    meta.textContent = [a.size != null ? fmtSize(a.size) : null, sourceLabel(a.source)].filter(Boolean).join(' · ');
+    meta.textContent = ambiguous ? identity : [a.size != null ? fmtSize(a.size) : null, origin].filter(Boolean).join(' · ');
     main.append(label, meta);
     const badge = document.createElement('span');
     badge.className = 'cm-chip-status';
     badge.dataset.status = a.status;
-    badge.textContent = a.status === 'ok' ? '已就绪' : a.status === 'reading' ? '读取中' : a.status === 'dup' ? '重复' : a.status === 'error' ? '失败' : '已就绪';
+    badge.textContent = a.status === 'ok' ? '已就绪' : a.status === 'reading' ? '读取中' : a.status === 'error' ? '读取失败' : '未就绪';
     main.append(badge);
     const x = document.createElement('button');
-    x.type = 'button'; x.className = 'cm-chip-x'; setActionButton(x, 'remove-material', {label: '移除材料 ' + a.name});
+    x.type = 'button'; x.className = 'cm-chip-x'; setActionButton(x, 'remove-material', {label: `移除材料 ${a.name} · ${identity}，不删除原文件`});
     x.addEventListener('click', () => {
       const i = pending.indexOf(a);
-      if (i >= 0) pending.splice(i, 1);
+      if (i < 0) return;
+      pending.splice(i, 1);
       renderChips(); composerReady?.();
+      (chipRow.children[Math.min(i, pending.length-1)]?.querySelector('.cm-chip-x') || composer).focus();
     });
     chip.append(main, x);
+    if (failed || a.status === 'ok' && looksLikeCredential(a.name)) {
+      const reason = document.createElement('span'); reason.className = 'cm-chip-reason';
+      reason.setAttribute('role','status');
+      reason.textContent = failed ? `${a.status === 'dup' ? '旧草稿未核实此同名文件的内容' : a.note || '材料读取失败'} · 请移除后重新添加` : '疑似凭据文件，请确认是否随消息发送';
+      chip.append(reason);
+    }
     return chip;
   }
   const sourceLabel = s => ({ 'local-select': '本地选择', paste: '粘贴', drop: '拖入', current: '当前文件', selection: '选区', project: '项目文件', 'path-select': '路径引用',drawing:'涂鸦' }[s] || s);
@@ -474,21 +479,23 @@ export function mountComposerMaterials({ invoke, toast, openProjectFile, getProj
     revision++;
     materialOwner.pending = pending; materialOwner.quote = quoteTo;
     chipRow.replaceChildren();
-    pending.forEach(a => chipRow.append(chipNode(a)));
+    chipRow.hidden = !pending.length;
+    const counts = new Map();
+    for (const entry of pending) counts.set(entry.name,(counts.get(entry.name) || 0) + 1);
+    pending.forEach((a,i) => chipRow.append(chipNode(a,i,counts.get(a.name)>1)));
     updateSendState();
   }
-  composer.addEventListener('input', () => { updateSendState(); });
 
+  const blocked = () => pending.some(a => a.status !== 'ok');
   function updateSendState() {
-    const send = document.getElementById('send-message');
-    if (!send) return;
-    const blocked = pending.some(a => a.status === 'error' || a.status === 'reading');
-    send.classList.toggle('cm-send-blocked', blocked);
-    setUiHint(send, blocked ? '有材料未就绪，先移除或重新添加' : '');
+    const unavailable = blocked();
+    for (const button of [sendButton, document.getElementById('submit-background')]) {
+      button?.classList.toggle('cm-send-blocked', unavailable);
+    }
   }
 
   /* ---------- reply quote --------------------------------------------------- */
-  quoteCancel.addEventListener('click', () => setQuote(null));
+  quoteCancel.addEventListener('click', () => { setQuote(null); composer.focus(); });
   function setQuote(message) {
     revision++;
     quoteTo = message ? { role: message.role, time: message.createdAt || message.time || '', text: String(message.text || '') } : null;
@@ -511,7 +518,10 @@ export function mountComposerMaterials({ invoke, toast, openProjectFile, getProj
       } else toast('文件打开入口尚未接通');
       return;
     }
-    if (main.dataset.digest) await openMaterial(main.dataset.digest, main.title);
+    if (main.dataset.digest) {
+      const ref = pending.find(a => a.key === main.dataset.materialKey && a.digest === main.dataset.digest);
+      if (ref) await openMaterial(ref.digest, ref.name, ref);
+    }
   }
   window.__openMaterialAttachment = async ref => openMaterial(ref.digest, ref.name, ref);
 
@@ -543,16 +553,16 @@ export function mountComposerMaterials({ invoke, toast, openProjectFile, getProj
     body.append(note);
     viewer.hidden = false;
     body.focus();
-    const ref = sourceRef || pending.find(a => a.digest === digest);
-    const result = await invoke('material.read', { projectId: ref?.projectId || materialOwner.projectId, instanceId: ref?.instanceId, storage: ref?.storage, source: ref?.source, digest });
+    const result = await invoke('material.read', { projectId: sourceRef.projectId || materialOwner.projectId, instanceId: sourceRef.instanceId, storage: sourceRef.storage, source: sourceRef.source, digest });
+    if (!note.isConnected) return;
     if (!result?.ok) {
       note.textContent = '附件读取失败：' + (result?.error?.message || '未知错误');
       return;
     }
     const { name, mime, size, bytes, source } = result.value;
-    const drawing=pending.find(a=>a.digest===digest&&a.source==='drawing');
+    const drawing=sourceRef.source==='drawing' ? sourceRef : null;
     if(drawing){const provenance=document.createElement('p');provenance.textContent=drawing.sources?.length?drawing.sources.map(s=>s.summary||s.identity?.relPath||'工作区来源 · 仅视口').join('；'):'工作区截图，未锚定文件';body.append(provenance);}
-    viewer.querySelector('.mv-title').textContent = `${name} · ${fmtSize(size)} · 只读${source === 'drawing' ? ' · 涂鸦截图' : source === 'paste' ? ' · 粘贴' : source === 'drop' ? ' · 拖入' : source === 'path-select' ? ' · 路径引用' : ' · 本地选择'}`;
+    viewer.querySelector('.mv-title').textContent = `${sourceRef.name || name} · ${fmtSize(size)} · 只读 · ${sourceLabel(source)}`;
     note.remove();
     try{renderFrozenMaterialBody(body,result.value);}catch(error){const note=document.createElement('p');note.className='mv-meta';note.textContent='冻结材料解码失败：'+error.message;body.append(note);}
   }
@@ -569,14 +579,15 @@ export function mountComposerMaterials({ invoke, toast, openProjectFile, getProj
       if (delivery.projectId !== materialOwner.projectId || delivery.target !== materialOwner.target) return false;
       const before = persistedMaterials(materialOwner), next = appendDrawingMaterial(before, delivery);
       if (next === before) return false;
-      materialOwner.pending = next.pending; materialOwner.deliveredDrawingIds = next.deliveredDrawingIds;
+      // Keep live entry identities: outstanding reads settle into these same objects.
+      materialOwner.pending.push(next.pending.at(-1)); materialOwner.deliveredDrawingIds = next.deliveredDrawingIds;
       pending = materialOwner.pending; revision++;
       materialsChanged(materialOwner);
       return true;
     },
     setProject(id) { if (id === projectId) return; projectId = id; materialOwner = { projectId: id, target: null, pending: [], quote: null, reads: 0 }; pending = materialOwner.pending; quoteTo = null; quoteBar.hidden = true; renderChips(); closeAt(); if (!panel.hidden) closePicker(); void refreshFilePaths(); },
     setFilePaths(paths) { filePathsCache = paths || []; },
-    blocked() { return pending.some(a => a.status === 'error' || a.status === 'reading'); },
+    blocked,
     /** Snapshot for send: exact composer text and separate explicit materials. */
     snapshot() {
       return {
@@ -605,7 +616,7 @@ export function mountComposerMaterials({ invoke, toast, openProjectFile, getProj
       const next = { projectId: identity.projectId ?? projectId, target: typeof identity.target === 'string' ? identity.target : null };
       if (next.projectId !== materialOwner.projectId || next.target !== materialOwner.target) { picked.clear(); closePicker(); closeAt(); }
       const inFlight = readingOwners.get(ownerKey(next));
-      materialOwner = inFlight || { ...next, pending: Array.isArray(value?.pending) ? value.pending.filter(a => a && a.key).map(a => a.status === 'reading' ? { ...a, status: 'error', note: '上次读取未完成；材料已保留，请移除后重新添加。' } : a) : [], quote: value?.quote || null, deliveredDrawingIds: value?.deliveredDrawingIds || [], reads: 0 };
+      materialOwner = inFlight || { ...next, pending: Array.isArray(value?.pending) ? value.pending.filter(a => a && a.key).map(a => a.status === 'reading' ? { ...a, status: 'error', note: '上次读取未完成' } : a) : [], quote: value?.quote || null, deliveredDrawingIds: value?.deliveredDrawingIds || [], reads: 0 };
       pending = materialOwner.pending; quoteTo = materialOwner.quote;
       quoteBar.hidden = !quoteTo;
       if (quoteTo) quoteText.textContent = `回复 ${quoteAuthor(quoteTo.role)}${quoteTo.time ? ' ' + quoteTo.time : ''}：${String(quoteTo.text || '').replace(/\s+/g, ' ').slice(0, 60)}`;

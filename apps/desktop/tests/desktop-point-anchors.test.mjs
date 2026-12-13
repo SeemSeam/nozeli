@@ -1,14 +1,13 @@
 // [EVIDENCE LABEL: real Electron UI, isolated samples; no Provider/model]
-// Design-2 acceptance: right-click document-position 在此备注/在此讨论 across
-// real text (markdown reading preview), PDF, image and PPT samples; explain
+// Design-2 acceptance: right-click document-position 在此备注 across real
+// text (markdown reading preview), PDF, image and PPT samples; explain
 // stays selection-only; selection hit-test precedes any mutation (inside keeps
-// the selection, outside creates a NEW point and never reuses stale selection
-// material); point anchors persist version-bound normalized coordinates that
-// survive zoom and reopen; blank chrome is never a document point; opening or
-// saving never dispatches a model. Real-chain model proof (point discussion
-// delivered to the correct frozen source; explain requires selection) lives in
-// desktop-point-discussion-live.mjs.
+// the selection, outside addresses the clicked document position for a note
+// or the whole file for a discussion); point notes persist version-bound
+// normalized coordinates that survive zoom and reopen. Blank chrome is never
+// a document point, and opening or saving never dispatches a model.
 import fs from 'node:fs/promises';import path from 'node:path';import net from 'node:net';import {spawn} from 'node:child_process';import {createRequire} from 'node:module';import assert from 'node:assert/strict';import puppeteer from 'puppeteer-core';import {prepareReading} from './reading-setup.fixture.mjs';
+import {contentToolForPage} from './native-content-tools.fixture.mjs';
 const source=path.resolve(import.meta.dirname,'..');await fs.mkdir(source+'/.test-output',{recursive:true});const out=await fs.mkdtemp(source+'/.test-output/point-anchors-'),app=out+'/app';await fs.mkdir(app);
 for(const name of ['src','tools','package.json'])await fs.cp(source+'/'+name,app+'/'+name,{recursive:true});for(const name of ['node_modules','vendor','assets','runtime'])await fs.symlink(source+'/'+name,app+'/'+name,'dir');
 // Isolation hook inside app.mjs's main else-block: counts implicit model
@@ -53,11 +52,11 @@ try{
  // Blank chrome (container padding, not a markdown leaf): never a document point.
  const blank=await page.evaluate(()=>{const preview=document.querySelector('#text-preview');const b=preview.getBoundingClientRect();for(const [x,y] of [[b.left+4,b.top+b.height-6],[b.left+Math.min(30,b.width/4),b.top+4]]){const hit=document.elementFromPoint(x,y);if(hit&&!hit.closest('[data-md-from]')&&preview.contains(hit))return {x,y};}return null;});
  if(blank){await right(page,blank.x,blank.y);const noteBlank=await itemState(page,'note-here');const diag=await page.evaluate(({blank,menu})=>({clicked:{x:blank.x,y:blank.y},hit:document.elementFromPoint(blank.x,blank.y)?.outerHTML?.slice(0,300),preview:document.querySelector('#text-preview')?.getBoundingClientRect()?.toJSON(),leaf:document.querySelector('#text-preview [data-md-from]')?.getBoundingClientRect()?.toJSON(),menuText:document.querySelector(menu)?.textContent?.slice(0,300)}),{blank,menu});assert(!noteBlank.present||noteBlank.disabled,'blank preview chrome is never a document point: '+JSON.stringify({...diag,state:noteBlank}));assert.equal((await itemState(page,'explain-selection')).disabled,true,'explain requires an effective selection');await page.keyboard.press('Escape');}
- // Real document point without selection: 在此备注/在此讨论 enabled, explain disabled.
+ // Real document point without selection: 在此备注/讨论此文件 enabled, explain disabled.
  await right(page,leaf.x,leaf.y);
  const notePoint=await itemState(page,'note-here');assert(notePoint.present&&!notePoint.disabled,'note-here is offered on a real text point');
  assert(notePoint.label.includes('在此'),'point label addresses the position: '+notePoint.label);
- const discussPoint=await itemState(page,'discuss-here');assert(discussPoint.present&&!discussPoint.disabled,'discuss-here is offered on a real text point');
+ const discussFile=await itemState(page,'discuss-here');assert(discussFile.present&&!discussFile.disabled&&discussFile.label==='讨论此文件','an unselected document position offers a file discussion');
  assert.equal((await itemState(page,'explain-selection')).disabled,true,'explain stays disabled without a selection');
  await page.click(menu+' [data-command="note-here"]');
  await saveNote(page,'文本位置备注');
@@ -92,20 +91,25 @@ try{
  assert.equal((await itemState(page,'explain-selection')).disabled,true,'explain disables again once the pointer target is not the selection');
  await page.click(menu+' [data-command="discuss-here"]');
  // The action must RETURN: the composer mounts (no enqueue/persistTag deadlock).
- await page.waitForSelector('.tag-discuss .tag-composer .tag-editor');
- // Real follow-up operation barrier: collapse + reopen runs the production
- // onOpen persist; the settled count then proves exactly-once persistence.
- await page.evaluate(()=>document.querySelector('.tag-discuss .tag-close')?.click());
- await page.waitForFunction(()=>document.querySelector('.tag-discuss .note-projection')?.classList.contains('is-collapsed'));
- await page.evaluate(()=>document.querySelector('.tag-discuss .note-index')?.click());
- await page.waitForFunction(()=>!document.querySelector('.tag-discuss .note-projection')?.classList.contains('is-collapsed'));
+ const fileDiscussion='.local-window.tag-discuss';
+ const fold=`${fileDiscussion} [data-local-window-collapse]`;
+ await page.waitForSelector(`${fileDiscussion} .tag-editor`,{visible:true});
+ // Exercise the rendered window controls before checking the persisted result.
+ await page.locator(fold).click();
+ await page.waitForSelector(`${fileDiscussion}.is-collapsed`);
+ await page.locator(fold).click();
+ await page.waitForSelector(`${fileDiscussion}:not(.is-collapsed) .tag-editor`,{visible:true});
  const settled=await annotations(page,'read.md');
- assert.equal(settled.length,2,'exactly one note + one discussion persist after the real collapse/reopen barrier');
+ assert.equal(settled.length,2,'exactly one point note and one file discussion persist across collapse and reopen');
  assert.equal(new Set(settled.map(n=>n.id)).size,settled.length,'no duplicate annotations from a double persist');
- assert(await page.$eval('.tag-discuss',node=>{const quote=node.querySelector('.tag-source-quote');return !quote||quote.hidden||!quote.textContent.trim();}),'a point discussion shows NO selected-quote blockquote — nearby source context is separately labeled 附近原文');
- const discuss=await annotations(page,'read.md').then(list=>list.find(n=>n.kind==='text-point'&&n.id!==notes[0].id));
- assert(discuss&&pointAssertions['text-point'](discuss.anchor),'the point discussion anchors a zero-length point, not the stale selection');
- assert.equal(await page.$$eval('.tag-discuss .tag-message-user',nodes=>nodes.length),0,'opening a point discussion sends nothing');
+ const discussion=settled.find(n=>n.id!==notes[0].id);
+ assert.equal(discussion.kind,'file','the discussion belongs to the file');
+ assert.deepEqual(discussion.anchor,{scope:'file'},'the file discussion retains no stale selection or position');
+ assert.equal(await page.$eval(`${fileDiscussion} .tag-window-title`,node=>node.textContent),'文件讨论');
+ await page.locator(`${fileDiscussion} .tag-ordinal`).click();
+ await page.waitForSelector(`${fileDiscussion} .tag-source[open]`,{visible:true});
+ assert(await page.$eval(`${fileDiscussion} .tag-source-quote`,node=>node.hidden&&!node.textContent.trim()),'the file discussion shows no selected quote');
+ assert.equal(await page.$$eval(`${fileDiscussion} .tag-message-user`,nodes=>nodes.length),0,'opening a file discussion sends nothing');
  }
  // Real zoom path: right-click the document surface → 视图 → zoom-in (the
  // visible UX — old toolbar buttons are hidden in this layout; never click
@@ -151,7 +155,8 @@ try{
  // Selection priority: draw a real region over the slide (the app's region
  // mode), right-click INSIDE it — the injected frame rows must address the
  // SELECTION (备注选区/讨论选区 + explain gated on readiness), not a point.
- await page.waitForSelector('#word-region:not([disabled])',{timeout:15000});await page.click('#word-region');
+ await contentToolForPage(page,['view','region']);
+ await page.waitForFunction(()=>document.querySelector('#word-region')?.getAttribute('aria-pressed')==='true',{timeout:15000});
  const canvasPageRect=await page.evaluate(()=>{const iframe=document.querySelector('iframe');const canvas=iframe?.contentDocument?.querySelector('.canvas .viewport-wrapper');if(!canvas)throw Error('ppt canvas not reachable');const ir=iframe.getBoundingClientRect();const cr=canvas.getBoundingClientRect();return {x:ir.left+cr.left+cr.width/2,y:ir.top+cr.top+cr.height/2,w:cr.width,h:cr.height};});
  await page.mouse.move(canvasPageRect.x-60,canvasPageRect.y-40);await page.mouse.down();await page.mouse.move(canvasPageRect.x+60,canvasPageRect.y+40,{steps:8});await page.mouse.up();
  await page.mouse.click(canvasPageRect.x,canvasPageRect.y,{button:'right'});
@@ -168,7 +173,7 @@ try{
  assert(regionNote&&regionNote.kind==='ppt-region','the selection row froze a ppt REGION selection: '+JSON.stringify(pptRegionNotes.map(n=>n.kind)));
  assert(Array.isArray(regionNote.anchor?.rects)&&regionNote.anchor?.rects?.length>0,'region anchor carries rects: '+JSON.stringify(regionNote.anchor));
  // Outside the selection: point rows return; explain is selection-only.
- await ppt.click('.canvas .viewport-wrapper',{button:'right'});
+ await page.mouse.click(canvasPageRect.x-canvasPageRect.w/4,canvasPageRect.y,{button:'right'});
  await ppt.waitForSelector('.contextmenu .menu-item[data-command="note-here"]',{timeout:15000});
  const pptPointAgain=await ppt.evaluate(()=>{const node=document.querySelector('.contextmenu .menu-item[data-command="note-here"]');const explain=document.querySelector('.contextmenu .menu-item[data-command="explain-selection"]');return {label:node?node.textContent.trim():null,explainDisabled:explain?(explain.classList.contains('disable')||explain.getAttribute('aria-disabled')==='true'):null};});
  assert(pptPointAgain.label&&pptPointAgain.label.includes('在此'),'outside the selection the canvas right-click is a point again: '+JSON.stringify(pptPointAgain));
@@ -190,7 +195,7 @@ try{
  assert.equal(await page.evaluate(()=>window.__pointProbe.admissions),0,'opening/saving point notes and discussions never dispatches a model');
  await page.screenshot({path:out+'/point-anchors.png'});
 const checks=[];
-if(want.text)checks.push('text leaf point offered; blank preview chrome not a point','explain disabled without effective selection on every surface','same-length in-memory interior edit after menu-open is rejected (freeze-at-open guard)','inside-selection right-click retains the selection and addresses it','outside-selection right-click creates a fresh point without stale quote reuse','text-point zero-length quote-free persisted','point discuss returns, persists exactly once after a real collapse/reopen barrier','position discussion labeled, draft-only, nothing sent');
+if(want.text)checks.push('text leaf point offered; blank preview chrome not a point','explain disabled without effective selection on every surface','same-length in-memory interior edit after menu-open is rejected (freeze-at-open guard)','inside-selection right-click retains the selection and addresses it','outside-selection right-click targets a fresh point note or a file discussion without a stale quote','text-point zero-length quote-free persisted','file discussion persists exactly once across collapse/reopen','file discussion labeled and draft-only, nothing sent');
 if(want.pdf)checks.push('pdf-point normalized page coordinates; margin chrome not a point','pdf point exact after zoom via the visible View menu');
 if(want.image)checks.push('image-point natural-pixel identity + normalized coords; host padding not a point','image point exact after zoom via the visible View menu');
 if(want.ppt)checks.push('ppt-point slide identity via injected frame menu; thumbnails not points');

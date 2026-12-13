@@ -1,0 +1,7 @@
+.diff-selection-window:focus-within { z-index: 1000000 !important; }
+.diff-selection-discussion { display: flex; flex: 1; flex-direction: column; gap: 8px; min-height: 0; padding: 0 24px 12px 10px; }
+.diff-selection-provenance,.diff-selection-status { flex: none; margin: 0; font-size: 12px; overflow-wrap: anywhere; color: var(--muted); }
+.diff-selection-provenance { max-height: 4.5em; overflow: auto; }
+.diff-selection-excerpt { flex: none; max-height: 30%; margin: 0; overflow: auto; padding: 8px; border: 1px solid var(--line); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.diff-selection-transcript.tag-transcript { flex: 1; min-height: 0; max-height: none; margin: 0; overflow: auto; }
+.diff-selection-composer { flex: none; }

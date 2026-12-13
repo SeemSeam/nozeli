@@ -37,7 +37,7 @@ try{
  shell=await until(async()=>{for(const page of await browser.pages())if(await page.evaluate(()=>window.__nozeliReady&&window.__workspaceScope?.role==='shell').catch(()=>false))return page;},'shell');
  shell.on('pageerror',e=>report.errors.push(e.message));
  if(checkConnection){
-  if(!await shell.$('#configuration-setup[open]')){await shell.click('#open-settings');await shell.click('[data-settings-section="settings-general"]');await shell.click('#settings-initialize');}
+  if(!await shell.$('#configuration-setup[open]')){await shell.click('#open-settings');await shell.click('[data-settings-section="settings-provider"]');await shell.click('[data-settings-section="settings-initialization"]');await shell.locator('#settings-initialize').click();}
   await shell.click('#configuration-independent');await shell.waitForFunction(()=>!document.querySelector('#configuration-setup').open);
   await invoke('settings.providers.save',{operation:'create',provider:'navigation-local',baseUrl:'http://127.0.0.1:'+modelServer.address().port+'/v1',api:'openai-completions',models:[{id:'scripted'}],credential:{action:'replace',value:'synthetic-only'}});
   await invoke('settings.models.save',{frontdesk:{model:{mode:'explicit',selector:'navigation-local/scripted'},thinking:{mode:'native-default'}},orchestrator:{model:{mode:'explicit',selector:'navigation-local/scripted'},thinking:{mode:'native-default'}},worker:{model:{mode:'explicit',selector:'navigation-local/scripted'},thinking:{mode:'native-default'}}});

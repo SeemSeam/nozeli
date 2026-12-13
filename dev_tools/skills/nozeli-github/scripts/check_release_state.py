@@ -325,8 +325,17 @@ class Audit:
                        'Windows ZIP RELEASE.json binds Nozeli version and intended commit')
             self.check(record.get('platform') == 'win32' and record.get('arch') == 'x64' and candidate.get('platform') == 'win32' and candidate.get('arch') == 'x64' and candidate.get('version') == self.version,
                        'Windows ZIP and candidate declare win32 x64 and current version')
-            self.check(record.get('codesign') == 'unsigned' and record.get('authenticode') is False and record.get('autoUpdate') == 'unsupported' and candidate.get('automaticUpdater') == 'unsupported',
-                       'Windows metadata discloses unsigned and unsupported updater')
+            legacy = re.fullmatch(r'0\.1\.0-beta\.(?:[1-9]|10)', self.version)
+            protocol = 'unsupported' if legacy else 'native-windows-health-v1'
+            self.check(record.get('codesign') == 'unsigned' and record.get('authenticode') is False
+                       and record.get('autoUpdate') == candidate.get('automaticUpdater') == protocol,
+                       f'Windows metadata discloses unsigned and requires updater {protocol}')
+            if not legacy:
+                helpers = ['auto-update-windows.mjs', 'auto-update-windows-helper.mjs',
+                           'auto-update-windows-package.mjs', 'auto-update-files.mjs']
+                self.check(candidate.get('commit') == commit and all(
+                    prefix + 'resources/app/src/main/' + helper in names for helper in helpers),
+                    'Windows updater components and candidate commit match the release')
             provenance = candidate.get('nativeProvenance') or {}
             self.check(provenance.get('schema') == 1 and bool(provenance.get('files')) and bool(provenance.get('buildInputs')) and provenance.get('commit') == commit,
                        'Windows native provenance binds build inputs, binaries and commit')

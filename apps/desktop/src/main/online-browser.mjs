@@ -127,12 +127,13 @@ export class OnlineBrowserManager {
     wc.on('context-menu', (_event, params) => {
       if (!this.alive(slot) || !slot.committed || slot.navigating) return;
       const epoch = slot.navigationEpoch, url = slot.url;
-      this.Menu?.buildFromTemplate([{label:'讨论此网页', click:() => {
+      this.Menu?.buildFromTemplate([{label:'加入网页讨论…', click:() => {
         if (!this.alive(slot) || slot.navigationEpoch !== epoch || slot.url !== url || slot.navigating) return;
-        slot.discussionBinding = {token:randomUUID(), url, epoch, quote:!params.isEditable && params.inputFieldType !== 'password' ? String(params.selectionText ?? '').slice(0, 16000) : ''};
+        const quote = !params.isEditable && params.inputFieldType !== 'password' ? String(params.selectionText ?? '').trim().slice(0,16000) : '';
+        slot.discussionBinding = {token:randomUUID(), url, epoch, quote};
         slot.discussionBindings ??= new Map();
         slot.discussionBindings.set(slot.discussionBinding.token,slot.discussionBinding);
-        this.emit(slot, {discussionOpen:{token:slot.discussionBinding.token,url}});
+        this.emit(slot, {discussionOpen:{token:slot.discussionBinding.token,url,quotePreview:quote.slice(0,120)+(quote.length>120?'…':'')}});
       }}]).popup({window:slot.parentWindow});
     });
     const gate = (event, raw) => {
@@ -208,13 +209,25 @@ export class OnlineBrowserManager {
         if (!identity(payload.messageId) || !payload.text.trim()) throw denied('讨论消息身份或内容无效。');
         request.messageId = payload.messageId;
         const captureEpoch = slot.navigationEpoch;
-        const valid = () => this.alive(slot) && !slot.navigating && slot.navigationEpoch === captureEpoch && binding.epoch === captureEpoch && slot.url === binding.url && normalizeWebUrl(slot.view.webContents.getURL()) === binding.url;
-        if (!valid()) throw denied('网页已导航或仍在加载，原讨论仍保留；返回原网页并等待加载完成后可继续发送。');
-        const captured = await slot.view.webContents.executeJavaScriptInIsolatedWorld(999, [{code:webPageCaptureScript}]);
+        const wc = slot.view.webContents;
+        const valid = () => this.alive(slot) && slot.committed && !slot.error && !slot.navigating && !wc.isLoading() && slot.navigationEpoch === captureEpoch && binding.epoch === captureEpoch && slot.url === binding.url && normalizeWebUrl(wc.getURL()) === binding.url;
+        if (!valid()) throw denied('网页已导航或未加载完成；请返回原网页并确认加载成功后再发送。');
+        const captured = await wc.executeJavaScriptInIsolatedWorld(999, [{code:`navigator.onLine ? ${webPageCaptureScript} : null`}]);
+        if (!captured) throw denied('网页离线，未发送。请联网后重新加载。');
         if (!valid() || captured?.url !== binding.url) throw denied('提取网页时发生导航，未发送讨论。');
         request.assertLive = () => { if (!valid()) throw denied('网页在发送前已导航，未派发讨论。'); };
-        const text = String(captured.text ?? '').slice(0,200000);
-        request.material = {url:binding.url,title:String(captured.title ?? '').slice(0,2000),text,quote:binding.quote && text.includes(binding.quote) ? binding.quote : '',capturedAt:new Date().toISOString()};
+        const text = typeof captured.text === 'string' ? captured.text.slice(0,200000) : '';
+        if (!text.trim()) throw denied('未提取到网页正文，未发送。请检查原网页。');
+        // The capture joins text nodes with newlines, whereas Chromium's
+        // selection uses rendered whitespace. Keep the original quote intact.
+        const quote = binding.quote;
+        if (quote && !text.includes(quote)) {
+          const normalized = quote.replace(/\s+/g,' ');
+          if (!text.replace(/\s+/g,' ').includes(normalized) && !text.replace(/\n/g,'').replace(/\s+/g,' ').includes(normalized)) {
+            throw denied('提取的正文中未找到原选区，未发送。请重新选择并加入网页讨论。');
+          }
+        }
+        request.material = {url:binding.url,title:String(captured.title ?? '').slice(0,2000),text,quote,capturedAt:new Date().toISOString()};
       }
     }
     return this.discussion(slot.projectId, request);

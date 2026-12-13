@@ -13,7 +13,7 @@ export async function git(cwd, args) {
 
 // Synthetic host/native history, not a model run. Both sides are actual commits;
 // the production capture, archive projection, IPC, React and reader consume them.
-export async function prepareFrozenWorkflow(out,{appRoot=path.resolve(import.meta.dirname,'..')}={}) {
+export async function prepareFrozenWorkflow(out,{appRoot=path.resolve(import.meta.dirname,'..'),secondVersion=false}={}) {
   const [{DesktopHost},{Controller},{WorkChanges}]=await Promise.all([import(path.join(appRoot,'src/main/host.mjs')),import(path.join(appRoot,'src/agents/managed/controller.mjs')),import(path.join(appRoot,'src/agents/managed/work-changes.mjs'))]);
   const configRoot=path.join(out,'.Nozeli'),profile=path.join(configRoot,'desktop');
   const project=path.join(out,'project-a'),other=path.join(out,'project-b'),worker=path.join(out,'worker');
@@ -36,7 +36,7 @@ export async function prepareFrozenWorkflow(out,{appRoot=path.resolve(import.met
   await host.writeState(a.id,{workspace:{draft:'Preloaded main draft — never send'}});
   const runtimeRoot=path.join(await host.storage.localDirectory(a.id),'execution');
   const c=await Controller.open({storage:host.storage,projectId:a.id,runtimeRoot,contentRoot:project});
-  let binding,receipt,work,jobId='fixture-worker-job';
+  let binding,receipt,work,second,jobId='fixture-worker-job';
   try {
     work=await c.store.submit('Fixture retained Git result','Read-only product consumer evidence',{name:'Retained Git Worker'});
     await c.store.activate(work.id);
@@ -45,12 +45,23 @@ export async function prepareFrozenWorkflow(out,{appRoot=path.resolve(import.met
     assert.equal(binding.verified,true);
     receipt=await c.store.publish(work.id,1,'result',staticReport('Fixture result backed by retained real Git commits.'),'fixture-result-receipt',{jobId,changeSetId:binding.changeSetId});
     await c.recordNativeEntries(work.id,{sessionId:'fixture-native-history',epoch:'fixture-native-history#0',jobId,requestId:'fixture-request-0001',entry:{type:'message',id:'fixture-worker-answer',message:{role:'assistant',content:[{type:'text',text:Array.from({length:500},(_,i)=>`Preloaded Worker history ${i}; this is not a model execution.`).join('\n')}]}}});
-    await c.store.mutate(()=>{const w=c.store.find(work.id);w.status='ended';w.endedAt=new Date().toISOString();w.closure={phase:'complete',decision:'discard',revision:1};c.store.state.drafts.frontdesk='Preloaded main draft — never send';for(const todo of c.store.state.todos)todo.status='resolved';});
+    if(secondVersion){
+      const finalText='Second published version in the same work.\n';
+      await fs.writeFile(path.join(worker,relPath),finalText);
+      await git(worker,['add','.']);await git(worker,['commit','-m','second candidate']);
+      const final=await git(worker,['rev-parse','HEAD']);
+      second=await c.changes.capture({projectId:a.id,workId:work.id,revision:2,jobId:'second-job',receiptId:'second-result',repo:project,commonDir:await fs.realpath(path.join(project,'.git')),inputCommit:candidateCommit,candidateCommit:final});
+      assert(second.verified);
+      await c.store.mutate(()=>{const w=c.store.find(work.id);w.revision=2;w.status='running';});
+      await c.store.publish(work.id,2,'result',staticReport('Second frozen report.'),'second-result',{jobId:'second-job',changeSetId:second.changeSetId});
+    }
+    await c.store.mutate(()=>{const w=c.store.find(work.id);w.status='ended';w.endedAt=new Date().toISOString();w.closure={phase:'complete',decision:'discard',revision:w.revision};c.store.state.drafts.frontdesk='Preloaded main draft — never send';for(const todo of c.store.state.todos)todo.status='resolved';});
   } finally {await c.stop();}
   await host.storage.putLocal(a.id,'managed:binding',{schema:1,enabled:true,roles:{frontdesk:{provider:'omp'},orchestrator:{provider:'omp'},worker:{provider:'omp'}}});
   const changes=new WorkChanges({runtimeRoot,storage:host.storage,projectId:a.id}),files=(await changes.list({changeSetId:binding.changeSetId})).files;
   const file=files.find(file=>file.path===relPath);assert(file);
-  return {out,configRoot,profile,project,other,worker,a,b,storage:host.storage,runtimeRoot,source,relPath,inputCommit,candidateCommit,workId:work.id,jobId,receiptId:receipt.id,changeSetId:binding.changeSetId,fileId:file.fileId,
+  const finalFile=second&&(await changes.list({changeSetId:second.changeSetId})).files.find(entry=>entry.path===relPath);
+  return {out,configRoot,profile,project,other,worker,a,b,storage:host.storage,runtimeRoot,source,relPath,inputCommit,candidateCommit,workId:work.id,jobId,receiptId:receipt.id,changeSetId:binding.changeSetId,fileId:file.fileId,second:second&&{changeSetId:second.changeSetId,fileId:finalFile.fileId},
     async removeWorktree(){
       await git(project,['worktree','remove','--force',worker]);await git(project,['branch','-D','fixture-candidate']);
       await git(project,['reflog','expire','--expire=now','--all']);await git(project,['gc','--prune=now']);

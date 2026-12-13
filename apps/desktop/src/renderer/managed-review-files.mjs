@@ -16,6 +16,7 @@ export function reviewDiffUnavailable(file){
 // Keyed rows keep keyboard focus across host observations.
 export function mountReviewFiles(parent,{openFile,openMaterial,onError}){
  const rows=new Map();
+ const list=document.createElement('div');list.className='managed-review-files';list.tabIndex=-1;parent.append(list);
  function create(file){
   const root=document.createElement('section');root.className='managed-review-file';root.dataset.reviewFileRow=file.relPath;
   const header=document.createElement('div');header.className='managed-review-file-header';
@@ -23,7 +24,7 @@ export function mountReviewFiles(parent,{openFile,openMaterial,onError}){
   appendReviewFileIdentity(entry,file.relPath,openMaterial?'查看成果内容与实际效果':'查看输入基线 → 发布冻结候选的只读差异');
   const meta=document.createElement('span');meta.className='managed-review-file-meta';meta.dataset.reviewFileStatus='';
   const counts=document.createElement('span');counts.className='managed-review-file-counts';counts.dataset.reviewCounts='';counts.title='输入基线 → Worker 冻结候选；不含人工稿';
-  const comparison=document.createElement('button');comparison.type='button';comparison.dataset.reviewAction='diff';comparison.dataset.reviewDiff=file.relPath;comparison.className='managed-review-material';comparison.textContent='代码差异';comparison.hidden=!openMaterial;
+  const comparison=document.createElement('button');comparison.type='button';comparison.dataset.reviewAction='diff';comparison.dataset.reviewDiff=file.relPath;comparison.className='managed-review-material';comparison.hidden=!openMaterial;
   const reason=document.createElement('p');reason.className='managed-review-diff-unavailable';reason.dataset.reviewDiffUnavailable='';
   header.append(entry,meta,counts,comparison);root.append(header,reason);
   const row={root,entry,meta,counts,comparison,reason,file};
@@ -34,21 +35,31 @@ export function mountReviewFiles(parent,{openFile,openMaterial,onError}){
  return {
   update(files){
    const keep=new Set(files.map(file=>file.relPath));
-   for(const [path,row]of rows)if(!keep.has(path)){if(row.root.contains(document.activeElement))parent.focus({preventScroll:true});row.root.remove();rows.delete(path);}
+   const focused=document.activeElement;
+   for(const [path,row]of rows)if(!keep.has(path)){if(row.root.contains(focused))list.focus({preventScroll:true});row.root.remove();rows.delete(path);}
    let previous=null;
    for(const file of files){
     let row=rows.get(file.relPath);if(!row){row=create(file);rows.set(file.relPath,row);}row.file=file;
-    const expected=previous?previous.nextElementSibling:parent.firstElementChild;
-    if(expected!==row.root)parent.insertBefore(row.root,expected);previous=row.root;
+    const expected=previous?previous.nextElementSibling:list.firstElementChild;
+    if(expected!==row.root){
+     const restore=row.root.contains(focused);
+     list.insertBefore(row.root,expected);
+     if(restore)focused.focus();
+    }
+    previous=row.root;
     row.meta.textContent=({added:'新增',removed:'删除',deleted:'删除',modified:'修改',unchanged:'引用',renamed:'重命名',copied:'复制','type-changed':'类型变化',unknown:'未知'}[file.status||file.change]||'未知');
-    row.meta.title=(file.oldPath?'原路径：'+file.oldPath+' · ':'')+(file.draft?'有已保存人工稿；计数不含人工稿':'Worker 冻结候选');
-    row.meta.dataset.humanDraft=String(Boolean(file.draft));
-    row.reason.textContent=reviewDiffUnavailable(file);row.reason.hidden=!row.reason.textContent;
-    row.counts.title='只读 Diff · 输入基线 → 发布冻结候选；不含人工稿';
-    row.comparison.title='只读代码差异：输入基线 → Worker 冻结候选；不含人工稿。HTML 的前后效果可在成果工作面切换。';
+    const human=Boolean(file.draft||file.draftRevision>0&&file.draftDigest);
+    if(human)row.meta.textContent+=' · 已保存人工稿；冻结差异不含人工改动';
+    row.meta.title=(file.oldPath?'原路径：'+file.oldPath+' · ':'')+(human?'有已保存人工稿；计数不含人工稿':'Worker 冻结候选');
+    row.meta.dataset.humanDraft=String(human);
+    row.reason.textContent=[reviewDiffUnavailable(file),file.availability&&file.availability!=='available'?'预览不可用：'+(file.reason||file.availability):'',file.change==='removed'?'查看成果显示冻结基线':''].filter(Boolean).join(' · ');
+    row.reason.hidden=!row.reason.textContent;
+    row.counts.title='只读差异 · 输入基线 → 发布冻结候选；不含人工稿';
     row.counts.replaceChildren();
     const change=file.status||file.change,binary=file.binary===true||file.unsupportedReason==='binary'||file.candidateOmitted==='binary'||file.baselineOmitted==='binary';
-    row.comparison.textContent=binary?'版本信息':'代码差异';
+    row.comparison.textContent=binary?'版本信息':'查看差异';
+    row.comparison.setAttribute('aria-label',row.comparison.textContent+'：'+file.relPath);
+    row.comparison.title=binary?'查看二进制文件的冻结版本信息':'只读差异：输入基线 → 发布冻结候选；不含人工稿。HTML 的前后效果可在成果工作面切换。';
     row.counts.removeAttribute('aria-label');
     if(binary){row.counts.textContent='二进制';row.counts.setAttribute('aria-label','二进制材料，不显示文本增删行数');}
     else if(change==='unchanged'){row.counts.textContent='未修改';}
@@ -58,6 +69,6 @@ export function mountReviewFiles(parent,{openFile,openMaterial,onError}){
     }else{row.counts.textContent='—';row.counts.setAttribute('aria-label','增删行数不可用');}
    }
   },
-  destroy(){rows.clear();}
+  destroy(){rows.clear();list.remove();}
  };
 }

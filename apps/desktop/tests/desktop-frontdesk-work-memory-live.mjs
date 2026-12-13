@@ -204,7 +204,7 @@ try{
  await launch();
  if((await invoke(shell,'config.status')).choiceRequired)await invoke(shell,'config.initialize',{mode:'independent'});
  await invoke(shell,'settings.providers.save',{operation:'create',provider:'memory-local',baseUrl:provider.url,api:'openai-completions',models:[{id:'scripted'}],credential:{action:'replace',value:'local-only'}});
- await shell.click('#open-settings');await shell.click('[data-settings-section="settings-models"]');
+ await shell.click('#open-settings');await shell.click('[data-settings-section="settings-provider"]');await shell.click('[data-settings-section="settings-models"]');
  await shell.waitForSelector('[data-default-role="frontdesk"] option[value="memory-local/scripted"]');
  for(const role of ['frontdesk','orchestrator','worker'])await shell.select('[data-default-role="'+role+'"]','memory-local/scripted');
  await shell.click('[data-role-model-form] button[type="submit"]');
@@ -257,11 +257,14 @@ try{
   assert.match(await shell.$eval('.store-results',node=>node.textContent),empty);
   assert.equal(await shell.$('.store-card'),null);
  }
- await tab('create');
- assert.match(await shell.$eval('.store-results',node=>node.textContent),/自开发尚未开放/);
+ assert(await shell.$eval('#local-resource-store [data-page="create"]',node=>node.disabled&&node.innerText.includes('尚未开放')));
  await tab('discover');await section('skill');
  await shell.type(storeSearch,'no-such-skill');
  assert.match(await shell.$eval('.store-results',node=>node.textContent),/没有匹配的技能/);
+ await shell.keyboard.press('Tab');await shell.keyboard.press('Enter');
+ assert.equal(await shell.$eval(storeSearch,node=>node.value===''&&node===document.activeElement),true);
+ assert.doesNotMatch(await shell.$eval('.store-card',node=>node.innerText),/未安装/);
+ await shell.type(storeSearch,'no-such-skill');
  await shell.keyboard.press('Escape');
  assert(await shell.$eval('#local-resource-store',node=>node.hidden));
  assert.equal(await shell.evaluate(()=>document.activeElement.id),'workspace-store');

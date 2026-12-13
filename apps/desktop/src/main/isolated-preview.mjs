@@ -166,7 +166,7 @@ export function previewUrlMember(raw,origin,files){try{const url=new URL(raw);if
 // load — will-navigate intercepts them and routes one explicit event to the
 // owning scope. No decisions live in the guest; frozen object bytes stay intact.
 const endMatterEscape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const END_MATTER_STYLE='<style id="nozeli-end-style">.nozeli-end{display:block;margin:2.4em 0 0;padding:1.2em 0;border-top:1px solid light-dark(#c9d3de,#465363);font:14px/1.65 system-ui;color:CanvasText;overflow-wrap:anywhere}.nozeli-end h2{font-size:1.3em}.nozeli-end h3{font-size:1.05em;margin:1.3em 0 .5em}.nozeli-end p{margin:.45em 0}.nozeli-end ul{padding-inline-start:1.4em}.nozeli-end-files li{margin:1em 0}.nozeli-end-path{display:block;white-space:normal;font:inherit}.nozeli-end-links{display:flex;flex-wrap:wrap;gap:.4em 1.2em}.nozeli-end a{display:inline-block;text-decoration:underline;text-underline-offset:.18em}.nozeli-end small{font:inherit;opacity:.85}@media(max-width:480px){.nozeli-end a{padding:.5em 0;min-height:24px}.nozeli-end ul{padding-inline-start:1.1em}}@media print{.nozeli-end a{color:inherit}}</style>';
+const END_MATTER_STYLE='<style id="nozeli-end-style">.nozeli-end{display:block;margin:2.4em 0 0;padding:1.2em 0;border-top:1px solid light-dark(#c9d3de,#465363);font:14px/1.65 system-ui;color:CanvasText;overflow-wrap:anywhere}.nozeli-end h2{font-size:1.3em}.nozeli-end h3{font-size:1.05em;margin:1.3em 0 .5em}.nozeli-end p{margin:.45em 0}.nozeli-end ul{padding-inline-start:1.4em}.nozeli-end-files li{margin:1em 0}.nozeli-end .nozeli-end-path{display:block;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;max-width:100%}.nozeli-end-links{display:flex;flex-wrap:wrap;gap:.4em 1.2em}.nozeli-end a{display:inline-block;max-width:100%;white-space:normal;overflow-wrap:anywhere;text-decoration:underline;text-underline-offset:.18em}.nozeli-end small{font:inherit;opacity:.85}@media(max-width:480px){.nozeli-end a{padding:.5em 0;min-height:24px}.nozeli-end ul{padding-inline-start:1.1em}}@media print{.nozeli-end a{color:inherit}}</style>';
 function appendReportEndMatter(text,slot){
   const link=(action,index,label)=>'<a data-nozeli-endmatter-action="'+action+'" href="'+slot.endBase+action+(index===undefined?'':'/'+index)+'">'+label+'</a>';
   const items=slot.endFiles.map((file,index)=>{
@@ -174,7 +174,9 @@ function appendReportEndMatter(text,slot){
     const change={added:'增加',modified:'修改',removed:'删除',renamed:'重命名',copied:'复制', 'type-changed':'类型变化',unchanged:'未修改',unknown:'修改类型未核实'}[known?.change]||'修改类型未核实';
     const human=known?.draftRevision>0&&known.draftDigest?' · 有已保存人工稿（不含在冻结交付 Diff 中）':'';
     const unavailable=(known?.baselineUnavailable?' · 冻结基线不可用':'')+(known?.binary?' · 二进制，不支持文本比较':'')+(known?.availability&&known.availability!=='available'?' · 预览不可用：'+endMatterEscape(known.reason||known.availability):'');
-    return '<li data-nozeli-endmatter-change="'+endMatterEscape(known?.change||'unknown')+'"><code class="nozeli-end-path">'+endMatterEscape(file.relPath)+'</code><small>'+change+human+unavailable+(known?.change==='removed'?' · 查看成果显示冻结基线':'')+'</small><div class="nozeli-end-links">'+link('file',index,'查看成果')+link('diff',index,'冻结交付 Diff')+'</div></li>';
+    const comparison=known?.binary?'版本信息':'查看差异';
+    const name=link('diff',index,'<code class="nozeli-end-path">'+endMatterEscape(file.relPath)+'</code><span>'+comparison+'</span>');
+    return '<li data-nozeli-endmatter-change="'+endMatterEscape(known?.change||'unknown')+'">'+name+'<div><small>'+change+human+unavailable+(known?.change==='removed'?' · 查看成果显示冻结基线':'')+'</small></div><div class="nozeli-end-links">'+link('file',index,'查看成果')+'</div></li>';
   }).join('');
   const references=(slot.manifest?.references||[]).map(ref=>'<li><a href="'+slot.origin+'/__nozeli_report_reference__/'+encodeURIComponent(ref.id)+'">'+endMatterEscape(ref.href||ref.relPath||ref.url||ref.id)+'</a></li>').join('');
   const metadata=slot.endMetadata;
@@ -316,15 +318,30 @@ export class IsolatedPreviewManager{
     const generation=p.generation;this.generations.set(id,generation);const ownerGeneration=scope.generation;
     const previousPending=this.pending.get(id);if(previousPending)this.close(previousPending);
     const alive=()=>!scope.dead&&scope.generation===ownerGeneration&&scope.projectId===p.projectId&&this.generations.get(id)===generation;
-    let snapshot,source,manifest;
+    let snapshot,source,manifest,endFiles,endMetadata;
     try{
-      if(p.profile==='staticReport'){source=await this.managedAgents.reportSource(p.projectId,p.objectId);if(source.report?.format!=='html-static')throw fail('此报告不是静态 HTML。');const bytes=await source.read();manifest=await source.readManifest();snapshot={entry:'report.html',projectId:p.projectId,files:new Map([['report.html',{bytes,mediaType:'text/html',digest:hash(bytes),version:null,dirty:false}]])};}
+      const endMatter=p.profile==='staticReport'?(p.endMatter===true?'contents':p.endMatter==='files'?'files':null):null;
+      if(p.profile==='staticReport'){
+        const readReport=async binding=>{
+          source=await this.managedAgents.reportSource(p.projectId,p.objectId,binding);
+          if(source.report?.format!=='html-static')throw fail('此报告不是静态 HTML。');
+          const bytes=await source.read();
+          manifest=await source.readManifest();
+          endFiles=endMatter?(await source.listArtifacts()).files.map(file=>Object.freeze({...file})):[];
+          endMetadata=endMatter&&typeof source.readEndMatter==='function'?await source.readEndMatter():{metadataState:'unverified',files:[]};
+          snapshot={entry:'report.html',projectId:p.projectId,files:new Map([['report.html',{bytes,mediaType:'text/html',digest:hash(bytes),version:null,dirty:false}]])};
+        };
+        try{await readReport();}
+        catch(error){
+          if(!alive()||!error.sourceMoved||!error.identity||!error.projectInstanceId)throw error;
+          await readReport({expectedIdentity:error.identity,projectInstanceId:error.projectInstanceId});
+        }
+      }
       else snapshot=await capturePreview({host:this.host,workspace:this.workspace,projectId:p.projectId,entryPath:p.entryPath,buffers:p.buffers,documentSource});
+      endFiles??=[];
+      endMetadata??={metadataState:'unverified',files:[]};
       if(!alive())throw fail('预览请求已过期。');
       const ses=this.session.fromPartition('isolated-preview-'+randomUUID(),{cache:false}),origin='https://'+randomUUID()+'.invalid',nonce=randomUUID().replaceAll('-','');
-      const endMatter=p.profile==='staticReport'?(p.endMatter===true?'contents':p.endMatter==='files'?'files':null):null;
-      const endFiles=endMatter?(await source.listArtifacts()).files.map(file=>Object.freeze({...file})):[];
-      const endMetadata=endMatter&&typeof source.readEndMatter==='function'?await source.readEndMatter():{metadataState:'unverified',files:[]};
       if(endMetadata.objectId!==undefined&&(endMetadata.objectId!==p.objectId||endMetadata.projectId!==p.projectId))throw fail('报告附录来源不一致。');
       // Artifact snapshots contain explicit report references; review metadata
       // also contains unreferenced additions/modifications/deletions. Keep the

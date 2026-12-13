@@ -12,6 +12,7 @@ import {createRequire} from 'node:module';
 import puppeteer from 'puppeteer-core';
 import {DesktopHost} from '../src/main/host.mjs';
 import {serve} from './pi-provider.fixture.mjs';
+import {contentTool,documentLayoutAction} from './native-content-tools.fixture.mjs';
 import {MainObserver} from './post-install-startup-recovery-fixture.mjs';
 
 const root=path.resolve(import.meta.dirname,'..');
@@ -68,19 +69,21 @@ try{
   await resize(shell,1280);
   await shell.waitForSelector('#file-tree [data-path="chrome.txt"]',{visible:true});await shell.click('#file-tree [data-path="chrome.txt"]');
   const content=await scoped(scope=>scope.role==='surface'&&scope.relPath==='chrome.txt');
-  await shell.locator('[data-workspace-command="floatOpen"]').click();
+  await documentLayoutAction(shell,content.page,'float');
   const detached=await scoped(scope=>scope.role==='detached');
+  await until(async()=>(await call(content.page,'workspace.bootstrap')).windowId===detached.scope.windowId,'document detached');
   await chrome(detached.page,'detached');
-  await detached.page.locator('.workspace-pane-title').click({button:'right'});
-  await detached.page.waitForSelector('#workspace-title-menu:not([hidden])');
+  assert.equal(await detached.page.$('.workspace-pane-header'),null);
+  await contentTool(detached.page,content.page,content.scope.viewId,['document-layout']);
+  await detached.page.waitForSelector('#workspace-title-menu:not([hidden])',{visible:true});
   const commands=await detached.page.$$eval('#workspace-title-menu [data-command]',nodes=>nodes.map(node=>node.dataset.command));
   assert(commands.includes('dock'));
   for(const action of ['minimize','maximize','close'])assert.equal(commands.includes(action),process.platform==='linux');
   await detached.page.keyboard.press('Escape');
-  if(process.platform!=='linux')assert.equal(await detached.page.$eval('.workspace-pane-header',node=>getComputedStyle(node).getPropertyValue('-webkit-app-region')),'no-drag');
-  await detached.page.screenshot({path:path.join(out,'detached-content-toolbar.png')});
+  if(process.platform==='darwin')assert.equal(await content.page.$eval('.document-content-header',node=>getComputedStyle(node).getPropertyValue('-webkit-app-region')),'no-drag');
+  await content.page.screenshot({path:path.join(out,'detached-content-toolbar.png')});
   if(process.platform==='darwin'){await detached.page.bringToFront();const {bounds}=await call(detached.page,'workspace.control',{type:'window-control',action:'state'});execFileSync('/usr/sbin/screencapture',['-x','-R',[bounds.x,bounds.y,bounds.width,bounds.height].map(Math.round).join(','),path.join(out,'native-screen.png')]);}
-  await detached.page.locator('.workspace-pane-title').click({button:'right'});await detached.page.locator('#workspace-title-menu [data-command="dock"]').click();
+  await documentLayoutAction(detached.page,content.page,'dock');
   await until(async()=>(await call(content.page,'workspace.bootstrap')).windowId==='main','dock');
   await call(shell,'settings.providers.save',{operation:'create',provider:'chrome-local',baseUrl:provider.url,api:'openai-completions',models:[{id:'scripted'}],credential:{action:'replace',value:'local-nonsecret'}});
   await call(shell,'settings.models.save',Object.fromEntries(['frontdesk','orchestrator','worker'].map(role=>[role,{model:{mode:'explicit',selector:'chrome-local/scripted'},thinking:{mode:'native-default'}}])));

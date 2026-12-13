@@ -6,7 +6,12 @@ import {DesktopHost} from '../src/main/host.mjs';
 import {serve} from './pi-provider.fixture.mjs';
 const source=path.resolve(import.meta.dirname,'..'),out=await fs.mkdtemp(path.join(os.tmpdir(),'nozeli-direct-background-')),project=path.join(out,'project'),config=path.join(out,'config'),profile=path.join(config,'desktop');
 await fs.mkdir(project);await fs.writeFile(path.join(project,'input.txt'),'USER INPUT MUST REMAIN UNCHANGED\n');
-const host=new DesktopHost(profile),projectId=(await host.registerDirectory(project)).id;await host.storage.db.close();
+const host=new DesktopHost(profile),projectId=(await host.registerDirectory(project)).id;
+// Existing project: the only permitted model calls are from explicit task submission.
+const registered=await host.storage.requireRegistered(projectId);
+registered.semanticInitializationEligible=false;
+await host.storage.db.request(host.storage.catalog,'put',{collection:'instances',id:projectId,value:registered});
+await host.storage.db.close();
 let workerCalls=0;const requests=[];
 const provider=await serve(request=>{
  const names=request.tools.map(tool=>tool.function?.name||tool.name),role=names.includes('nozeli_dispatch')?'orchestrator':names.includes('nozeli_publish')?'worker':'frontdesk';requests.push(role);
@@ -73,8 +78,16 @@ try{
  await chat.screenshot({path:path.join(out,'button-after.png')});
  await chat.locator('#composer').fill('WIDTH_DRAFT_KEEP: 输入和材料不能因调整布局而丢失。');
  await chat.evaluate(()=>{window.__widthComposer=document.querySelector('#composer');window.__widthTimeline=document.querySelector('.session-timeline');window.__widthComposer.setSelectionRange(6,18);window.__widthComposer.blur();const text=document.querySelector('.session-timeline .session-markdown p');const range=document.createRange();range.selectNodeContents(text);getSelection().removeAllRanges();getSelection().addRange(range);window.__widthSelectedText=getSelection().toString();});
+ async function settlePane(width){
+  await shell.waitForFunction(width=>document.querySelector('#app').classList.contains('narrow-layout')===(width<=1000),{},width);
+  for(const [flag,button] of [['drawer-side-open','#toggle-sidebar'],['drawer-files-open','#file-toggle']]){
+   if(await shell.$eval('#app',(app,name)=>app.classList.contains(name),flag))await shell.locator(button).click();
+  }
+  await shell.waitForSelector('#app:not(.drawer-side-open):not(.drawer-files-open)');
+ }
  for(const width of [1440,980,590,1440]){
   const before=await conversationGeometry(),rootWidth=await shell.evaluate(()=>innerWidth);await call(shell,'session.resize',{width,height:900});await shell.waitForFunction(width=>innerWidth===width,{},width);
+  await settlePane(width);
   if(rootWidth!==width)await until(async()=>Math.abs((await conversationGeometry()).viewport-before.viewport)>1,'native conversation resize '+width);
   await chat.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
   await checkConversationWidth('window-'+width);await chat.screenshot({path:path.join(out,'fluid-window-'+width+'.png')});
@@ -97,9 +110,11 @@ try{
   await until(async()=>Math.abs((await conversationGeometry()).viewport-previous.viewport)>40,'detached content responds '+width);
   await checkConversationWidth('detached-'+width);await chat.screenshot({path:path.join(out,'fluid-detached-'+width+'.png')});
  }
- await detached.click('[data-workspace-command="dock"]');await until(()=>detached.isClosed(),'detached chrome closes after dock');await until(()=>chat.evaluate(()=>window.__workspaceScope.windowId==='main'),'same conversation returns to main');await checkConversationWidth('docked');
+ await chat.locator('#chat-workspace-detach[aria-label="将此窗口移回主工作区"]').click();
+ await until(()=>detached.isClosed(),'detached chrome closes after dock');await until(()=>chat.evaluate(()=>window.__workspaceScope.windowId==='main'),'same conversation returns to main');await checkConversationWidth('docked');
  report.checks.push('messages, execution summary and composer follow native window, live divider and detached pane widths without replacing the input or losing its draft/selection');
  await call(shell,'session.resize',{width:590,height:800});
+ await settlePane(590);
  await chat.waitForFunction(()=>innerWidth<=590);
  assert.equal(await chat.evaluate(()=>['submit-background','send-message'].every(id=>{const r=document.getElementById(id).getBoundingClientRect();return r.width>0&&r.height>0&&r.left>=0&&r.right<=innerWidth;})),true,'both direct submission actions stay visible in a narrow native surface');
  await chat.screenshot({path:path.join(out,'button-narrow.png')});

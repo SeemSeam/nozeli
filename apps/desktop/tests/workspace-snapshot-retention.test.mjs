@@ -137,7 +137,7 @@ const snapshot=mountWorkspaceSnapshot({invoke,getProjectId:()=>'fixture-project'
 const card=()=>document.querySelector('[aria-label="位置讨论卡"]');
 const cardText=()=>document.querySelector('[aria-label="讨论说明"]');
 const dialog=()=>document.querySelector('dialog[aria-label="工作面涂鸦"]');
-const clickButton=label=>{const button=[...dialog().querySelectorAll('button')].find(b=>b.textContent===label&&!b.closest('.nozeli-context-menu'));if(!button)throw Error('no button '+label);if(button.closest('.snapshot-card-secondary')){dialog().querySelector('.snapshot-card-more').click();const item=[...document.querySelectorAll('#snapshot-card-menu [role="menuitem"]')].find(node=>node.textContent===label);if(!item)throw Error('no menu action '+label);item.click();}else button.click();};
+const clickButton=label=>{const name=({'退出':'退出涂鸦','提交后台任务':'后台任务','仅保存本地':'仅保存本地，不发送'})[label]??label;const button=[...dialog().querySelectorAll('button')].find(b=>(b.getAttribute('aria-label')===name||b.textContent===name)&&!b.closest('.nozeli-context-menu'));if(!button)throw Error('no button '+label);if(button.closest('.snapshot-card-secondary')){dialog().querySelector('.snapshot-card-more').click();const item=[...document.querySelectorAll('#snapshot-card-menu [role="menuitem"]')].find(node=>node.textContent===label);if(!item)throw Error('no menu action '+label);item.click();}else button.click();};
 window.snapshotFixture={
  open:()=>snapshot.open(),flush:()=>snapshot.flush(),close:()=>snapshot.close(),
  setSaveMode:mode=>{state.saveMode=mode;},setCommitMode:mode=>{state.commitMode=mode;},
@@ -152,7 +152,7 @@ window.snapshotFixture={
  dialogOpen:()=>!!(dialog()&&dialog().open),
  editorVisible:()=>{const area=document.querySelector('#snapshot-drawing .drawing-area');return !!area&&area.getClientRects().length>0;},
  areaBox:()=>{const area=document.querySelector('#snapshot-drawing .drawing-area');const b=area.getBoundingClientRect();return {x:b.x,y:b.y,width:b.width,height:b.height};},
- card:()=>{const buttons=[...dialog().querySelectorAll('.snapshot-card-actions button')].map(node=>({label:node.textContent,cls:node.className,disabled:node.disabled,hidden:node.hidden}));const primary=buttons.find(b=>typeof b.cls==='string'&&b.cls.includes('snapshot-card-send'));return {open:!!(card()&&!card().hidden),value:cardText()?cardText().value:null,readOnly:cardText()?cardText().readOnly:null,primary:primary?.label??null,buttons,
+ card:()=>{const buttons=[...dialog().querySelectorAll('.snapshot-card-panel button')].map(node=>({label:node.getAttribute('aria-label')||node.textContent,cls:node.className,disabled:node.disabled,hidden:node.hidden}));const primary=buttons.find(b=>b.label==='发送讨论'||b.label==='发送续问');return {open:!!(card()&&!card().hidden),value:cardText()?cardText().value:null,readOnly:cardText()?cardText().readOnly:null,primary:primary?.label??null,buttons,
   thread:[...document.querySelectorAll('.snapshot-card-thread .tag-message')].map(node=>node.textContent.trim())};},
  statusLine:()=>document.querySelector('.snapshot-card-status')?.textContent||'',
  windowInfo:()=>{const el=document.querySelector('.local-window');return el?{hidden:el.hidden,left:el.style.left,top:el.style.top,inputs:el.querySelectorAll('[aria-label="讨论说明"]').length,aria:el.getAttribute('aria-label')}:null;},

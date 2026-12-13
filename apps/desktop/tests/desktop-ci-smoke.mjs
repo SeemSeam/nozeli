@@ -15,6 +15,7 @@ const sourceApp=path.resolve(import.meta.dirname,'..'),appRoot=path.resolve(proc
 const outputRoot=path.resolve(process.env.NOZELI_TEST_OUTPUT_ROOT||path.join(os.tmpdir(),'nozeli-ci-smoke'));await fs.mkdir(outputRoot,{recursive:true});
 const out=await fs.mkdtemp(path.join(outputRoot,'smoke-'));
 const config=path.join(out,'.Nozeli'),profile=path.join(config,'desktop'),project=path.join(out,'project');await fs.mkdir(config,{recursive:true});await fs.mkdir(project);await fs.writeFile(path.join(project,'reading.txt'),'Synthetic local document.\n');
+await fs.writeFile(path.join(project,'second.txt'),'Second local document.\n');
 const host=new DesktopHost(profile),projectId=(await host.pick(project)).project.id;
 const otherProject=path.join(out,'other-project');await fs.mkdir(otherProject);await fs.writeFile(path.join(otherProject,'other.txt'),'Other synthetic project.\n');
 const otherId=(await host.pick(otherProject)).project.id;await host.storage.putLocal(otherId,'smoke:seed',true);
@@ -71,6 +72,11 @@ try{
  if(process.platform==='win32')await exerciseWindowsGeometry();
  await shell.locator('[data-project-id="'+projectId+'"]').click();await shell.waitForSelector('[data-start-browse]');
  await shell.locator('[data-start-browse]').click();await shell.waitForFunction(()=>document.activeElement?.id==='file-filter');
+ await shell.locator('#file-tree [data-path="second.txt"]').click();
+ await until(async()=>{
+   const {layout}=await invoke('workspace.snapshot',{projectId});
+   return Object.values(layout.views).some(view=>view.relPath==='second.txt');
+ },'second document tab');
  const fileOpenedAt=performance.now();await shell.locator('#file-tree [data-path="reading.txt"]').click();const doc=await documentPage();
  await doc.waitForFunction(()=>window.__nozeliInput?.text?.()==='Synthetic local document.\n');
  result.timings.push({stage:'first-file-interactive',milliseconds:performance.now()-fileOpenedAt});
@@ -102,10 +108,22 @@ try{
  result.checks.push('real pending retention freezes source controls but accepts the newer trusted project selection and preserves the editor');
  result.firstExit=await close();assert((await fs.readFile(path.join(project,'reading.txt'),'utf8')).includes('CI_SMOKE_EDIT'));
  result.checks.push('explicit native save writes original source and normal close preserves it');
+ const retainedHost=new DesktopHost(profile);
+ const source=await retainedHost.readFile(projectId,'reading.txt');
+ const conflictDraft=source.text+'LOCAL_CONFLICT_DRAFT\n';
+ await retainedHost.retainDraft(projectId,'reading.txt',source.digest,conflictDraft);
+ await retainedHost.storage.db.close();
+ const external='Externally updated disk copy.\n';
+ await fs.writeFile(path.join(project,'reading.txt'),external);
  await launch();if(await shell.$('[data-project-id="'+projectId+'"]'))await shell.locator('[data-project-id="'+projectId+'"]').click();
  let restored=await until(async()=>{for(const p of await browser.pages())if(await p.evaluate(()=>window.__workspaceScope?.kind==='document'&&window.__workspaceScope.relPath==='reading.txt').catch(()=>false))return p;return null;},'restored document');
- await restored.waitForFunction(()=>window.__nozeliInput?.text?.().includes('CI_SMOKE_EDIT'));
- result.checks.push('cold restart restores persisted document content without model replay');
+ await restored.waitForFunction(text=>window.__nozeliInput?.text?.()===text&&!document.querySelector('#save-failure').hidden,{},conflictDraft);
+ const {layout:restoredLayout}=await invoke('workspace.snapshot',{projectId});
+ const activeView=restoredLayout.views[restoredLayout.mainRoot.activeViewId];
+ assert.equal(activeView?.relPath,'reading.txt');
+ assert(Object.values(restoredLayout.views).some(view=>view.relPath==='second.txt'));
+ assert.equal(await fs.readFile(path.join(project,'reading.txt'),'utf8'),external);
+ result.checks.push('cold restart restores both tabs and the active conflicted draft without overwriting the external disk copy');
  result.secondExit=await close();assert.deepEqual(result.errors,[]);result.ok=true;
 }catch(error){result.error=error.stack;process.exitCode=1;if(browser)for(const p of await browser.pages())await p.screenshot({path:path.join(out,'failure-'+(await p.target()._targetId)+'.png')}).catch(()=>{});}
 finally{

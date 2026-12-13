@@ -13,6 +13,33 @@ test('reading live status cannot invoke snapshot cloning, backstage, kick, or al
 test('recorded runtime and pending closure remain visible independently of page boundaries',async t=>{const f=await fixture(t);await f.host.storage.putLocal(f.id,'managed:cache:works',[{id:'a',value:{id:'a',name:'Queue',status:'queued',revision:0}},{id:'z',value:{id:'z',name:'Interrupted source',status:'running',revision:1}},{id:'m',value:{id:'m',name:'Pending cleanup',status:'ended',revision:1,closure:{phase:'blocked'}}},{id:'n',value:{id:'n',status:'ended',revision:1,closure:{phase:'complete'}}}]);let cursor=null;const targets=[];do{const page=await f.manager.invoke('managed.collaboration.status',{projectId:f.id,limit:1,...(cursor?{cursor}:{})});assert.equal(page.project.projectKeepsRunning,true);assert.equal(page.totalAgents,5);targets.push(...page.agents.filter(row=>row.workId).map(row=>row.target));cursor=page.nextCursor;}while(cursor);assert.deepEqual(targets,['a','m','z']);const closure=await f.host.storage.managedAgentPage(f.id,{target:'m',limit:1});assert.equal(closure.works[0].closure.phase,'blocked');});
 test('unconfirmed target outside provider prefix cannot receive a dormant model override',async t=>{const f=await fixture(t);await f.host.storage.putLocal(f.id,'managed:cache:works',[{id:'zz-target',value:{id:'zz-target',status:'paused',revision:1}}]);await f.host.storage.putLocal(f.id,'managed:works:zz-target',{threadId:'original',binding:{provider:'pi'}});const providers={};for(let i=0;i<70;i++)providers['a'+i]={ownerId:'unverified'};providers['zz-target']={ownerId:'unverified-target'};await f.host.storage.putLocal(f.id,'managed:providers',providers);f.manager.modelCatalog=async()=>[{selector:'p/a',provider:'p',id:'a'}];await assert.rejects(f.manager.invoke('managed.model.set',{projectId:f.id,target:'zz-target',workRevision:1,expectedRevision:0,requestKey:'no-unverified-target',model:'p/a'}),{code:'PI_OWNER_UNCONFIRMED'});assert.equal(await f.host.storage.getLocalRecord(f.id,'managed:model-intent:zz-target'),null);assert.equal(f.manager.controllers.size,0);});
 
+test('paused Worker can save a next model after its Pi session closes',async t=>{
+ const f=await fixture(t),c=controller(),target='worker',projectId=f.id;
+ c.store.state.works=[{id:target,status:'paused',revision:3,binding:{provider:'pi'}}];
+ const owner={viewOwnerId:'original',epoch:'old',activitySnapshot:()=>({known:false})};
+ c.sessions.set(target,owner);f.manager.controllers.set(projectId,c);
+ f.manager.modelCatalog=async()=>[{selector:'p/next',provider:'p',id:'next'}];
+ const options=()=>f.manager.invoke('managed.model.options',{projectId,target});
+ const save={projectId,target,workRevision:3,expectedRevision:0,requestKey:'next-model-worker',model:'p/next'};
+ const active=await options();
+ assert.equal(active.available,false);
+ assert.equal(active.modelBlock.code,'PI_ACTIVITY_UNKNOWN');
+ await assert.rejects(f.manager.invoke('managed.model.set',{...save,ownerId:'original'}),{code:active.modelBlock.code});
+ assert.equal(await f.host.storage.getLocalRecord(projectId,'managed:model-intent:'+target),null);
+ owner.closed=true;
+ const closed=await options();
+ assert.equal(closed.available,true);
+ assert.equal(closed.ownerAvailable,false);
+ assert.equal(closed.ownerId,null);
+ await assert.rejects(f.manager.invoke('managed.model.set',{...save,ownerId:'original'}),{code:'INTERACTION_STALE'});
+ const saved=await f.manager.invoke('managed.model.set',save);
+ assert.equal(saved.state,'saved');
+ assert.equal((await options()).desired.model,'p/next');
+ assert.equal(c.sessions.get(target),owner);
+ assert.equal(c.store.state.works[0].status,'paused');
+ assert.deepEqual(c.store.state.jobs,[]);
+});
+
 const clock=Date.parse('2026-11-03T12:00:00.000Z');
 const iso=offset=>new Date(clock+offset).toISOString();
 function timedController(target='w'){

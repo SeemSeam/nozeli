@@ -20,7 +20,7 @@ export async function mountProjectTerminal({root,scope,invoke,subscribe}) {
   const toolbar=doc.createElement('header');toolbar.className='project-terminal-toolbar';
   const title=doc.createElement('strong');title.textContent='终端';doc.title='终端';
   const status=doc.createElement('p');status.className='project-terminal-status';status.setAttribute('role','status');status.setAttribute('aria-live','polite');
-  const reconnect=doc.createElement('button');reconnect.type='button';reconnect.dataset.terminalAction='reconnect';reconnect.setAttribute('aria-label','启动终端');
+  const reconnect=doc.createElement('button');reconnect.type='button';
   const viewport=doc.createElement('div');viewport.className='project-terminal-viewport';viewport.setAttribute('aria-label','交互式终端');
   toolbar.append(title,status,reconnect);host.append(toolbar,viewport);root.replaceChildren(host);
   const terminal=new Terminal({documentOverride:terminalDocument(viewport),cursorBlink:!win.matchMedia('(prefers-reduced-motion: reduce)').matches,
@@ -35,9 +35,13 @@ export async function mountProjectTerminal({root,scope,invoke,subscribe}) {
   let lastSize='',attachRequested=false,restartRequested=false;
   const call=async(op,payload={})=>{const response=await invoke(op,payload);if(!response?.ok)throw Object.assign(Error(response?.error?.message||'终端操作失败'),{code:response?.error?.code});return response.value;};
   function paint(next,message){state=next;host.dataset.terminalState=state;host.dataset.instanceId=instanceId||'';status.textContent=message;
-    terminal.options.disableStdin=held||state!=='running';reconnect.hidden=state==='running';reconnect.disabled=held||connecting;
-    setActionButton(reconnect,'reconnect',{label:state==='not-started'?'启动终端':'重新连接',text:''});}
-  function fail(error){if(disposed)return;paint('error',error.message||'终端连接失败，请重新连接。');}
+    terminal.options.disableStdin=held||state!=='running';reconnect.hidden=state==='running'||state==='connecting';reconnect.disabled=held||connecting;
+    if(reconnect.hidden)return;
+    const start=state==='not-started'||state==='exited';
+    reconnect.dataset.terminalAction=start?'start':'reconnect';
+    const label=state==='not-started'?'启动终端':state==='exited'?'启动新 Shell':instanceId?'重新连接终端':'重试连接';
+    setActionButton(reconnect,start?'terminal':'reconnect',{label,text:start?label:''});}
+  function fail(error){if(disposed)return;paint('error',error.message||'终端连接失败，请重试。');}
   const writeOutput=text=>new Promise(resolve=>{if(!text||disposed)return resolve();terminal.write(text,resolve);});
   function schedulePoll(delay=80){clearTimeout(timer);if(!disposed&&instanceId)timer=win.setTimeout(()=>{pollQueue=pollQueue.then(poll).catch(fail);},delay);}
   async function poll(){
@@ -45,12 +49,16 @@ export async function mountProjectTerminal({root,scope,invoke,subscribe}) {
     const id=instanceId,mine=generation;
     try{
       const value=await call('project-terminal.read',{...identity,instanceId:id,afterSeq:lastSeq});
-      if(disposed||mine!==generation||value.instanceId!==id)return;
+      if(disposed||mine!==generation)return;
+      if(value.status==='not-started'){
+        instanceId=null;status.title='';paint('not-started','不会自动执行上次命令。');return;
+      }
+      if(value.instanceId!==id)return;
       if(value.truncated)await writeOutput('\r\n[较早输出已超出终端缓存范围]\r\n');
       for(const chunk of value.frames||[]){if(disposed||mine!==generation)return;if(chunk.seq<=lastSeq)continue;await writeOutput(chunk.data);lastSeq=chunk.seq;}
       if(disposed||mine!==generation)return;
       // An exited process can still have more bounded replay pages to drain.
-      if(value.status==='exited'&&lastSeq>=value.nextSeq){paint('exited',`Shell 已退出${value.exitCode!=null?'（退出码 '+value.exitCode+'）':''}。重新连接将启动新 Shell。`);return;}
+      if(value.status==='exited'&&lastSeq>=value.nextSeq){paint('exited',`Shell 已退出${value.exitCode!=null?'（退出码 '+value.exitCode+'）':''}。`);return;}
       schedulePoll(lastSeq<value.nextSeq?0:doc.hidden?250:80);
     }catch(error){if(mine!==generation||disposed)return;if(error.code==='TERMINAL_INSTANCE_STALE'){void attach(false);return;}fail(error);}
   }
@@ -73,9 +81,11 @@ export async function mountProjectTerminal({root,scope,invoke,subscribe}) {
       if(disposed||mine!==generation)return;
       if(value.instanceId!==instanceId){terminal.reset();lastSeq=0;lastSize='';inputError=null;}
       instanceId=value.instanceId;inputError=null;
-      if(value.status==='not-started'){paint('not-started','终端未启动。点击启动；不会恢复执行上次命令。');return;}
-      paint(value.status,value.status==='running'?'Shell · '+(value.shell?.name||'已连接'):'Shell 已退出。');
-      if(value.cwd)status.title='初始目录：'+value.cwd;
+      status.title=value.cwd?'初始目录：'+value.cwd:'';
+      if(value.status==='not-started'){paint('not-started','不会自动执行上次命令。');return;}
+      // Do not offer a new shell until every page of the old shell has drained.
+      if(value.status==='exited')paint('connecting','正在读取退出前的输出…');
+      else paint(value.status,'');
       scheduleFit();schedulePoll(0);if(value.status==='running'&&doc.hasFocus())terminal.focus();
     }catch(error){fail(error);}
     finally{connecting=false;reconnect.disabled=held;if(attachRequested){const restart=restartRequested;attachRequested=false;restartRequested=false;void attach(restart);}}
@@ -101,8 +111,9 @@ export async function mountProjectTerminal({root,scope,invoke,subscribe}) {
     if(event.type==='keydown'){event.preventDefault();const selection=terminal.getSelection();if(selection)void win.navigator.clipboard.writeText(selection).catch(error=>{status.textContent='复制失败：'+error.message;});}
     return false;
   });
+  viewport.addEventListener('keydown',event=>event.stopPropagation());
   viewport.addEventListener('compositionstart',()=>{composing=true;});viewport.addEventListener('compositionend',()=>{composing=false;});
-  reconnect.onclick=()=>void attach(true);
+  reconnect.onclick=()=>{if(!held&&!connecting&&state!=='running')void attach(state==='not-started'||state==='exited');};
   const unsubscribers=[subscribe('session.flush',async()=>{
     if(composing)return {ok:false,composing:true,error:{code:'COMPOSING',message:'终端输入法组合尚未结束。'}};
     await inputQueue;await resizeQueue;

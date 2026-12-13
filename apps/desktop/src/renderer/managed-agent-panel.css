@@ -43,12 +43,14 @@ body[data-managed-agents=true] #managed-doc{overflow-wrap:anywhere;line-height:1
 .managed-task-reference{border:0;background:transparent;color:var(--muted);font-size:11px;text-align:left;padding:6px 0;white-space:normal;overflow-wrap:anywhere}
 .managed-work-entry [hidden]{display:none!important}
 /* The session surface owns its input layout, independent of legacy chat chrome. */
-#conversation-panel.session-surface{padding:0 clamp(6px,1.2vw,12px) 4px;border:0;overflow:hidden;background:var(--chat-canvas);color:var(--chat-ink)}
+#conversation-panel.session-surface{--conversation-inset:clamp(6px,1.2vw,12px);padding:0 var(--conversation-inset) 4px;border:0;overflow:hidden;background:var(--chat-canvas);color:var(--chat-ink)}
+/* The transcript and composer are inset; workspace chrome spans the pane. */
+#conversation-panel.session-surface>#conversation-head{margin-inline:calc(-1 * var(--conversation-inset))}
 .session-surface #conversation{flex:1 1 auto;min-height:0;max-height:none;padding:0;overflow:auto;scrollbar-gutter:stable both-edges;scrollbar-width:thin}
 .session-surface #managed-input-identity{box-sizing:border-box;width:min(100%,var(--chat-column));margin:12px auto;padding:8px 14px;border-inline-start:2px solid var(--chat-line);color:var(--chat-muted);font:inherit;line-height:1.6;overflow-wrap:anywhere}
 .session-surface #managed-input-identity p{margin:0}
 .session-surface #managed-input-identity textarea{box-sizing:border-box;width:100%;color:var(--chat-ink);background:var(--chat-surface);font:inherit}
-.session-surface #compose-form{flex:0 0 auto;align-self:center;width:min(100%,var(--chat-column));min-height:0;max-height:52%;box-sizing:border-box;margin:0;padding:7px 10px;border:1px solid var(--chat-line);border-radius:10px;background:var(--chat-surface);display:flex;flex-direction:column;gap:3px;overflow:auto}
+.session-surface #compose-form{flex:0 0 auto;align-self:center;width:min(100%,var(--chat-column));min-height:0;max-height:52%;box-sizing:border-box;margin:0;padding:7px 10px;display:flex;flex-direction:column;gap:3px;overflow:auto}
 .session-surface #context-bar{font-family:var(--chrome-font-family,system-ui,sans-serif);font-size:var(--chat-ui-font,13px);font-weight:600;color:var(--chat-link);text-align:center;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .session-surface #composer{flex:0 0 auto;box-sizing:border-box;width:100%;min-height:2.8em;height:2.8em;max-height:min(180px,max(84px,24vh));padding:2px 0;border:0;border-radius:0;background:transparent;color:var(--chat-ink);font:inherit;font-size:var(--conversation-font,14px);line-height:1.4;overflow:auto;resize:none}
 .session-surface #composer::placeholder{color:var(--chat-muted);opacity:1}
@@ -300,8 +302,9 @@ body[data-managed-history=true] #send-message{display:none!important}
 @container (max-width:479px){.managed-attention-header h2{font-size:15px}.managed-attention-names,.managed-attention-dialogue [data-attention-status]{font-size:11px}}
 @container (max-width:300px){.managed-attention-actions .ui-action{flex:1 1 100%;width:100%}}
 /* Permission decisions belong to the existing conversation, not a report. */
-[data-conversation-permission]{width:100%;max-width:var(--chat-column,860px);min-width:0;margin:12px auto;box-sizing:border-box;border:1px solid var(--line);border-radius:8px;background:var(--paper);font-family:var(--chrome-font-family);font-size:var(--chrome-font-size,13px);color:var(--ink)}
-[data-conversation-permission] .managed-attention-dialogue{padding:12px}
+:is([data-conversation-permission],.managed-frontdesk-clarification){width:100%;max-width:var(--chat-column,860px);min-width:0;margin:12px auto;box-sizing:border-box;border:1px solid var(--line);border-radius:8px;background:var(--paper);font-family:var(--chrome-font-family);font-size:var(--chrome-font-size,13px);color:var(--ink)}
+:is([data-conversation-permission],.managed-frontdesk-clarification) .managed-attention-dialogue{padding:12px}
+.managed-chat-waiting>p{margin:0 0 4px}
 [data-conversation-permission] [data-attention-permission-detail]{margin:6px 0}
 [data-conversation-permission] [data-attention-permission-detail] h3{display:inline;font:inherit;font-weight:600;margin:0 8px 0 0}
 [data-conversation-permission] [data-attention-permission-detail] p{display:inline;margin:0;white-space:pre-wrap}

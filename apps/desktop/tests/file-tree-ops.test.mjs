@@ -18,6 +18,24 @@ async function fixture(t) {
   const ops=new FileTreeOps(host,{trash:p=>fs.rename(p,path.join(root,'trash',path.basename(p)))});
   return {root:project.root,host,project,ops,run:input=>ops.run({projectId:project.id,...input}),store:new FileTags({storage:host.storage,projectId:project.id,root:project.root})};
 }
+test('owner write permission preserves other bits and rejects stale or linked files', {skip:process.platform==='win32'},async t=>{
+  const f=await fixture(t),relPath='plain.txt',target=path.join(f.root,relPath);
+  const request={projectId:f.project.id,relPath};
+  const permissions=(change={})=>f.ops.permissions({...request,...change},()=>{});
+  await fs.writeFile(target,'keep contents');
+  await fs.chmod(target,0o454);
+  const initial=await permissions();assert.equal(initial.ownerWritable,false);
+  await permissions({ownerWritable:true,expectedVersion:initial.version});
+  assert.equal((await fs.stat(target)).mode&0o777,0o654);
+  await assert.rejects(permissions({ownerWritable:false,expectedVersion:initial.version}),/已变化/);
+  assert.equal((await fs.stat(target)).mode&0o777,0o654);
+  assert.equal(await fs.readFile(target,'utf8'),'keep contents');
+  await fs.symlink(relPath,path.join(f.root,'link.txt'));
+  await assert.rejects(permissions({relPath:'link.txt'}),/符号链接/);
+  await assert.rejects(permissions({relPath:'../profile'}),/路径无效/);
+  await fs.link(target,path.join(f.root,'hard.txt'));
+  await assert.rejects(permissions(),/硬链接/);
+});
 test('file operations copy/cut/rename/create/trash and no-overwrite',async t=>{
   const f=await fixture(t);await f.run({action:'createFolder',target:'',name:'目录'});
   await f.run({action:'createFile',target:'目录',name:'文件.txt'});await fs.writeFile(path.join(f.root,'目录/文件.txt'),'内容');

@@ -308,7 +308,10 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
   for(const agent of state?.agents??[]){
    for(const question of agent.interactions??[]){
     const payload={...(question.question??question),capability:question.capability},permission=payload.method==='approve';
-    facts.push({key:agent.ownerId+':'+question.id,target:agent.target,workId:state.works?.some(w=>w.id===agent.target)?agent.target:undefined,title:(permission?'高危操作授权 · ':'后台核对 · ')+question.title,text:[question.title,question.detail,permission?'请核对具体对象、效果与风险后决定；查看不构成授权。':'原问题与会话已保留，由后台核对已有材料；缺少可靠信息时保持中性受阻，不编造答案或重放。'].filter(Boolean).join('\n'),destination:{kind:'conversation',target:agent.target,ownerId:agent.ownerId,threadId:agent.threadId,interactionId:question.id,question:payload}});
+    const clarification=agent.target==='frontdesk'&&payload.method==='askDialog';
+    const label=permission?'高危操作授权':clarification?'前台待回答':'后台核对';
+    const explanation=permission?'请核对具体对象、效果与风险后决定；查看不构成授权。':clarification?'可以在前台对话回答或跳过本次澄清。':'原问题与会话已保留，由后台核对已有材料；缺少可靠信息时保持中性受阻，不编造答案或重放。';
+    facts.push({key:agent.ownerId+':'+question.id,target:agent.target,workId:state.works?.some(w=>w.id===agent.target)?agent.target:undefined,title:label+' · '+question.title,text:[question.title,question.detail,explanation].filter(Boolean).join('\n'),destination:{kind:'conversation',target:agent.target,ownerId:agent.ownerId,threadId:agent.threadId,interactionId:question.id,question:payload}});
    }
   }
   const liveOwners=new Set((state?.agents??[]).filter(a=>!a.closed).map(a=>a.ownerId));
@@ -1165,11 +1168,68 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
   }
   return index.page({cursor:p.cursor,limit:p.limit??100,workId:p.workId,sourceJobId:p.sourceJobId});
  }
- async changesQuery(id,action,p){
-  if(typeof p.changeSetId!=='string')throw new HostError('INVALID_PAYLOAD','冻结差异身份无效');
-  const {state,changes}=await this.projectionSource(id),receipt=state.receipts?.find(r=>r.changeSetId===p.changeSetId);
+ async changesReceipt(id,changeSetId){
+  if(typeof changeSetId!=='string')throw new HostError('INVALID_PAYLOAD','冻结差异身份无效');
+  const {state,changes}=await this.projectionSource(id),receipt=state.receipts?.find(r=>r.changeSetId===changeSetId);
   if(!receipt)throw new HostError('CHANGES_BINDING','当前项目不存在此冻结结果');
   const expectedBinding={projectId:id,workId:receipt.workId,revision:receipt.revision,jobId:receipt.sourceJobId,receiptId:receipt.id};
+  return {changes,expectedBinding};
+ }
+ async frozenComparison(id, target, baseline) {
+  const {state,changes}=await this.projectionSource(id);
+  const selected=state.receipts?.find(row=>row.kind==='result'&&row.changeSetId===target.changeSetId);
+  if(!selected)throw new HostError('CHANGES_BINDING','当前成果没有冻结归档。');
+  const binding=row=>({projectId:id,workId:row.workId,revision:row.revision,jobId:row.sourceJobId,receiptId:row.id});
+  const record=await changes.record(target.changeSetId,binding(selected));
+  const file=record.files.find(row=>row.fileId===target.fileId);
+  if(!file)throw new HostError('CHANGES_BINDING','当前成果没有此冻结文件。');
+  const order=(a,b)=>a.revision-b.revision||String(a.at).localeCompare(String(b.at));
+  const earlier=state.receipts.filter(row=>row.kind==='result'&&row.changeSetId&&row.workId===selected.workId&&order(row,selected)<0).sort(order);
+  const current={id:'current',label:'本轮输入',changeSetId:target.changeSetId,fileId:target.fileId,side:'before',expectedBinding:binding(selected)};
+  const choices=[current];
+  let initialCommit;
+  const basePath=file.oldPath||file.path;
+  for(const [index,row] of earlier.entries()){
+   const archive=await changes.record(row.changeSetId,binding(row)).catch(error=>{
+    if(error.code==='CHANGES_UNAVAILABLE')return null;
+    throw error;
+   });
+   if(index===0)initialCommit=archive?.binding.inputCommit;
+   if(!archive)continue;
+   if(initialCommit&&initialCommit!==record.binding.inputCommit&&archive.binding.inputCommit===initialCommit&&!choices.some(choice=>choice.id==='initial')){
+    const match=archive.files.find(entry=>(entry.oldPath||entry.path)===basePath&&entry.before&&entry.availability==='available');
+    if(match)choices.unshift({id:'initial',label:'初始输入',changeSetId:row.changeSetId,fileId:match.fileId,side:'before',expectedBinding:binding(row)});
+   }
+   const match=archive.files.find(entry=>entry.path===basePath&&entry.after&&entry.availability==='available'&&entry.status!=='C');
+   if(match)choices.push({id:row.changeSetId,label:`报告 V${row.revision} · ${archive.binding.candidateCommit.slice(0,7)}`,changeSetId:row.changeSetId,fileId:match.fileId,side:'after',expectedBinding:binding(row)});
+  }
+  if(!earlier.length||initialCommit===record.binding.inputCommit)current.label='初始输入';
+  const choice=baseline===undefined?choices[0]:choices.find(entry=>entry.id===baseline);
+  if(!choice)throw new HostError('CHANGES_BINDING','所选基线已不可用。');
+  return {changes,choice,current,choices:choices.map(({id,label})=>({id,label}))};
+ }
+ async frozenComparisonText(id,target,baseline){
+  const {changes,choice,current,choices}=await this.frozenComparison(id,target,baseline);
+  const value=await changes.read(current);
+  if(choice!==current&&value.availability==='available'){
+   const other=await changes.read(choice);
+   if(other.availability!=='available'||!other[choice.side])throw new HostError('CHANGES_UNAVAILABLE','所选基线正文不可用。');
+   value.before=other[choice.side];
+   value.file={...value.file,before:value.before};
+  }
+  const {repo,commonDir,...binding}=value.binding;
+  return {...value,binding,baseline:{id:choice.id,label:choice.label,changeSetId:choice.changeSetId,fileId:choice.fileId},choices};
+ }
+ async frozenTexInputs(id,{changeSetId,fileId,baseline}={}){
+  if(baseline===undefined){
+   const {changes,expectedBinding}=await this.changesReceipt(id,changeSetId);
+   return changes.frozenTexInputs({changeSetId,fileId,expectedBinding});
+  }
+  const {changes,choice,current}=await this.frozenComparison(id,{changeSetId,fileId},baseline);
+  return changes.frozenTexInputs(current,choice===current?undefined:choice);
+ }
+ async changesQuery(id,action,p){
+  const {changes,expectedBinding}=await this.changesReceipt(id,p.changeSetId);
   const result=await (action==='changes.list'?changes.list({changeSetId:p.changeSetId,offset:p.offset,limit:p.limit,expectedBinding}):changes.read({changeSetId:p.changeSetId,fileId:p.fileId,maxBytes:p.maxBytes,maxLines:p.maxLines,expectedBinding}));
   const {repo,commonDir,...binding}=result.binding;return {...result,binding};
  }
@@ -1289,7 +1349,7 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
   allowed['artifact.list']=['projectId','objectId'];
   allowed['versions.diff']=['projectId','commit','relPath'];
   allowed['versions.restore']=['projectId','commit','relPaths','preps','operationId'];
-  allowed['recovery.resolve']=['projectId','todoId','workId','revision','sourceJob','requestKey'];
+  allowed['recovery.resolve']=['projectId','todoId','workId','revision','sourceJob','requestKey','confirmEffects'];
   allowed['git.retry']=['projectId','todoId','workId','revision','sourceJob','requestKey'];
   allowed['message.task']=['projectId','messageId','text','requestKey'];
   allowed['history.list']=['projectId','version','offset','limit'];
@@ -1318,6 +1378,7 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
   allowed['chat.read']=['projectId'];
   allowed['chat.retract']=['projectId','queueId'];
   allowed['chat.dispatch']=['projectId'];
+  allowed['chat.clarification']=['projectId','ownerId','interactionId'];
   allowed['work.chat.read']=['projectId','workId','cursor','limit'];
   allowed['work.chat.send']=['projectId','workId','revision','requestKey','text','lane'];
   allowed['work.chat.send'].push('importedSkill');
@@ -1462,6 +1523,7 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
     if(command==='read')await this.host.requireRegisteredProject(p.projectId);else await this.host.requireProject(p.projectId);
     const c=this.controllers.get(p.projectId)??await this.loadLocal(p.projectId,work?p.workId:undefined);
     if(command==='read')return work?c.workChatRead(p):c.frontdeskChatRead();
+    if(command==='clarification')return c.skipFrontdeskClarification(p.ownerId,p.interactionId);
     if(command==='send')return c.workChatSend(p);
     return c.chatControl(p,{work,dispatch:command==='dispatch'});
   }

@@ -28,6 +28,7 @@ await build({
     import {mountTaskWorkspace} from './src/renderer/task-workspace.mjs';
     import {createSessionStore,sessionMessages} from './src/renderer/session-store.mjs';
     import {mountManagedReview} from './src/renderer/managed-review.mjs';
+    import './src/renderer/managed-review.css';
     import './src/renderer/styles.css';
     import './src/renderer/conversation-rendering.css';
     import './src/renderer/file-icons.css';
@@ -67,11 +68,11 @@ await build({
         if(op==='workspace.reviewDiscussion.readingState.read'){if(++fixture.reads===1)return {ok:false,error:{message:'TEMPORARY_READING_READ_FAILURE'}};return {ok:true,value:{state:structuredClone(fixture.state)}};}
         if(op==='workspace.reviewDiscussion.readingState.write'){if(fixture.failWrite)return {ok:false,error:{message:'TEMPORARY_READING_WRITE_FAILURE'}};if(args.expectedRevision!==fixture.state.revision)return {ok:true,value:{conflict:true,current:fixture.state}};fixture.writes.push(structuredClone(args));fixture.state={schema:1,revision:fixture.state.revision+1,disclosures:structuredClone(args.disclosures)};return {ok:true,value:{revision:fixture.state.revision}};}
         if(op==='managed.review.instruction.read')return {ok:true,value:{text:'UNSENT_READING_RECOVERY_DRAFT',revision:1}};
-        if(op==='managed.review.read')return {ok:true,value:{files:[],revision:1,publicationNumber:1,status:'review',reviewVersion:'review-v1',capabilities:{reasons:[]}}};
-        if(op==='managed.review.discussion.read')return {ok:true,value:{canSend:false,reasons:[],taskFrame:{version:1,entries:[],deltas:[]},taskState:{works:[{id:'reading-work',sourceJob:'reading-intake',name:'Reading recovery',status:'review',revision:1}],jobs:[{id:'reading-intake',type:'intake',target:'orchestrator',status:'completed'}],receipts:[]}}};
+        if(op==='managed.review.read')return {ok:true,value:{files:[],revision:1,publicationNumber:2,status:'review',reviewVersion:'review-v1',stale:{code:'RUNNING'},capabilities:{canAccept:false,reasons:[{code:'RUNNING',message:'工作正在执行；请等回合结束后再审校或决定'},{code:'WORK_BUSY',message:'此工作有待执行的输入；请等待当前回合结算'},{code:'DISCUSSION_ACTIVE',message:'报告讨论进行中；请等本轮讨论结束后再决定'}]}}};
+        if(op==='managed.review.discussion.read')return {ok:true,value:{canSend:true,queued:1,revision:1,queueItems:[{id:'unbound-before-report',text:'继续核对初稿',lane:'next',bindingStale:true}],reasons:[],taskFrame:{version:1,entries:[],deltas:[]},taskState:{works:[{id:'reading-work',sourceJob:'reading-intake',name:'Reading recovery',status:'review',revision:1}],jobs:[{id:'reading-intake',type:'intake',target:'orchestrator',status:'completed'}],receipts:[]}}};
         throw Error('Unexpected review recovery IPC: '+op);
       };
-      fixture.surface=mountManagedReview(host,{invoke,projectId:'project-reading-recovery',workId:'reading-work',objectId:'reading-report',discussionHost:true});
+      fixture.surface=mountManagedReview(host,{invoke,projectId:'project-reading-recovery',workId:'reading-work',objectId:'reading-report',discussionHost:true,workMode:true});
       try{await fixture.surface.ready;}catch(error){if(error.message!=='TEMPORARY_READING_READ_FAILURE')throw error;fixture.initialError=error.message;}
       fixture.surface.root.hidden=false;host.querySelector('.managed-review-discussion').hidden=false;
     };
@@ -216,6 +217,33 @@ try {
   assert.equal(await page.$$eval('.session-message',nodes=>nodes.length),2,'host failure detail belongs to the original task, not a second reply bubble');
   assert.equal(await page.$eval('[data-message="host-failure"]>header strong',node=>node.textContent),'Nozeli','program failure never impersonates the model');
   assert.equal(await page.$eval('[data-message="host-failure"]',node=>node.textContent.includes('HOST_FAILURE_VISIBLE')),true);
+  await page.evaluate(()=>{
+    const c=window.consumer;
+    c.store.reset('project-consumer');
+    c.state.jobs=[{id:'front-handoff',target:'frontdesk',type:'front',status:'running'}];
+    c.render();
+    c.store.apply('project-consumer',{version:1,entries:[{id:'handoff-retry-error',target:'frontdesk',speaker:'agent',source:'native',jobId:'front-handoff',sequence:1,text:'',reasoning:'Interrupted inference',failed:true,status:'failed',durable:true}],deltas:[]});
+  });
+  await page.waitForSelector('[data-message="handoff-retry-error"] [data-execution-state="thinking"]');
+  assert.equal(await page.$('[data-reply-state="failed"]'),null);
+  await page.evaluate(()=>{
+    const c=window.consumer;
+    Object.assign(c.state.jobs[0],{status:'completed',completion:'user-transfer'});
+    c.state.jobs.push({id:'handoff-intake',target:'orchestrator',type:'intake',status:'transferring',transfer:{status:'waiting',sourceJobIds:['front-handoff']}});
+    c.render();
+  });
+  await page.waitForFunction(()=>document.querySelector('[data-execution-state="waiting"]')?.textContent==='正在转交后台');
+  await page.evaluate(()=>{
+    const c=window.consumer;
+    Object.assign(c.state.jobs[1],{status:'queued',transfer:{status:'settled',sourceJobIds:['front-handoff']}});
+    c.render();
+    c.store.apply('project-consumer',{version:1,entries:[{id:'handoff-late-error',target:'frontdesk',speaker:'agent',source:'native',jobId:'front-handoff',sequence:2,text:'',reasoning:'Late native record',failed:true,status:'failed',durable:true}],deltas:[]});
+  });
+  await page.waitForFunction(()=>document.querySelector('[data-execution-state="completed"]')?.textContent==='已转交后台');
+  assert.equal(await page.$('[data-reply-state="failed"]'),null);
+  await page.click('.session-message>.session-tool>summary');
+  await page.waitForSelector('[data-process-entry="handoff-late-error"]', {visible:true});
+  assert.deepEqual(await page.$$eval('[data-process-entry]',nodes=>nodes.map(node=>node.dataset.processEntry)),['handoff-retry-error','handoff-late-error']);
   await page.evaluate(()=>{const c=window.consumer;c.store.reset('project-consumer');c.state.jobs=[];c.state.agents=[];});
   await page.evaluate(()=>window.consumer.store.apply('project-consumer',{version:1,entries:[{id:'stream-frontdesk',target:'frontdesk',speaker:'agent',source:'native',sequence:2,jobId:'job-frontdesk',streaming:true,text:'partial stream'}]}));
   await page.waitForSelector('[data-message="stream-frontdesk"]');
@@ -539,6 +567,10 @@ try {
   assert.equal(await page.evaluate(()=>__reviewReadingFixture.state.disclosures['concurrent-other-round']),true,'retry merges dirty keys into current revision rather than overwriting unrelated persisted choices');
   assert.equal(await page.evaluate(()=>__reviewReadingFixture.state.disclosures['preserved-old-round']),false);
   assert.equal(await page.$eval('#review-reading-recovery [data-review-instruction]',node=>node.value),'UNSENT_READING_RECOVERY_DRAFT');
+  assert.match(await page.$eval('#review-reading-recovery [data-queue-id="unbound-before-report"]',node=>node.parentElement.textContent),/待重新确认.*继续核对初稿/);
+  await page.evaluate(()=>__reviewReadingFixture.surface.refresh());
+  assert.equal(await page.$eval('#review-reading-recovery [data-review-warning]',node=>node.getClientRects().length),0,'background review constraints do not render a warning block');
+  assert.equal(await page.$eval('#review-reading-recovery .managed-review-heading',node=>!!node.getClientRects().length),false);
   await page.evaluate(()=>__reviewReadingFixture.surface.destroy());
   await page.evaluate(()=>window.consumer.destroy());
   console.log('Session timeline React/Electron consumer contracts passed');

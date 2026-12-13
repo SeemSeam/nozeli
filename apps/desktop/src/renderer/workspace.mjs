@@ -12,28 +12,31 @@ const clamp = (n, min, max) => Math.min(Math.max(n, min), max);
 const defaults = () => ({ filesCollapsed: false, drawerFilesOpen:false, fontSize: 14, conversationFontSize:14, readingWidth:72, split: 50, draft: '', noteOffsets: {}, noteDrafts: [], retainedNoteDrafts: [], confirmationSkips: {} });
 
 // The same composer node survives every layout change. All persisted state is project-scoped.
-export function mountWorkspace({ save, saveProjectSettings, openProject, addNote, send }) {
+export function mountWorkspace({ save, saveProjectSettings, openProject, addNote, send, canCloseDocumentSilently }) {
   mountDocumentHeader();
   for(const id of ['composer','code-jump']){const node=$(id);if(node)node.title=menuShortcut(node.title);}
   const shortcuts=document.querySelector('#settings-general > .settings-hint:last-child');
   if(shortcuts)shortcuts.textContent=menuShortcut(shortcuts.textContent);
   const ownsConversation=window.__workspaceScope?.role==='surface'&&window.__workspaceScope.kind==='conversation';
+  const ownsDrawers = !window.__workspaceScope || window.__workspaceScope.role === 'shell';
   let state = defaults(), toastTimer;
   const sidebarVisit=createSidebarVisit();
   const toggleSidebar=$('toggle-sidebar');
   mountSidebarLayout(document);
   const confirmation = mountActionConfirmation({
+    canCloseDocumentSilently,
+    hasNoteEdits(annotationId) {
+      const projectId = window.__workspaceScope?.projectId;
+      return !projectId || overflowEdits.has(editKey(projectId, annotationId)) ||
+        state.noteDrafts.some(draft => draft.projectId === projectId && draft.annotationId === annotationId);
+    },
     scope: () => state,
     preferences: () => state.confirmationSkips,
     async setPreferences(value) {
-      const current = state, previous = current.confirmationSkips;
-      current.confirmationSkips = value;
-      try {
-        const projectId=window.__workspaceScope?.projectId;
-        const result=await window.nozeli.invoke('workspace.settings',{projectId,workspace:{confirmationSkips:value}});
-        if (result?.ok === false) current.confirmationSkips = previous;
-        return result;
-      } catch (error) { current.confirmationSkips = previous; throw error; }
+      const current = state, projectId = window.__workspaceScope?.projectId;
+      const result = await window.nozeli.invoke('workspace.settings',{projectId,workspace:{confirmationSkips:value}});
+      if (result.ok && current === state) current.confirmationSkips = value;
+      return result;
     },
     toast,
   });
@@ -99,12 +102,6 @@ export function mountWorkspace({ save, saveProjectSettings, openProject, addNote
     });
   }
   function changed() { render(); save(); }
-  function markDraftSaved() {
-    const status = $('compose-status');
-    if (status.dataset.draftSaving !== 'true') return;
-    delete status.dataset.draftSaving;
-    status.textContent = $('composer').value ? '本地草稿已保存 · 未发送' : '未发送';
-  }
   function toast(message) { $('toast').textContent = message; $('toast').hidden = false; clearTimeout(toastTimer); toastTimer = setTimeout(() => { $('toast').hidden = true; }, 4000); }
   $('file-toggle').addEventListener('click', () => {if(innerWidth<=1000)state.drawerFilesOpen=!state.drawerFilesOpen;else state.filesCollapsed = !state.filesCollapsed; changed(); });
   document.addEventListener('nozeli-reveal-work-sidebar',()=>{sidebarVisit.set(true);changed();});
@@ -116,7 +113,7 @@ export function mountWorkspace({ save, saveProjectSettings, openProject, addNote
   });
   toggleSidebar.addEventListener('click',()=>{sidebarVisit.set(!sidebarVisit.open);changed();});
   if(ownsConversation){
-    $('composer').addEventListener('input', () => { fitComposer(); state.draft = $('composer').value; $('compose-status').dataset.draftSaving = 'true'; $('compose-status').textContent = '正在保存本地草稿…'; save(); });
+    $('composer').addEventListener('input', () => { fitComposer(); state.draft = $('composer').value; save(); });
     $('compose-form').addEventListener('submit', event => { event.preventDefault(); if (send) send(); else toast('AI 尚未接通，草稿保留在本机，未发送。'); });
   }
   for (const id of ['open-folder', 'welcome-open']) $(id).addEventListener('click', openProject);
@@ -147,7 +144,7 @@ export function mountWorkspace({ save, saveProjectSettings, openProject, addNote
   async function toggleFocus(enabled = !$('app').classList.contains('focus-mode')) {
     if ((focusTransition && enabled) || modalOpen()) return;
     focusTransition = true;
-    if (enabled) window.__setProjectView?.('reading');
+    // Zen changes layout only; do not activate another view or move its cursor.
     focusMode(enabled);
     try {
       if (enabled && !document.fullscreenElement) {
@@ -161,7 +158,7 @@ export function mountWorkspace({ save, saveProjectSettings, openProject, addNote
   }
   window.nozeli.subscribe('menu.action', action => { if(action === 'focus') void toggleFocus(); if(action === 'open-project') openProject(); if(action === 'settings') $('open-settings').click(); });
   document.addEventListener('keydown', event => {
-    if(event.key === 'F11' && event.shiftKey && (event.ctrlKey || event.metaKey)) {
+    if(!event.isComposing && !event.defaultPrevented && event.key === 'F11' && event.shiftKey && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
       if (!event.repeat) void toggleFocus();
     }
@@ -173,7 +170,7 @@ export function mountWorkspace({ save, saveProjectSettings, openProject, addNote
     if (!document.fullscreenElement && projectSettings.focusMode && !focusTransition && !modalOpen()) focusMode(false);
   });
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || event.defaultPrevented || modalEscapes.has(event) || modalOpen()) return;
+    if (event.key !== 'Escape' || event.isComposing || event.defaultPrevented || modalEscapes.has(event) || modalOpen()) return;
     // Leave native dialogs and popovers first; only an unclaimed Escape exits Zen.
     if (!$('selection-menu').hidden) { $('selection-menu').hidden = true; return; }
     if(projectTodoTrigger&&sidebarVisit.open&&!$('app').classList.contains('focus-mode')){
@@ -202,14 +199,16 @@ export function mountWorkspace({ save, saveProjectSettings, openProject, addNote
   mountPanelSplitters({ state:()=>state, render, save });
   window.addEventListener('resize', () => { render(); fitComposer(); });
   document.addEventListener('pointerdown',event=>{
-    if(innerWidth>1000)return;
+    if(!ownsDrawers || innerWidth>1000)return;
     let touched=false;
-    if(state.drawerFilesOpen && !event.target.closest('#files,#file-tree-dialog,#file-label-dialog,#file-tree-menu')){state.drawerFilesOpen=false;touched=true;}
+    if(state.drawerFilesOpen && !event.target.closest('#files,#file-tree-dialog,#file-label-dialog,#file-tree-menu,#project-search-options,#quick-open')){state.drawerFilesOpen=false;touched=true;}
     if(sidebarVisit.open && !event.target.closest('#side')){sidebarVisit.set(false);touched=true;}
     if(touched)changed();
   });
-  document.addEventListener('keydown',event=>{if(event.key==='Escape' && innerWidth<=1000 && (state.drawerFilesOpen || sidebarVisit.open)){state.drawerFilesOpen=false;sidebarVisit.set(false);changed();}});
-  render();
+  document.addEventListener('keydown',event=>{
+    if(!ownsDrawers || event.key!=='Escape' || event.defaultPrevented || event.isComposing || modalEscapes.has(event) || modalOpen())return;
+    if(innerWidth<=1000 && (state.drawerFilesOpen || sidebarVisit.open)){state.drawerFilesOpen=false;sidebarVisit.set(false);changed();}
+  });
   function noteKey(draft) { return [draft.projectId, draft.annotationId || '', draft.relPath, draft.materialDigest, JSON.stringify(draft.anchor ?? null)].join('\0'); }
   render();
   let projectSettings = { focusMode: false };
@@ -236,6 +235,7 @@ export function mountWorkspace({ save, saveProjectSettings, openProject, addNote
     },
     revealContent() { controls.close(); }, legacyTagView: id => Object.hasOwn(state.noteOffsets || {}, id) ? {noteOffset:state.noteOffsets[id]} : null, remapFiles(from, to) { state.noteDrafts = (state.noteDrafts || []).map(d => d.relPath === from || d.relPath.startsWith(from + '/') ? { ...d, relPath: to + d.relPath.slice(from.length) } : d); }, snapshot: () => {const {sideCollapsed,drawerSideOpen,...persisted}=state;return {...persisted,draft:$('composer').value,noteDrafts:state.noteDrafts||[],retainedNoteDrafts:state.retainedNoteDrafts||[]};},
     restore(value, settings) {
+      confirmation.dismiss();
       conversationFont.close();
       sidebarVisit.enter(window.__workspaceScope?.projectId||null);
       const initial = defaults();
@@ -249,11 +249,10 @@ export function mountWorkspace({ save, saveProjectSettings, openProject, addNote
       state.conversationFontSize=Number.isFinite(state.conversationFontSize)?clamp(state.conversationFontSize,11,24):14;
       projectSettings = { focusMode: settings?.focusMode === true };
       if(ownsConversation)$('composer').value = state.draft || '';
-      $('compose-status').textContent = state.draft ? '本地草稿 · 未发送' : '未发送';
+      $('compose-status').textContent = '';
       applyFocusMode(projectSettings.focusMode);
       window.__setProjectView?.(state.projectView || 'reading'); render();
     },
-    saved() { markDraftSaved(); },
     rememberNote(draft) { if (!draft) return; const key = noteKey(draft); state.noteDrafts = (state.noteDrafts || []).filter(item => noteKey(item) !== key); if (draft.text || draft.drawing?.strokes?.length) state.noteDrafts.push({ ...draft, updatedAt: Date.now() }); },
     noteFor(projectId, relPath, materialDigest, anchor) { return (state.noteDrafts || []).filter(item => !item.annotationId && item.projectId === projectId && item.relPath === relPath && item.materialDigest === materialDigest && (item.text || item.drawing?.strokes?.length) && item.recovery !== 'pending' && (!anchor || JSON.stringify(item.anchor)===JSON.stringify(anchor))).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))[0] || null; }
   }

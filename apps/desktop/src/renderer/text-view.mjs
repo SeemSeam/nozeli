@@ -74,16 +74,25 @@ export function mountText({ parent, relPath, text, marks = [], tags = [], onChan
   parent.hidden = false;
   const language = /\.(md|markdown)$/i.test(relPath) ? markdown() : codeExtensions(relPath);
   class NoteWidget extends WidgetType {
-    constructor(note, transient = false) { super(); this.note = note; this.transient = transient; this.content = tagProjectionContent(note); }
-    updateDOM(dom) {
+    constructor(note, transient, span) { super(); this.note = note; this.transient = transient; this.content = tagProjectionContent(note);this.span=span; }
+    bindBounds(dom,editor){
+      const [start,end]=this.span;
+      dom.quoteBounds=()=>{
+        const first=editor.coordsAtPos(start),last=editor.coordsAtPos(end,-1);
+        return first&&{top:first.top,bottom:last?.bottom??first.bottom};
+      };
+    }
+    updateDOM(dom,editor) {
       if (this.transient !== dom._transientTag) return false;
       if(this.content!==dom._tagContent){if(!this.transient||!dom.updateConversation?.(this.note))return false;dom._tagContent=this.content;}
       dom.updateAnchor?.(this.note.anchor);
+      this.bindBounds(dom,editor);
       return true;
     }
-    toDOM() {
+    toDOM(editor) {
       const dom = this.transient ? makeAnchorTag(this.note, tagActions) : makeNoteTag(this.note,noteActions);
       dom._transientTag = this.transient; dom._tagContent = this.content;
+      this.bindBounds(dom,editor);
       return dom;
     }
     ignoreEvent() { return true; }
@@ -102,7 +111,7 @@ export function mountText({ parent, relPath, text, marks = [], tags = [], onChan
       if(resolution)resolution.advisory=anchorAdvisory(resolution,source.anchorKind||source.kind);
       const item=source?{...source,resolution,anchorDrift:anchor.drifted||source.anchorDrift||mark.locationStatus==='estimated'||mark.contentStatus==='modified'}:null;
       const decorations = anchor.mark ? [Decoration.mark({ class: mark.tag ? `text-tag-${mark.tag.status === 'followup' ? 'followup' : mark.tag.kind}` : 'text-note' }).range(anchor.mark[0], anchor.mark[1])] : [];
-      if (item) decorations.push(Decoration.widget({ widget: new NoteWidget(item, Boolean(mark.tag)), side: -1 }).range(anchor.start));
+      if (item) decorations.push(Decoration.widget({ widget: new NoteWidget(item, Boolean(mark.tag),anchor.mark||[anchor.start,anchor.start]), side: -1 }).range(anchor.start));
       return decorations;
     }), true) : Decoration.none;
   }
@@ -209,6 +218,11 @@ export function mountText({ parent, relPath, text, marks = [], tags = [], onChan
   };
   view.dom.addEventListener('keydown', keydown, true);
   view.adapter = codeMirrorAdapter(view, { readOnly });
+  view.adapter.restoreReadingOffset = (offset, inset) => view.dispatch({
+    effects:EditorView.scrollIntoView(offset, {y:'start', yMargin:inset}),
+  });
+  view.adapter.revealAnnotation = view.adapter.restoreReadingOffset;
+  view.adapter.textLength = () => view.state.doc.length;
   const setAdapterReadOnly=view.adapter.setReadOnly;
   view.adapter.setReadOnly=value=>{readOnly=Boolean(value);setAdapterReadOnly(readOnly);view.dispatch({effects:permission.reconfigure([EditorState.readOnly.of(readOnly),EditorView.editable.of(!readOnly)])});};
   view.adapter.setAuthorship=(value,{visible=true,onOpen=()=>{}}={})=>{openChange=onOpen;view.dispatch({effects:authorship.set.of({authorship:value,visible})});};

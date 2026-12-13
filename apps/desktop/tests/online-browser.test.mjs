@@ -29,6 +29,7 @@ function harness() {
       wc.isLoading = () => !!wc.loading;
       wc.setWindowOpenHandler = fn => wc.popup = fn;
       wc.loadURL = async url => { wc.loading = true; wc.requested = url; };
+      wc.on('did-stop-loading',()=>{wc.loading=false;});
       wc.navigationHistory = {canGoBack:() => true, canGoForward:() => false, goBack:() => wc.back = true, goForward:() => wc.forward = true};
       wc.reload = () => wc.reloaded = true; wc.stop = () => wc.loading = false;
       wc.close = options => {
@@ -194,6 +195,7 @@ test('native website discussion binds committed URL and rejects forged tokens an
   wc.getURL=()=>h.manager.slots.values().next().value.url;
   wc.emit('context-menu',{},{});assert.equal(menu,undefined);
   wc.emit('did-navigate',{},'https://example.org/a');
+  wc.emit('did-stop-loading');
   wc.emit('context-menu',{},{isEditable:true,inputFieldType:'password',selectionText:'secret'});menu[0].click();
   const binding=h.events.at(-1).value.discussionOpen;
   assert.equal(binding.url,'https://example.org/a');assert.equal(requests.length,0);
@@ -227,4 +229,26 @@ test('same-page refresh and exact URL return reuse binding without admitting in-
   commit(binding.url);await send();assert.equal(requests.length,2);assert.equal(requests[1].url,binding.url);
   wc.executeJavaScriptInIsolatedWorld=async()=>{commit(binding.url);return {url:binding.url,title:'Old',text:'stale capture'};};
   await assert.rejects(send(),/导航/);assert.equal(requests.length,2);
+});
+
+test('web tasks and questions require loaded, nonempty page text containing the original selection',async()=>{
+  const h=harness(),requests=[];let menu;
+  h.manager.Menu={buildFromTemplate(items){menu=items;return {popup(){}};}};
+  h.manager.discussion=async(_,request)=>requests.push(request);
+  h.manager.open(h.scope,h.payload);const wc=h.views[0].webContents,url=h.descriptor.url;
+  wc.getURL=()=>url;wc.emit('did-navigate',{},url);wc.emit('did-stop-loading');
+  wc.emit('context-menu',{},{selectionText:'chosen text'});menu[0].click();
+  const binding=h.events.at(-1).value.discussionOpen;
+  const submit=action=>h.manager.discussionAction(h.scope,{...h.payload,...binding,action,messageId:'web-question-1',text:'question'});
+  let text='  ';wc.executeJavaScriptInIsolatedWorld=async()=>({url,text});
+  await assert.rejects(submit('task'),/正文/);
+  text='x'.repeat(200000)+'chosen text';await assert.rejects(submit('send'),/选区/);
+  text='chosen\ntext';wc.loading=true;await assert.rejects(submit('task'),/加载/);
+  wc.emit('did-stop-loading');wc.emit('did-fail-load',{},-106,'offline',url,true);
+  await assert.rejects(submit('send'),/加载/);assert.deepEqual(requests,[]);
+  wc.emit('did-navigate',{},url);const capture=wc.executeJavaScriptInIsolatedWorld;
+  wc.executeJavaScriptInIsolatedWorld=async()=>null;await assert.rejects(submit('task'),/离线/);
+  assert.deepEqual(requests,[]);wc.executeJavaScriptInIsolatedWorld=capture;
+  await submit('task');
+  assert.equal(requests[0].material.quote,'chosen text');assert.equal(requests[0].material.text,text);
 });

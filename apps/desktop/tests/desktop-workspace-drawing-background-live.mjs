@@ -56,11 +56,12 @@ const reachableSource=sel=>{
   return {ok:!!hit&&(hit===el||el.contains(hit)),sel,hit:hit?String(hit.className||hit.tagName).slice(0,60):null};
 };
 async function assertReachable(label){
-  const results=[];for(const sel of ['.snapshot-card-title','.snapshot-card-text','.snapshot-card-send','.snapshot-card-task'])results.push(await shell.evaluate(reachableSource,sel));
+  const results=[];for(const sel of ['.snapshot-card-title','.snapshot-card-text',doodleSend,'.snapshot-card-task'])results.push(await shell.evaluate(reachableSource,sel));
   const failed=results.filter(r=>!r.ok);
   check('reachable · '+label,failed.length===0,failed.length?failed:results.map(r=>r.sel));
   (report.layout??=[]).push({label,results});
 }
+const doodleSend='.snapshot-card-panel button:is([aria-label="发送讨论"],[aria-label="发送续问"])';
 async function openDoodle(){
   await shell.click('#workspace-drawing');
   await shell.waitForSelector('dialog[aria-label="工作面涂鸦"] .drawing-area',{visible:true});
@@ -70,7 +71,7 @@ async function openDoodle(){
   await shell.click('#snapshot-drawing-finish');
   await shell.waitForSelector('[data-local-window-owner-kind="snapshot"]',{visible:true});
   await shell.waitForSelector('.snapshot-card-task',{visible:true});
-  await shell.waitForSelector('.snapshot-card-send',{visible:true});
+  await shell.waitForSelector(doodleSend,{visible:true});
 }
 try{
   const binary=process.env.NOZELI_TEST_BINARY||createRequire(import.meta.url)('electron');report.binary=binary;
@@ -88,7 +89,7 @@ try{
   await openDoodle();
   check('dual actions rendered: 发送讨论 + 提交后台任务',
     await shell.$eval('.snapshot-card-task',n=>!n.disabled&&!n.hidden)
-    &&await shell.$eval('.snapshot-card-send',n=>n.textContent==='发送讨论'&&!n.hidden));
+    &&await shell.$eval(doodleSend,n=>n.getAttribute('aria-label')==='发送讨论'&&!n.hidden));
   await shell.type('.snapshot-card-text','REFUSED_BEFORE_AGENT');
   await shell.click('.snapshot-card-task');
   await shell.waitForFunction(()=>document.querySelector('.snapshot-card-status')?.textContent.includes('提交失败'));
@@ -159,9 +160,9 @@ try{
     &&await shell.$eval('.snapshot-card-task-receipt',n=>n.closest('details').hidden));
   await shell.screenshot({path:path.join(out,'card-after-submit.png')});report.shots.push('card-after-submit.png');
   // Exercise the actual foreground card and a follow-up as well as background intake.
-  await shell.type('.snapshot-card-text','REAL_FOREGROUND_QUESTION');await shell.click('.snapshot-card-send');
+  await shell.type('.snapshot-card-text','REAL_FOREGROUND_QUESTION');await shell.click(doodleSend);
   await shell.waitForFunction(()=>document.querySelector('.snapshot-card-thread')?.textContent.includes('FRONTDESK_IMAGE_REPLY'),{timeout:90000});
-  await shell.type('.snapshot-card-text','REAL_FOREGROUND_FOLLOWUP');await shell.click('.snapshot-card-send');
+  await shell.type('.snapshot-card-text','REAL_FOREGROUND_FOLLOWUP');await shell.click(doodleSend);
   await shell.waitForFunction(()=>document.querySelector('.snapshot-card-thread')?.textContent.includes('FRONTDESK_FOLLOWUP_REPLY'),{timeout:90000});
   const followupRequest=provider.requests.findLast(request=>(request.messages||[]).some(message=>message.role==='user'&&JSON.stringify(message.content).includes('REAL_FOREGROUND_FOLLOWUP')));
   const currentInput=followupRequest?.messages.find(message=>message.role==='user'&&JSON.stringify(message.content).includes('REAL_FOREGROUND_FOLLOWUP'));
@@ -177,7 +178,7 @@ try{
   await raf(shell);
   const shortWindow=await shell.$eval('[data-local-window-owner-kind="snapshot"]',node=>{const body=node.querySelector('.local-window-body');return {height:node.getBoundingClientRect().height,bodyHeight:body.clientHeight,contentHeight:body.scrollHeight};});
   check('minimum-height discussion keeps a real scroll fallback',shortWindow.height<=102&&shortWindow.contentHeight>shortWindow.bodyHeight,shortWindow);
-  for(const selector of ['.snapshot-card-text','.snapshot-card-send','.snapshot-card-task']){
+  for(const selector of ['.snapshot-card-text',doodleSend,'.snapshot-card-task']){
     await shell.$eval(selector,node=>node.scrollIntoView({block:'center'}));
     check('short discussion action reachable after scroll · '+selector,(await shell.evaluate(reachableSource,selector)).ok);
   }

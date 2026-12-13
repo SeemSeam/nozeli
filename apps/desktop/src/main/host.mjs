@@ -554,10 +554,18 @@ export class DesktopHost {
 
   async registerDirectory(input, options) {
     if(typeof input!=='string'||!path.isAbsolute(input))throw new HostError('NOT_A_DIRECTORY','请选择绝对目录');
-    const project=await this.storage.register(input,options),key='git-init',previous=await this.storage.getRecovery(project.id,key);
-    const operationId=previous?.operationId??randomUUID();
-    await ensureProjectGit(project.root,{operationId,expectedIdentity:project.identity,...(process.platform==='win32'?{ioFactory:createWindowsDesktopProjectGitIO}:{}),journal:{read:()=>this.storage.getRecovery(project.id,key),write:value=>this.storage.putRecovery(project.id,key,value)}});
-    return (await this.open(project.id)).project;
+    const project=await this.storage.register(input,options);
+    // Registration serializes catalog writes only. Keep the Git journal and
+    // initial publication under one writer even while native I/O yields to IPC.
+    return this.storage.withProjectOperation(project.id,()=>this.projectLock(project.id)(async()=>{
+      const current=await this.storage.requireRegistered(project.id);
+      if(current.removed||current.instanceId!==project.instanceId)throw new HostError('PROJECT_RETIRED','项目登记已更换，请重新选择目录。');
+      const key='git-init',previous=await this.storage.getRecovery(project.id,key);
+      const operationId=previous?.operationId??randomUUID();
+      await ensureProjectGit(project.root,{operationId,expectedIdentity:project.identity,...(process.platform==='win32'?{ioFactory:createWindowsDesktopProjectGitIO}:{}),journal:{read:()=>this.storage.getRecovery(project.id,key),write:value=>this.storage.putRecovery(project.id,key,value)}});
+      // A directory choice that only registers a candidate is not a visit.
+      return options?.deferVisit ? this.publicProject(project) : (await this.open(project.id)).project;
+    }));
   }
 
   publicProject(project) {
@@ -909,6 +917,7 @@ export class DesktopHost {
         } : null,
         draftError: draftWrap?.draftError ?? null,
         sourceChanged: Boolean(draft && draft.baseDigest !== digest),
+        ...(kind.kind === 'sheet' && process.platform !== 'win32' && (stat.mode & 0o222) === 0 ? { sourceReadOnly: true } : {}),
         diskPresent: true,
         mtimeMs: stat.mtimeMs,
       };
@@ -1368,6 +1377,11 @@ export class DesktopHost {
           await this.replaceFile(located.abs, bytes, { mode: stat.mode, expectedSha256:baseDigest, beforeCommit: async () => {
             const fresh = await this.resolveFile(project, rel);
             if (fresh.missing || fresh.abs !== located.abs || digestBytes(await this.readSource(fresh.abs)) !== baseDigest) throw new HostError('CONFLICT', 'Office 文件在保存时发生变化，编辑副本已保留。', { recoveryPath });
+            if (process.platform !== 'win32' && kind === 'sheet') {
+              const { mode } = await fs.lstat(fresh.abs);
+              if ((mode & 0o222) === 0) throw new HostError('READONLY', 'Office 文件只读，编辑副本已保留。', { recoveryPath });
+              if (mode !== stat.mode) throw new HostError('CONFLICT', '表格权限在保存时发生变化，编辑副本已保留。', { recoveryPath });
+            }
           } });
           if (digestBytes(await this.readSource(located.abs)) !== digest) throw new HostError('CONFLICT', 'Office 文件在保存后发生变化，编辑副本已保留。', { recoveryPath });
           if(changes&&candidate!==history)await changes.finish(rel,candidate);

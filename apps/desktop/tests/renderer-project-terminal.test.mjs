@@ -9,7 +9,7 @@ const create=new Function('Terminal','FitAddon','ResizeObserver','setActionButto
 const tick=()=>new Promise(resolve=>setTimeout(resolve,2));
 async function until(check){for(let i=0;i<500;i++){if(check())return;await tick();}assert.fail('Timed out waiting for terminal controller');}
 
-async function harness(t,{cold=false}={}){
+async function harness(t,{cold=false,read}={}){
   const calls=[],events=new Map(),windowEvents=new Map(),timers=new Set();let terminal,sendInput;
   const win={matchMedia:()=>({matches:true}),navigator:{clipboard:{writeText:async()=>{}}},
     setTimeout(fn,ms){const id=setTimeout(()=>{timers.delete(id);fn();},ms);timers.add(id);return id;},
@@ -32,6 +32,7 @@ async function harness(t,{cold=false}={}){
   await mount({root,scope:{projectId:'project',viewId:'view'},subscribe:(name,fn)=>{events.set(name,fn);return()=>{};},invoke:async(op,args)=>{
     calls.push({op,args});let value={};
     if(op==='project-terminal.attach')value=cold&&!args.restart?{instanceId:null,status:'not-started'}:{instanceId:'shell-1',status:'running',shell:{name:'sh'}};
+    if(op==='project-terminal.read'&&read)return read(args);
     if(op==='project-terminal.read')value={instanceId:'shell-1',status:'running',nextSeq:1,frames:args.afterSeq?[]:[{seq:1,data:'\x1b[32mREAL ANSI\x1b[0m\r\n'}]};
     return {ok:true,value};
   }});
@@ -44,6 +45,7 @@ test('cold restore mounts a ready disconnected pane without explicit restart or 
   assert.equal(h.calls.filter(c=>c.op==='project-terminal.attach').length,1);
   assert.equal(h.calls.find(c=>c.op==='project-terminal.attach').args.restart,undefined);
   assert.equal(h.calls.some(c=>c.op==='project-terminal.write'||c.op==='project-terminal.open'),false);
+  assert.equal(h.host.children[0].children[2].dataset.terminalAction,'start');
   h.host.children[0].children[2].onclick();
   await until(()=>h.host.dataset.terminalState==='running');
   assert.equal(h.calls.filter(c=>c.op==='project-terminal.attach').at(-1).args.restart,true);
@@ -58,5 +60,35 @@ test('real ANSI parser and bounded ordered input use exact terminal instance ide
   h.events.get('workspace.control')({type:'transfer-hold',held:true});h.input('must-not-send');
   await h.events.get('session.flush')();assert.equal(h.calls.filter(c=>c.op==='project-terminal.write').length,writes.length);
   h.events.get('workspace.control')({type:'transfer-hold',held:false});
+  assert.equal(h.calls.filter(c=>c.op==='project-terminal.attach').length,1);
+});
+
+test('exited shell drains its final page before offering a new shell',async t=>{
+  const h=await harness(t,{read:({afterSeq})=>({ok:true,value:{instanceId:'shell-1',status:'exited',exitCode:7,nextSeq:2,frames:[{seq:afterSeq+1,data:afterSeq?'last':'first\r\n'}]}})});
+  await until(()=>h.host.dataset.terminalState==='exited');
+  const [,status,action]=h.host.children[0].children;
+  assert.equal(h.terminal.buffer.active.getLine(1).translateToString(true),'last');assert.match(status.textContent,/退出码 7/);
+  assert.equal(action.dataset.terminalAction,'start');assert.ok(action.children.some(node=>node.textContent==='启动新 Shell'));
+  action.onclick();await until(()=>h.calls.filter(c=>c.op==='project-terminal.attach').length===2);
+  assert.equal(h.calls.filter(c=>c.op==='project-terminal.attach').at(-1).args.restart,true);
+});
+
+test('retrying a lost connection never requests replacement of the original shell',async t=>{
+  let failed=false;
+  const h=await harness(t,{read:()=>{
+    if(!failed){failed=true;return {ok:false,error:{message:'连接已断开'}};}
+    return {ok:true,value:{instanceId:'shell-1',status:'running',nextSeq:0,frames:[]}};
+  }});
+  await until(()=>h.host.dataset.terminalState==='error');const [,status,action]=h.host.children[0].children;
+  assert.equal(action.dataset.terminalAction,'reconnect');action.onclick();await until(()=>h.host.dataset.terminalState==='running');
+  assert.equal(h.calls.filter(c=>c.op==='project-terminal.attach').at(-1).args.restart,undefined);
+  assert.equal(status.textContent,'');assert.equal(action.hidden,true);
+});
+
+test('loss of the live instance leaves the terminal waiting for explicit startup',async t=>{
+  const h=await harness(t,{read:()=>({ok:true,value:{instanceId:null,status:'not-started',frames:[],nextSeq:0}})});
+  await until(()=>h.host.dataset.terminalState==='not-started');
+  assert.equal(h.terminal.options.disableStdin,true);
+  assert.equal(h.host.children[0].children[2].hidden,false);
   assert.equal(h.calls.filter(c=>c.op==='project-terminal.attach').length,1);
 });

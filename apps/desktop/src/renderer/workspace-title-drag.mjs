@@ -17,7 +17,7 @@ export function mountWorkspaceTitleDrag({tree,call,toast,conversationScope}) {
   }
   tree.addEventListener('pointerdown',event=>{
     const title=conversationScope?event.target.closest('.conversation-head>span'):event.target.closest('.workspace-pane-header');
-    if(!title||event.button!==0||event.target.closest('button')||pending||finishing)return;
+    if(!title||event.button!==0||event.target.closest('button,input,textarea,select')||pending||finishing)return;
     if(!conversationScope&&document.documentElement.dataset.workspaceRole==='detached'&&!event.target.closest('.workspace-pane-title'))return;
     const viewId=conversationScope?.viewId||title.dataset.sourceView||title.parentElement.querySelector('[data-view-id]')?.dataset.viewId;
     const groupId=conversationScope?.groupId||title.dataset.sourceGroup||title.parentElement.dataset.workspaceGroup;

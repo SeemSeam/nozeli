@@ -16,6 +16,7 @@ import {createRequire} from 'node:module';
 import puppeteer from 'puppeteer-core';
 import {DesktopHost} from '../src/main/host.mjs';
 import {layoutGroups,findView} from '../src/domain/workspace-layout.mjs';
+import {quitMacTest} from './macos-quit.fixture.mjs';
 
 const root=path.resolve(import.meta.dirname,'..');
 const out=await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()),'nozeli-mac-workspace-'));
@@ -32,6 +33,7 @@ const binary=process.env.NOZELI_TEST_BINARY||createRequire(import.meta.url)('ele
 // Linux CI keeps its ozone selection; darwin (packaged or local Electron) gets
 // no Linux windowing flags at all.
 const platformArgs=process.platform==='linux'?['--ozone-platform='+(process.env.NOZELI_OZONE||'wayland')]:[];
+if(process.platform==='darwin')platformArgs.push('--inspect=0');
 const report={out,checks:[],platform:process.platform,binary,errors:[]};
 let child,browser,shell,log='';
 async function until(fn,label){const end=Date.now()+45000;do{const value=await fn();if(value)return value;if(child?.exitCode!==null&&child?.exitCode!==undefined)throw Error(log);await pause(50);}while(Date.now()<end);throw Error('Timed out: '+label);}
@@ -141,14 +143,15 @@ try{
   // content from the durable draft.
   await first.page.bringToFront();await first.page.click('#text-host .cm-content');await first.page.waitForFunction(()=>document.hasFocus());
   await first.page.evaluate(()=>{__nozeliInput.insert('\nSaved before restart');});
-  await first.page.keyboard.down('Control');await first.page.keyboard.press('s');await first.page.keyboard.up('Control');
+  const modifier=process.platform==='darwin'?'Meta':'Control';
+  await first.page.keyboard.down(modifier);await first.page.keyboard.press('s');await first.page.keyboard.up(modifier);
   const savedText=await first.page.evaluate(()=>__nozeliInput.text());
   await until(async()=>await fs.readFile(path.join(projectDir,'a.txt'),'utf8')===savedText,'a.txt edit saved before restart');
   const beforeAxes=splitAxes((await snapshot()).mainRoot).sort().join(','),beforeGroups=layoutGroups(await snapshot()).length;
   await shell.screenshot({path:path.join(out,'before-restart-layout.png')});
   // Clean quit: confirm the native shutdown choice when the app asks.
   const exited=new Promise(resolve=>child.once('exit',(code,signal)=>resolve({code,signal})));
-  await call(shell,'session.requestClose');
+  if(process.platform==='darwin')await quitMacTest(child,log);else await call(shell,'session.requestClose');
   await until(async()=>child.exitCode!==null||await shell.$eval('#quit-choice',n=>n.open).catch(()=>false),'clean exit or shutdown confirmation');
   if(child.exitCode===null)await shell.click('#quit-cancel');
   assert.deepEqual(await Promise.race([exited,pause(20000).then(()=>null)]),{code:0,signal:null},'first launch exits cleanly');
@@ -183,7 +186,7 @@ try{
   assert.equal((await call(shell,'config.status',{})).initialized,false,'configuration stays uninitialized; nothing dispatched');
   assert.deepEqual(report.errors,[]);
   const finalExit=new Promise(resolve=>child.once('exit',(code,signal)=>resolve({code,signal})));
-  await call(shell,'session.requestClose');
+  if(process.platform==='darwin')await quitMacTest(child,log);else await call(shell,'session.requestClose');
   await until(async()=>child.exitCode!==null||await shell.$eval('#quit-choice',n=>n.open).catch(()=>false),'second clean exit or confirmation');
   if(child.exitCode===null)await shell.click('#quit-cancel');
   report.finalExit=await Promise.race([finalExit,pause(20000).then(()=>null)]);

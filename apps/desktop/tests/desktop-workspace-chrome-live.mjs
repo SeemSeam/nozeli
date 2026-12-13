@@ -10,7 +10,7 @@ import {spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
 import puppeteer from 'puppeteer-core';
 import {DesktopHost} from '../src/main/host.mjs';
-import {contentTool, openContentTools} from './native-content-tools.fixture.mjs';
+import {contentTool, documentLayoutAction, openContentTools} from './native-content-tools.fixture.mjs';
 import {configureNativeConversation} from './native-conversation-ready.fixture.mjs';
 
 const source = path.resolve(import.meta.dirname, '..');
@@ -72,7 +72,7 @@ try {
   }
   await shell.waitForFunction(()=>window.__nozeliReady&&window.__workspaceGroups?.snapshot());
   assert.equal(await visible(shell, '#workspace-layout-menu'), 0);
-  report.checks.push('no top-level layout menu; layout actions use pane context menu');
+  report.checks.push('no top-level layout menu; document layout actions use the document menu');
 
   const doc = await openFile('paper.md'), page = doc.page, viewId = doc.scope.viewId;
   assert.equal(await shell.$eval('#project-name',node=>node.textContent),'Synthetic chrome');
@@ -83,19 +83,20 @@ try {
   }
   await page.waitForSelector('#text-preview', {visible: true});
   assert.equal(await visible(page, '.desk-header'), 0);
-  assert.equal(await visible(page, '#reader-bar'), 0);
+  assert.equal(await visible(page, '#reader-bar.document-content-header'), 1);
   assert.equal(await visible(page, '.workspace-heading,.workspace-toolbar'), 0);
   assert.equal(await visible(page,'#workspace-open-conversation'),0);
   assert.equal(await visible(shell,'#workspace-open-conversation'),1);
   const launcherPosition=await shell.$eval('#workspace-open-conversation',node=>{const b=node.getBoundingClientRect();return {right:Math.round(innerWidth-b.right),bottom:Math.round(innerHeight-b.bottom)};});
   assert(launcherPosition.bottom>=0&&launcherPosition.bottom<12);
-  await shell.click('[data-workspace-command="content-document-font-larger"]');
+  await contentTool(shell, page, viewId, ['view', 'document-font', 'document-font-larger']);
   await page.waitForFunction(()=>document.getElementById('font-size-label').textContent==='15px');
-  await shell.click('[data-workspace-command="content-document-font-smaller"]');
+  await contentTool(shell, page, viewId, ['view', 'document-font', 'document-font-smaller']);
   await page.waitForFunction(()=>document.getElementById('font-size-label').textContent==='14px');
-  assert.equal(await shell.$$eval('.workspace-pane-title', nodes => nodes.filter(node => node.getClientRects().length && node.textContent.includes('paper.md')).length), 1);
+  assert.equal(await visible(shell, '.workspace-pane-header'), 0);
+  assert.equal(await page.$$eval('.document-content-header .workspace-pane-title', nodes => nodes.filter(node => node.getClientRects().length && node.textContent.includes('paper.md')).length), 1);
   await openContentTools(shell, page, viewId);
-  assert.equal(await page.$$eval('#document-context-menu [data-command]', nodes => nodes.some(node => /workspace|layout|split|maximize/.test(node.dataset.command))), false);
+  assert.deepEqual(await page.$$eval('#document-context-menu [data-command]', nodes => nodes.map(node => node.dataset.command).filter(id => /workspace|layout|split|maximize/.test(id))), ['document-layout']);
   await page.keyboard.press('Escape');
   await contentTool(shell, page, viewId, ['view', 'text-mode']);
   await page.waitForSelector('#text-host .cm-content', {visible: true});
@@ -110,9 +111,9 @@ try {
   await page.waitForSelector('#secondary-pane', {visible: true});
   await page.waitForFunction(() => document.querySelector('#secondary-path').textContent.includes('comparison.txt'));
   await page.click('#secondary-close');
-  report.checks.push('one pane title; hidden content rows; native tools trigger editor, font and actual comparison');
-  await shell.screenshot({path:path.join(out,'main-two-level-chrome.png')});
-  await page.screenshot({path:path.join(out,'content-without-file-toolbar.png')});
+  report.checks.push('single document title row owns the editor, font and comparison controls');
+  await shell.screenshot({path:path.join(out,'main-document-host.png')});
+  await page.screenshot({path:path.join(out,'main-document-header.png')});
 
   const original = await page.evaluate(() => __nozeliInput.text());
   await page.evaluate(() => { window.__chromeEditorNode = document.querySelector('#text-host .cm-editor'); __nozeliInput.select(0, 0); __nozeliInput.focus(); });
@@ -121,34 +122,41 @@ try {
   const beforeTransfer = await page.evaluate(() => ({text: __nozeliInput.text(), selection: __nozeliInput.selection()}));
   const bootstrap = await call(page, 'workspace.bootstrap');
   const surfaceBefore = (await call(shell, 'workspace.windows.list', {projectId})).flatMap(window => window.surfaces).find(surface => surface.viewId === viewId);
-  await shell.click('.workspace-pane-header [data-workspace-command="floatOpen"]');
+  await documentLayoutAction(shell, page, 'float');
   const detached = await scoped(scope => scope.role === 'detached' && scope.projectId === projectId);
   await until(async () => (await call(page, 'workspace.bootstrap')).windowId === detached.scope.windowId, 'same content floated');
   assert.equal(await detached.page.$eval('#toast',n=>n.textContent.includes('IPC_DENIED')),false);
   assert.equal(await visible(detached.page, '.workspace-toolbar'), 0);
   assert.equal(await visible(detached.page, '#workspace-layout-menu'), 0);
-  assert.equal(await visible(detached.page,'.workspace-pane-header button,.workspace-pane-header img'),0);
+  assert.equal(await visible(detached.page,'.workspace-pane-header'),0);
   assert.equal(await visible(detached.page,'#workspace-open-conversation'),0);
   assert.deepEqual(await shell.$eval('#workspace-open-conversation',node=>{const b=node.getBoundingClientRect();return {right:Math.round(innerWidth-b.right),bottom:Math.round(innerHeight-b.bottom)};}),launcherPosition);
-  const titleAction=async(root,action)=>{await root.locator('.workspace-pane-header .workspace-pane-title').click({button:'right'});await root.waitForSelector('#workspace-title-menu:not([hidden]) [data-command="'+action+'"]');await root.locator('#workspace-title-menu:not([hidden]) [data-command="'+action+'"]').click();};
-  await titleAction(detached.page,'maximize');await titleAction(detached.page,'maximize');
+  if(process.platform!=='darwin'){
+    await documentLayoutAction(detached.page, page, 'maximize');
+    await documentLayoutAction(detached.page, page, 'maximize');
+  }
   const second=await openFile('comparison.txt');
-  await shell.click('.workspace-pane-header [data-workspace-command="floatOpen"]');
+  await documentLayoutAction(shell, second.page, 'float');
   const other=await scoped(s=>s.role==='detached'&&s.projectId===projectId&&s.windowId!==detached.scope.windowId);
+  await until(async () => (await call(second.page, 'workspace.bootstrap')).windowId === other.scope.windowId, 'second document floated');
   const floatingWindows=(await call(shell,'workspace.windows.list',{projectId})).filter(w=>w.id!=='main');
   assert.equal(floatingWindows.length,2);assert(floatingWindows.every(w=>w.visible));
-  assert.equal(await visible(other.page,'.workspace-pane-header button,.workspace-pane-header img'),0);
-  await titleAction(other.page,'dock');
-  await detached.page.screenshot({path:path.join(out,'detached-single-title.png')});
+  assert.equal(await visible(other.page,'.workspace-pane-header'),0);
+  await documentLayoutAction(other.page, second.page, 'dock');
+  await until(async () => (await call(second.page, 'workspace.bootstrap')).windowId === 'main', 'second document docked');
+  await page.screenshot({path:path.join(out,'detached-single-title.png')});
   await contentTool(detached.page, page, viewId, ['view', 'document-font', 'document-font-smaller']);
-  const from=await detached.page.$eval('.workspace-pane-title',el=>{const b=el.getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2,sx:screenX,sy:screenY};});
+  const from=await page.$eval('.document-content-header .workspace-pane-title',el=>{const b=el.getBoundingClientRect();return {x:b.left+b.width/2,y:b.top+b.height/2};});
   const target=await shell.$eval('.workspace-pane',el=>{const b=el.getBoundingClientRect();return {x:screenX+b.left+b.width/2,y:screenY+b.top+b.height/2};});
-  await detached.page.mouse.move(from.x,from.y);await detached.page.mouse.down();
-  await detached.page.mouse.move(from.x+20,from.y,{steps:4});
-  const movedOrigin=await detached.page.evaluate(()=>({x:screenX,y:screenY}));
-  await detached.page.mouse.move(target.x-movedOrigin.x,target.y-movedOrigin.y);
+  let pointerOrigin;
+  await page.exposeFunction('__chromeDragOrigin', (x,y) => { pointerOrigin={x,y}; });
+  await page.evaluate(()=>window.addEventListener('pointerdown',event=>window.__chromeDragOrigin(event.screenX-event.clientX,event.screenY-event.clientY),{once:true,capture:true}));
+  await page.mouse.move(from.x,from.y);await page.mouse.down();
+  const origin=await until(()=>pointerOrigin,'document drag pointer screen origin');
+  await page.mouse.move(from.x+20,from.y,{steps:4});
+  await page.mouse.move(target.x-origin.x,target.y-origin.y);
   await shell.waitForSelector('[data-drop-side]',{visible:true});
-  await detached.page.mouse.up();
+  await page.mouse.up();
   await until(async () => (await call(page, 'workspace.bootstrap')).windowId === 'main', 'same content docked');
   assert.equal(await page.evaluate(() => document.querySelector('#text-host .cm-editor') === window.__chromeEditorNode), true);
   assert.deepEqual(await page.evaluate(() => ({text: __nozeliInput.text(), selection: __nozeliInput.selection()})), beforeTransfer);
@@ -162,7 +170,8 @@ try {
 
   const pdf = await openFile('sample.pdf');
   await pdf.page.waitForSelector('.pdf-page canvas', {visible: true});
-  assert.equal(await visible(pdf.page, '.desk-header,#reader-bar'), 0);
+  assert.equal(await visible(pdf.page, '.desk-header'), 0);
+  assert.equal(await visible(pdf.page, '#reader-bar.document-content-header'), 1);
   const pages = Number(await pdf.page.$eval('#pdf-count', node => node.textContent));
   assert(pages >= 1);
   const destination = Math.min(2, pages);
@@ -175,21 +184,21 @@ try {
   report.pdfJump=await pdf.page.evaluate(destination=>({destination,input:document.querySelector('#document-page-dialog input')?.value,max:document.querySelector('#document-page-dialog input')?.max,valid:document.querySelector('#document-page-dialog input')?.checkValidity(),open:document.querySelector('#document-page-dialog')?.open,current:document.querySelector('#pdf-page')?.value}),destination);
   await pdf.page.waitForFunction(value => Number(document.querySelector('#pdf-page').value) === value, {}, destination);
   const widthBefore = await pdf.page.$eval('.pdf-page', node => node.getBoundingClientRect().width);
-  await shell.click('[data-workspace-command="content-zoom-in"]');
+  await contentTool(shell, pdf.page, pdf.scope.viewId, ['view', 'zoom-in']);
   await pdf.page.waitForFunction(width => document.querySelector('.pdf-page').getBoundingClientRect().width > width, {}, widthBefore);
-  await shell.click('[data-workspace-command="content-zoom-out"]');
+  await contentTool(shell, pdf.page, pdf.scope.viewId, ['view', 'zoom-out']);
   await pdf.page.waitForFunction(width => document.querySelector('.pdf-page').getBoundingClientRect().width < width, {}, widthBefore * 1.19);
   report.checks.push('PDF page command opens a visible validated dialog and zoom commands operate without hidden toolbar');
   const ppt=await openFile('sample.pptx');
   await ppt.page.waitForFunction(()=>document.querySelector('#ppt-frame')?.contentWindow?.__nozeliPptist?.ready===true,{timeout:60000});
-  await shell.click('[data-workspace-command="content-region"]');
+  await contentTool(shell, ppt.page, ppt.scope.viewId, ['view', 'region']);
   await ppt.page.waitForFunction(()=>document.querySelector('#ppt-frame').contentDocument.documentElement.style.cursor==='crosshair');
-  await shell.click('[data-workspace-command="content-region"]');
+  await contentTool(shell, ppt.page, ppt.scope.viewId, ['view', 'region']);
   await ppt.page.waitForFunction(()=>document.querySelector('#ppt-frame').contentDocument.documentElement.style.cursor==='');
   report.checks.push('PPT content menu controls the real iframe annotation region mode without a duplicate file toolbar');
 
-  const targetPane=await shell.$$eval('.workspace-pane',els=>els.at(-1).dataset.workspaceGroup);
-  await shell.locator('[data-workspace-group="'+targetPane+'"] .workspace-pane-title').click();
+  const targetPane=await shell.$eval('[data-view-id="'+ppt.scope.viewId+'"]',el=>el.closest('[data-workspace-group]').dataset.workspaceGroup);
+  await ppt.page.locator('.document-content-header .workspace-pane-title').click();
   cleanupConversation=await configureNativeConversation(shell);
   await until(async()=>(await call(shell,'managed.status',{projectId})).ready,'real native conversation owner ready');
   await shell.click('#workspace-open-conversation');
@@ -225,11 +234,10 @@ try {
   await restoredChat.page.waitForSelector('[data-chat-window-action="chat-workspace-detach"]',{visible:true});
   const beforeConversationSplit=(await call(shell,'workspace.snapshot',{projectId})).layout;
   await call(shell,'workspace.command',{projectId,expectedRevision:beforeConversationSplit.revision,requestKey:crypto.randomUUID(),command:{type:'split',groupId:await shell.$eval('[data-view-id="'+conversationId+'"]',el=>el.closest('[data-workspace-group]').dataset.workspaceGroup),axis:'x',side:'after'}});
-  await shell.waitForSelector('.workspace-pane-title',{visible:true});
-  const alternatePane=await shell.$$eval('.workspace-pane',els=>els.find(el=>el.querySelector('.workspace-pane-title'))?.dataset.workspaceGroup);
+  const alternatePane=await until(()=>shell.$$eval('.workspace-pane-empty',nodes=>nodes.find(node=>node.getClientRects().length)?.dataset.workspaceContent),'visible empty alternate pane');
   assert(alternatePane);assert.notEqual(alternatePane,targetPane);
   await restoredChat.page.evaluate(()=>{window.__paneComposer=document.querySelector('#composer');});
-  await shell.locator('[data-workspace-group="'+alternatePane+'"] .workspace-pane-title').click();await shell.click('#workspace-open-conversation');
+  await shell.click('[data-workspace-content="'+alternatePane+'"]',{offset:{x:8,y:8}});await shell.click('#workspace-open-conversation');
   await shell.waitForFunction(({id,group})=>document.querySelector('[data-view-id="'+id+'"]')?.closest('[data-workspace-group]')?.dataset.workspaceGroup===group,{}, {id:conversationId,group:alternatePane});
   assert.equal(await restoredChat.page.evaluate(()=>document.querySelector('#composer')===window.__paneComposer),true);
   assert.equal(Object.values((await call(shell,'workspace.snapshot',{projectId})).layout.views).filter(v=>v.kind==='conversation').length,1);

@@ -63,7 +63,7 @@ html:root[data-palette="slate"][data-theme="dark"] {
   --palette-note-bg:#342e23;--palette-note-ink:#eddbb6;--palette-note-head:#443a28;--palette-note-line:#8f7748;
   --diff-added:#24323d;--diff-added-text:#263642;--diff-deleted:#342b36;--diff-deleted-text:#3b2d39;
 }
-html:root[data-palette="slate"] :is(.session-surface,.session-timeline) {
+html:root[data-palette="slate"] :is(.session-surface,.session-timeline,.tag-transcript) {
   --chat-canvas:var(--palette-chat-canvas);--chat-surface:var(--palette-chat-surface);--chat-ink:var(--palette-chat-ink);--chat-muted:var(--palette-chat-muted);--chat-line:var(--palette-chat-line);
   --chat-user:var(--palette-chat-user);--chat-frontdesk:var(--palette-chat-frontdesk);--chat-orchestrator:var(--palette-chat-orchestrator);--chat-worker:var(--palette-chat-worker);--chat-system:var(--palette-chat-system);
   --chat-action:var(--green);--chat-action-ink:var(--ui-action-ink);
@@ -116,10 +116,10 @@ html[data-theme="dark"] :is(dialog:not(.settings-dialog):not(#action-confirmatio
 html[data-theme="dark"] :is(input,select,textarea):not(.xterm-helper-textarea) {
   background-color:var(--paper);color:var(--ink);border-color:var(--line);
 }
-html[data-theme="dark"] :is(.files,.side,.composer-wrap,.composer-preview,.tag-message-assistant,.agent-message-agent,.tag-editor,.pdf-toolbar button,.pdf-toolbar input,.rail-add) {
+html[data-theme="dark"] :is(.files,.side,.composer-wrap,.composer-preview,.agent-message-agent,.tag-editor,.pdf-toolbar button,.pdf-toolbar input,.rail-add) {
   background-color:var(--paper);color:var(--ink);border-color:var(--line);
 }
-html[data-theme="dark"] :is(.agent-message-user,.tag-message-user) { background:var(--green-soft);color:var(--ink); }
+html[data-theme="dark"] .agent-message-user { background:var(--green-soft);color:var(--ink); }
 html[data-theme="dark"] :is(.ui-icon-button,.ui-icon-label,.panel-font,.panel-more):hover:not(:disabled),
 html[data-theme="dark"] :is(.nozeli-context-menu>button,.surface-menu button):is(:hover,:focus-visible) {
   color:var(--ink);background:var(--green-soft);
@@ -142,8 +142,7 @@ html[data-theme="dark"] .note-anchor.tag-note .tag-chat-window :is(.tag-controls
 .tag-chat-window :is(.tag-controls > button,.tag-edit):focus-visible {
   outline:2px solid var(--ui-control-focus);outline-offset:2px;
 }
-html[data-theme="dark"] :is(.tag-message,.note-form) { background:var(--tag-window-bg,var(--paper));color:var(--tag-window-ink,var(--ink)); }
-html[data-theme="dark"] .tag-message-user { background:var(--green-soft); }
+html[data-theme="dark"] .note-form { background:var(--tag-window-bg,var(--paper));color:var(--tag-window-ink,var(--ink)); }
 html[data-theme="dark"] :is(.managed-terminal-summary,.tag-delivery) { color:var(--muted); }
 html[data-theme="dark"] .pane-divider { background:var(--line); }
 html[data-theme="dark"] :is(#file-toggle,#toggle-sidebar) { color:var(--ui-control-ink); }
@@ -152,7 +151,7 @@ html[data-theme="dark"] #text-preview :is(blockquote,:not(pre)>code),html[data-t
 html[data-theme="dark"] .document-context-menu button:is(:hover,:focus-visible) { background:var(--green-soft); }
 /* Explicit chrome opt-ins leave authored document/PDF/office and terminal content
    alone. Shiki's paired foreground/background and multicolor tokens stay fixed. */
-html[data-palette="slate"] :is(.files,.side,.composer-wrap,.composer-preview,.tag-message-assistant,.agent-message-agent,.tag-editor,.pdf-toolbar button,.pdf-toolbar input,.rail-add,.document-context-menu,.nozeli-context-menu,.surface-menu,.workspace-command-menu,.generic-popover) {
+html[data-palette="slate"] :is(.files,.side,.composer-wrap,.composer-preview,.agent-message-agent,.tag-editor,.pdf-toolbar button,.pdf-toolbar input,.rail-add,.document-context-menu,.nozeli-context-menu,.surface-menu,.workspace-command-menu,.generic-popover) {
   background-color:var(--paper);color:var(--ink);border-color:var(--line);
 }
 html[data-palette="slate"] :is(.settings-dialog,dialog:not(.settings-dialog),#files,#side,.composer-wrap,.tag-chat-window,.note-form) :is(input,select,textarea):not(.xterm-helper-textarea) {
@@ -184,8 +183,8 @@ html[data-palette="slate"] .note-anchor.tag-note {
   --tag-window-bg:var(--palette-note-bg);--tag-window-ink:var(--palette-note-ink);--tag-window-head:var(--palette-note-head);--tag-window-border:var(--palette-note-line);--tag-window-accent:var(--amber);
   --tag-bg:var(--amber-soft);--tag-color:var(--amber);--tag-border:var(--palette-note-line);--tag-number-fill:var(--amber-soft);--tag-number-ink:var(--amber);
 }
-html[data-palette="slate"] :is(.tag-message,.note-form) { background:var(--tag-window-bg,var(--palette-note-bg));color:var(--tag-window-ink,var(--ink));border-color:var(--tag-window-border,var(--palette-note-line)); }
-html[data-palette="slate"] :is(.agent-message-user,.tag-message-user) { background:var(--green-soft);color:var(--ink); }
+html[data-palette="slate"] .note-form { background:var(--tag-window-bg,var(--palette-note-bg));color:var(--tag-window-ink,var(--ink));border-color:var(--tag-window-border,var(--palette-note-line)); }
+html[data-palette="slate"] .agent-message-user { background:var(--green-soft);color:var(--ink); }
 html[data-palette="slate"] .tag-chat-window :is(.tag-controls>button:first-child,.tag-edit),
 html[data-palette="slate"] .note-form-footer #add-note { background:var(--ui-action-bg);color:var(--ui-action-ink); }
 html[data-palette="slate"] .tag-source :is(blockquote,img) { border-color:var(--line); }

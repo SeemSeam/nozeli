@@ -155,13 +155,7 @@
   display:block;max-height:120px;overflow:auto;overflow-wrap:anywhere;padding:8px 10px;border-radius:8px;
   border-left:2px solid var(--ui-control-focus,#466b55);background:color-mix(in srgb,var(--ink,#263932) 3%,transparent);color:var(--ink,#263932);font-size:11px;line-height:1.6;
 }
-.snapshot-card-text{
-  width:100%;min-width:0;min-height:34px;max-height:min(128px,25dvh);box-sizing:border-box;resize:none;field-sizing:content;font:inherit;line-height:1.5;padding:6px 8px;border-radius:6px;
-  border:1px solid var(--line,#e4e7e0);background:var(--paper,#fffdf6);color:inherit;overflow-y:auto;
-}
-.snapshot-card-text::placeholder{color:var(--muted,#65766d)}
-.snapshot-card-text:focus-visible{outline:2px solid var(--ui-control-focus,#466b55);outline-offset:1px}
-.snapshot-card-composer{display:flex;flex:none;flex-direction:column;gap:6px;padding:6px 22px 0 0!important;border-top:1px solid var(--line,#e4e7e0)}
+.snapshot-card-composer{flex:none;margin-inline-end:16px}
 .snapshot-card-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .snapshot-card-actions button{
   display:inline-flex;align-items:center;justify-content:center;min-height:32px;height:auto;max-width:100%;padding:5px 10px;border-radius:6px;white-space:normal;overflow-wrap:anywhere;
@@ -169,32 +163,24 @@
   transition:background-color .16s ease,color .16s ease,border-color .16s ease;
 }
 .snapshot-card-actions button.ui-icon-button{width:32px;padding:0;flex:0 0 32px}
-.snapshot-card-send{background-color:var(--ui-action-bg,#466b55);color:var(--ui-action-ink,#fff);border:0;box-shadow:0 2px 5px rgba(15,18,16,.12)}
-.snapshot-card-send:hover{filter:brightness(1.08)}
 .snapshot-card-actions button:disabled{opacity:.5;cursor:default}
 .snapshot-card-actions button:focus-visible{outline:2px solid var(--ui-control-focus,#466b55);outline-offset:2px}
 .snapshot-card-actions button[hidden]{display:none}
-.snapshot-card-primary{flex:none}
-.snapshot-card-task{background:var(--paper,#fffdf6);color:var(--ink,#263932);border:1px solid var(--ui-control-focus,#466b55)}
+.snapshot-card-task{min-height:32px;padding:5px 10px;border-radius:6px;background:var(--paper);color:var(--ink);border:1px solid var(--line);font:inherit;font-size:12px}
 .snapshot-card-task:hover:not(:disabled){background:color-mix(in srgb,var(--ui-control-focus,#466b55) 12%,var(--paper,#fffdf6))}
+.snapshot-card-task:disabled{opacity:.55;cursor:default}
 .snapshot-card-source{min-width:0;flex:none;max-height:35%;overflow:auto}
 .snapshot-card-source summary{padding:4px 0;min-height:28px;box-sizing:border-box;overflow-wrap:anywhere;color:var(--ink,#263932)}
 .snapshot-card-source summary:focus-visible{outline:2px solid var(--ui-control-focus,#466b55);outline-offset:2px}
 .snapshot-card-source-risk{display:block;font-size:11px;line-height:1.5;color:var(--muted,#65766d);overflow-wrap:anywhere}
 .snapshot-card-task-receipt{padding:8px 10px;border-left:2px solid var(--ui-control-focus,#466b55);font-size:12px;line-height:1.5;max-height:96px;overflow:auto;overflow-wrap:anywhere}
-@media(pointer:coarse){.snapshot-card-actions button,.snapshot-card-source summary{min-height:44px}}
-/* Tag-style thread transcript inside the snapshot card (shared layer with
-   file tags: same .tag-message rows, scoped paper styling for the dialog). */
+@media(pointer:coarse){.snapshot-card-actions button,.snapshot-card-source summary,.snapshot-card-panel :is(.snapshot-card-task,.tag-send){min-height:44px}.snapshot-card-panel .tag-send{min-width:44px}}
+/* The snapshot card owns the scroller; bubble styling is shared with tags. */
 .snapshot-discussion-window .snapshot-card-thread{
   display:flex;flex:1 1 0;flex-direction:column;gap:10px;min-height:0;max-height:none;margin:0;
   overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;padding:3px;
 }
 .snapshot-card-thread[hidden]{display:none}
-.snapshot-card-thread .tag-message{flex-shrink:0;gap:4px;max-width:100%;padding:7px 9px;border-radius:9px;font-size:inherit;line-height:1.6}
-.snapshot-card-thread .tag-message>strong{font-size:10px;color:var(--muted,#65766d)}
-.snapshot-card-thread .tag-message-user{background:color-mix(in srgb,var(--ink,#263932) 7%,transparent);margin-left:14px}
-.snapshot-card-thread .tag-message-assistant{background:var(--paper,#fffdf6);border:1px solid var(--line,#e4e7e0);margin-right:8px}
-.snapshot-card-thread .tag-message-assistant .tag-markdown>*+*{margin-top:4px}
 .snapshot-card-thread .tag-original{margin-top:2px}
 .snapshot-card-thread .tag-original-status{font-size:10px;color:var(--muted,#65766d)}
 .snapshot-card-thread .tag-original-status[data-state=error]{color:var(--ui-danger-bg,#b63029)}

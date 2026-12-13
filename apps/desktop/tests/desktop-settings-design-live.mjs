@@ -10,7 +10,7 @@ import {spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
 import puppeteer from 'puppeteer-core';
 import {DesktopHost} from '../src/main/host.mjs';
-import {contentTool} from './native-content-tools.fixture.mjs';
+import {contentTool,documentLayoutAction} from './native-content-tools.fixture.mjs';
 import {configureNativeConversation} from './native-conversation-ready.fixture.mjs';
 
 const source = path.resolve(import.meta.dirname, '..');
@@ -99,9 +99,7 @@ async function precisionSettings() {
     await capture(`precision-${theme}-current-appearance-hover-provider`);
     report.checks.push({scene:'navigation-hover',theme,...hover});
     await shell.hover('.settings-heading h2');
-    await shell.keyboard.down('Shift');
-    try {await shell.keyboard.press('Tab');await shell.keyboard.press('Tab');}
-    finally {await shell.keyboard.up('Shift');}
+    await shell.keyboard.press('Tab');
     const focus = await navState();
     assert.equal(await shell.$eval(other,node=>node===document.activeElement),true);
     const focused = focus.buttons.find(node=>node.section==='settings-provider');
@@ -109,12 +107,13 @@ async function precisionSettings() {
     assert.notEqual(focused.outline.style,'none');
     assert(parseFloat(focused.outline.width)>0);
     await capture(`precision-${theme}-keyboard-provider`);
-    report.checks.push({scene:'navigation-keyboard',theme,navigation:'click current, Shift+Tab twice; no scripted focus',...focus});
+    report.checks.push({scene:'navigation-keyboard',theme,navigation:'click current, Tab to next group; no scripted focus',...focus});
     await shell.keyboard.press('Escape');
     await shell.waitForFunction(()=>!document.querySelector('#settings-dialog').open);
   }
   for (const [width,size] of [[1200,13],[390,20]]) {
     await appearance(width,'dark',size);
+    await shell.click(other);
     await shell.click('[data-settings-section="settings-models"]');
     await shell.waitForFunction(()=>!document.querySelector('[data-model-refresh]').disabled);
     await shell.$eval('[data-model-refresh]',node=>node.parentElement.scrollIntoView({block:'center'}));
@@ -142,10 +141,14 @@ try {
   await fs.mkdir(project);
   await fs.copyFile(path.join(source,'tests/fixtures/reading-report.txt'),path.join(project,'paper.md'));
   const original = await fs.readFile(path.join(project,'paper.md'),'utf8');
-  const projectId=(await new DesktopHost(profile).pick(project)).project.id;
+  const host=new DesktopHost(profile),projectId=(await host.pick(project)).project.id;
+  const registered=await host.storage.requireRegistered(projectId);
+  registered.semanticInitializationEligible=false;
+  await host.storage.db.request(host.storage.catalog,'put',{collection:'instances',id:projectId,value:registered});
+  await host.storage.db.close();
   const port=await new Promise(resolve=>{const server=net.createServer();server.listen(0,'127.0.0.1',()=>{const p=server.address().port;server.close(()=>resolve(p));});});
   const env={...process.env};
-  for(const key of Object.keys(env)) if(/^(NOZELI_|CCB_|CODEX_|OMP_|PI_)/.test(key)||/AUTH|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY/i.test(key)) delete env[key];
+  for(const key of Object.keys(env)) if(key!=='XAUTHORITY'&&(/^(NOZELI_|CCB_|CODEX_|OMP_|PI_)/.test(key)||/AUTH|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY/i.test(key))) delete env[key];
   Object.assign(env,{NOZELI_TEST_INSTANCE:'1',NOZELI_CONFIG_ROOT:config,NOZELI_USER_DATA:profile,NOZELI_DEBUG_PORT:String(port),NOZELI_HIDDEN:'0',NOZELI_TEST_PICK:project,NOZELI_SHOT_DIR:out});
   child=spawn(binary,[...(process.env.NOZELI_TEST_BINARY?[]:[path.join(source,'src/main/main.cjs')]),'--ozone-platform='+(process.env.NOZELI_OZONE||'wayland')],{cwd:os.tmpdir(),env,stdio:['ignore','pipe','pipe']});
   child.on('error',error=>{launchError=error;});
@@ -154,6 +157,8 @@ try {
   shell=(await scoped(s=>s.role==='shell')).page;
   shell.on('pageerror',error=>report.errors.push(error.message));
   if(await shell.$eval('#configuration-setup',node=>node.open)){await shell.click('#configuration-independent');await shell.waitForFunction(()=>!document.querySelector('#configuration-setup').open);}
+  await shell.locator(`[data-project-id="${projectId}"]`).click();
+  await until(async()=>(await call(shell,'workspace.bootstrap')).projectId===projectId,'selected isolated project');
   await configure();
   async function configure(){cleanupConversation=await configureNativeConversation(shell);}
   if(mode==='precision') {
@@ -175,12 +180,10 @@ try {
   report.editorPersistence='Actual production autosave settled before settings; text/selection/editor instance remain protected throughout.';
   const documentPane='.workspace-pane:has([data-view-id="'+doc.scope.viewId+'"])';
   const documentGroup=await shell.$eval(documentPane,node=>node.dataset.workspaceGroup);
-  await shell.locator(documentPane+' .workspace-pane-header').click({button:'right'});
-  await shell.waitForSelector('#workspace-title-menu:not([hidden]) [data-command="split-x"]');
-  await shell.click('#workspace-title-menu [data-command="split-x"]');
+  await documentLayoutAction(shell,doc.page,'split-x');
   await shell.waitForFunction(group=>[...document.querySelectorAll('.workspace-pane')].some(node=>node.dataset.workspaceGroup!==group),{},documentGroup);
   const emptyPane=await shell.$eval('.workspace-pane:not([data-workspace-group="'+documentGroup+'"])',node=>node.dataset.workspaceGroup);
-  await shell.click('[data-workspace-group="'+emptyPane+'"] .workspace-pane-header');
+  await shell.click('[data-workspace-group="'+emptyPane+'"] .workspace-pane-empty',{offset:{x:12,y:12}});
   await shell.waitForSelector('#workspace-open-conversation:not([disabled])');await shell.click('#workspace-open-conversation');
   const chat=(await scoped(s=>s.kind==='conversation'&&s.projectId===projectId)).page;
   await chat.waitForSelector('#composer',{visible:true});
@@ -193,8 +196,10 @@ try {
   for(const [label,width,theme]of matrix){
     await call(shell,'session.resize',{width,height:900});
     await shell.waitForFunction(({width,height})=>innerWidth===width&&innerHeight===height,{}, {width,height:900});
+    await shell.waitForFunction(width=>document.querySelector('#app').classList.contains('narrow-layout')===(width<=1000),{},width);
     for(const size of [13,20]){
-      await shell.click('#open-settings');await shell.waitForSelector('#settings-dialog[open]');
+      await shell.waitForFunction(()=>{const button=document.querySelector('#open-settings'),r=button.getBoundingClientRect();return button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));});
+      await shell.locator('#open-settings').click();await shell.waitForSelector('#settings-dialog[open]');
       await shell.click('[data-settings-section="settings-appearance"]');
       await shell.select('[data-appearance="theme"]',theme);await shell.select('[data-appearance="size"]',String(size));
       await shell.select('[data-appearance="font"]','serif');
@@ -227,6 +232,7 @@ try {
     {name:'limits',section:'settings-agents',button:'[data-agent-limits-save]',status:'[data-agent-limits-status]'},
   ]){
     try{
+      if(contract.section==='settings-models')await shell.click('[data-settings-section="settings-provider"]');
       await shell.click(`[data-settings-section="${contract.section}"]`);
       // Selecting the section starts an async refresh and disables submit; never click before it settles.
       await shell.waitForFunction(selector=>!document.querySelector(selector).disabled,{},contract.button);
@@ -255,6 +261,7 @@ try {
   report.pass=true;
 } catch(error){report.pass=false;report.failure=error.stack;throw error;}
 finally {
+  report.rail=await shell?.evaluate(()=>{const button=document.querySelector('#open-settings'),r=button.getBoundingClientRect();return {app:document.querySelector('#app').className,rect:r.toJSON(),hit:document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)?.outerHTML.slice(0,180)};}).catch(()=>null);
   if(shell&&!shell.isClosed())await Promise.race([shell.evaluate(()=>nozeli.invoke('session.requestClose',{})).catch(()=>{}),pause(1500)]);
   if(child&&child.exitCode===null&&!child.signalCode){await Promise.race([new Promise(resolve=>child.once('exit',resolve)),pause(7000)]);if(child.exitCode===null&&!child.signalCode)child.kill('SIGTERM');await Promise.race([new Promise(resolve=>child.once('exit',resolve)),pause(3000)]);if(child.exitCode===null&&!child.signalCode)child.kill('SIGKILL');}
   await browser?.disconnect();

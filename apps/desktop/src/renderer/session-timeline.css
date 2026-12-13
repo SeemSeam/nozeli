@@ -1,5 +1,5 @@
 /* Conversation tokens and layout belong here; legacy agent-message styles are not used. */
-.session-surface,.session-timeline{
+:is(.session-surface,.session-timeline,.tag-transcript){
  --chat-canvas:#fafaf8;--chat-surface:#fff;--chat-ink:#27332d;--chat-muted:#59665f;--chat-line:#dce2dc;
  --chat-user:#eaf1e7;--chat-frontdesk:#f1f5f0;--chat-orchestrator:#f3eff8;--chat-worker:#ecf3f7;--chat-system:#f8f2e5;
  --chat-action:#456654;--chat-action-ink:#fff;--chat-column:100%;--chat-ui-font:var(--chrome-font-size,13px);
@@ -7,7 +7,7 @@
  --chat-code:#7040a0;--chat-link:#245f9b;--chat-heading:#344f46;--chat-emphasis:#4b514d;
  --chat-success:#27643e;--chat-danger:#a92e3b;--chat-warning:#805410;
 }
-html[data-theme=dark] :is(.session-surface,.session-timeline){
+html[data-theme=dark] :is(.session-surface,.session-timeline,.tag-transcript){
  --chat-canvas:#1c201f;--chat-surface:#242a27;--chat-ink:#e5eae7;
  --chat-muted:#afbcb4;--chat-line:#424d46;--chat-user:#34493a;--chat-frontdesk:#252f28;--chat-orchestrator:#302b39;--chat-worker:#25333c;--chat-system:#383225;
  --chat-action:#a6cba9;--chat-action-ink:#17251b;
@@ -21,12 +21,17 @@ html[data-theme=dark] :is(.session-surface,.session-timeline){
 .session-timeline{display:flex;flex-direction:column;gap:20px;min-width:0;width:100%;max-width:var(--chat-column);box-sizing:border-box;margin:0 auto;padding:16px 0 8px;color:var(--chat-ink);font-family:inherit;font-size:var(--conversation-font,15px);line-height:1.8}
 .session-timeline nav{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .session-timeline>nav:empty{display:none}
-.session-message{min-width:0;max-width:100%;box-sizing:border-box;margin:0;padding:16px;border:0;border-radius:12px;background:var(--role-background);color:var(--chat-ink);overflow-wrap:anywhere;user-select:text}
-.session-message[data-role=frontdesk]{--role-background:var(--chat-frontdesk)}
-.session-message[data-role=orchestrator]{--role-background:var(--chat-orchestrator)}
-.session-message[data-role=worker]{--role-background:var(--chat-worker)}
-.session-message[data-role=system]{--role-background:var(--chat-system)}
-.session-message[data-role=user]{--role-background:var(--chat-user);align-self:flex-end;width:fit-content;max-width:90%}
+.session-message{margin:0;border:0;user-select:text}
+.session-message[data-role=system]{padding:8px 0;color:var(--chat-muted);overflow-wrap:anywhere}
+/* Shared geometry and theme for actual messages, not tool or publication rows. */
+:is(.session-message[data-role],.tag-transcript .tag-message):is([data-role=user],[data-role=frontdesk],[data-role=orchestrator],[data-role=worker],.tag-message-user,.tag-message-assistant){
+ min-width:0;width:fit-content;max-width:100%;box-sizing:border-box;padding:10px 14px;border-radius:12px;
+ color:var(--chat-ink);background:var(--chat-frontdesk);margin-inline-end:auto;overflow-wrap:anywhere;
+}
+:is(.session-message[data-role],.tag-transcript .tag-message):is([data-role=user],.tag-message-user){
+ max-width:90%;margin-inline:auto 0;background:var(--chat-user);
+}
+.tag-transcript > .tag-message > strong{color:var(--chat-muted);line-height:1.5}
 .session-message>header{display:flex;gap:8px;align-items:baseline;flex-wrap:wrap;margin-bottom:8px;color:var(--chat-muted);font-family:var(--chrome-font-family,system-ui,sans-serif);font-size:max(12px,calc(var(--chat-ui-font) - 1px));line-height:1.5}
  .session-message>header strong{color:var(--role-identity,var(--chat-muted));font-weight:600}
  .session-message[data-role=user],.session-message[data-role=frontdesk]{--role-identity:var(--chat-success)}
@@ -126,9 +131,7 @@ html[data-theme=dark] :is(.session-surface,.session-timeline){
 .session-worker-disclosure{grid-column:2;grid-row:1 / span 2;align-self:start;color:var(--chat-muted);font-size:var(--chat-ui-font);font-family:var(--chrome-font-family,system-ui,sans-serif);white-space:nowrap}
 .session-worker-disclosure::after{content:' ▸'}.session-worker>details[open]>summary .session-worker-disclosure::after{content:' ▾'}
 .session-worker-transcript{display:flex;flex-direction:column;gap:12px;padding:0 16px 12px}
-.session-worker-transcript .session-message{padding:8px 0;background:none;color:var(--chat-ink)}
 .session-worker-transcript .session-message[data-role=system]{color:var(--chat-muted)}
-.session-worker-transcript .session-message[data-role=user]{padding:10px;background:var(--chat-user);color:var(--chat-ink);font-size:1em}
 .session-frozen-files{padding:12px 16px;border-top:1px solid var(--chat-line);font-size:var(--chat-ui-font)}
 .session-frozen-files h4{font-size:1em;margin:0 0 8px}.session-frozen-files ul{padding:0;margin:0;list-style:none;display:flex;flex-direction:column;gap:4px}
 .session-frozen-files li button{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:4px 8px;text-align:left;max-width:100%;width:100%;padding:8px;border:1px solid var(--chat-line);background:none;border-radius:6px;color:var(--chat-ink)}
@@ -189,9 +192,8 @@ html[data-theme=dark] :is(.session-surface,.session-timeline){
 .session-task-flow span{position:relative;white-space:nowrap}.session-task-flow i{display:inline-block;width:16px;font-style:normal;opacity:.65;margin-inline-start:8px}.session-task-flow [data-current=true]{font-weight:600;color:var(--chat-ink);text-decoration:underline;text-underline-offset:4px}
 .session-task-flow[data-running=true] [data-current=true]:after{content:'';position:absolute;bottom:-5px;left:0;height:2px;width:12px;background:var(--task-accent);animation:task-forward 2.8s ease-in-out infinite}
 .session-task-card .session-task-conversation{display:grid;gap:0;min-width:0;border-top:1px solid var(--chat-line)}
-.session-task-card .session-task-conversation>.session-message{box-sizing:border-box;width:100%;max-width:100%;min-width:0;margin:0;padding:14px 0 10px;border:0;border-radius:0;background:none;align-self:stretch}
-.session-task-card .session-task-conversation>.session-message+.session-message{border-top:1px solid var(--chat-line)}
-.session-task-card .session-task-conversation>.session-message>header{margin-bottom:6px}
+.session-task-card .session-task-conversation .session-message{margin-block:6px}
+.session-task-card .session-task-conversation .session-message>header{margin-bottom:4px}
 .session-task-card .session-task-conversation .session-markdown{line-height:1.8}
 .session-task-card .session-task-conversation .message-actions{display:flex;justify-content:flex-end;margin-top:4px}
 .session-task-card .session-task-conversation .message-actions-list{top:100%}
@@ -216,8 +218,6 @@ html[data-theme=dark] :is(.session-surface,.session-timeline){
 .session-task-card .session-tool[open]>summary:before{transform:rotate(90deg)}
 .session-task-card .session-tool>div{min-width:0}
 .session-task-card .session-tool>div[hidden]{display:none}
-.session-task-card .session-task-conversation .session-message{width:100%;max-width:100%;padding:8px 0;border-radius:0;background:none}
-.session-task-card .session-task-conversation .session-message+.session-message{border-top:1px solid var(--chat-line)}
 .session-task-card :is(.session-plain,.session-tool pre,.session-process-records pre,.session-code-block pre){max-height:none;overflow-x:auto;overflow-y:visible}
 .session-task-card .session-process-records,.session-task-card .session-process-records .session-content{font:inherit}
 .session-task-card .session-tool .session-tool{margin-inline-start:8px;border-inline-start:1px solid var(--chat-line);padding-inline-start:8px}

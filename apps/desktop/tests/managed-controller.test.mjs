@@ -365,6 +365,25 @@ test('host chat routes scope by project and Work and reject unbound Work sends',
  await assert.rejects(managed.invoke('managed.send',{projectId,target:workId,text:p.text,requestKey:p.requestKey,lane:p.lane}),{code:'INVALID_PAYLOAD'});
 });
 
+test('skipping a live frontdesk clarification answers that native question in chat and nothing else qualifies',async t=>{
+ const {c}=await fixture(t,{automatic:false}),projectId=c.projectId;
+ const storage=c.store.storage,host={storage,requireProject:id=>storage.requireOnline(id),requireRegisteredProject:id=>storage.requireRegistered(id)};
+ const managed=Object.assign(Object.create(ManagedProjects.prototype),{host,controllers:new Map([[projectId,c]])});
+ const answers=[],session=Object.assign(c.sessionFactory({viewOwnerId:'owner-frontdesk'},'frontdesk'),{interactions:[
+  {id:'ask-live',method:'askDialog',capability:{respond:true,cancel:true}},
+  {id:'ask-spent',method:'askDialog',capability:{respond:false}},
+  {id:'approve-live',method:'approve',capability:{respond:true}}],
+  respondInteraction:async(...args)=>{answers.push(args);return {accepted:true,kind:'question'};}});
+ c.sessions.set('frontdesk',session);
+ assert.deepEqual(await managed.invoke('managed.chat.clarification',{projectId,ownerId:'owner-frontdesk',interactionId:'ask-live'}),{accepted:true,kind:'question'});
+ assert.deepEqual(answers,[['ask-live',{kind:'chat'},{cancel:false}]]);
+ for(const interactionId of ['ask-spent','approve-live','ask-unknown'])
+  await assert.rejects(managed.invoke('managed.chat.clarification',{projectId,ownerId:'owner-frontdesk',interactionId}),{code:'INTERACTION_STALE'});
+ await assert.rejects(managed.invoke('managed.chat.clarification',{projectId,ownerId:'owner-replaced',interactionId:'ask-live'}),{code:'INTERACTION_STALE'});
+ await assert.rejects(managed.invoke('managed.chat.clarification',{projectId,ownerId:'owner-frontdesk',interactionId:'ask-live',text:'extra'}),/invalid managed payload/);
+ assert.equal(answers.length,1);
+});
+
 test('restart preserves dormant report inputs and never promotes unconfirmed native effects',()=>{
  const work={id:'work',status:'review',revision:1};
  const dormant={id:'pending',target:work.id,status:'queued',promptStartedAt:null,chat:{kind:'review',lane:'normal',ready:false}};

@@ -83,6 +83,8 @@ await page.evaluate(()=>document.documentElement.style.setProperty('--paper','#1
 await page.click('.collaboration-chip[data-agent-target="frontdesk"]');await page.waitForSelector('.collaboration-model-dialog[open] input[value="p/long-model-99"]');await page.locator('input[value="p/long-model-99"]').click();await page.screenshot({path:path.join(out,'model-actions-dark-320.png')});await page.keyboard.press('Escape');
 await page.evaluate(()=>fixture.stale());await page.waitForFunction(()=>document.querySelector('.collaboration-chip')?.dataset.freshness==='stale');
 assert.equal(await page.$eval('.collaboration-dot',node=>getComputedStyle(node).borderStyle),'dashed','stale differs by shape, not healthy color');
+assert.match(await page.$eval('.collaboration-chip',node=>node.title),/上次模型：a/);
+assert.doesNotMatch(await page.$eval('.collaboration-model',node=>node.textContent),/当前模型/);
 await page.evaluate(()=>fixture.fail());await page.waitForFunction(()=>document.querySelector('.collaboration-note')?.textContent.includes('synthetic status failure'));
 await page.click('.collaboration-details');assert.equal(await page.$eval('dialog.collaboration-agent-dialog .collaboration-note',node=>node.checkVisibility()&&node.textContent.includes('synthetic status failure')),true,'read errors stay reachable');await page.keyboard.press('Escape');
 await page.screenshot({path:path.join(out,'compact-strip-320.png'),fullPage:true});assert.deepEqual(errors,[]);

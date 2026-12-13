@@ -143,6 +143,7 @@ try {
   await invoke(shell, 'settings.providers.save', {operation:'create',provider:'reset-local',baseUrl:'http://127.0.0.1:' + server.address().port + '/v1',api:'openai-completions',models:[{id:'scripted'}],credential:{action:'replace',value:'synthetic-local-only'}});
   await shell.click('#open-settings');
   await shell.waitForSelector('#settings-dialog[open]');
+  await shell.click('[data-settings-section="settings-provider"]');
   await shell.click('[data-settings-section="settings-models"]');
   await shell.waitForSelector('[data-default-role="frontdesk"] option[value="reset-local/scripted"]');
   for (const role of ['frontdesk', 'orchestrator', 'worker']) await shell.select('[data-default-role="' + role + '"]', 'reset-local/scripted');

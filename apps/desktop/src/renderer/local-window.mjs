@@ -14,18 +14,67 @@ export function viewportWindowEnvironment(layer, { defaultRect = () => ({x:24,y:
   return {
     measure() { const viewport={x:0,y:0,width:doc.documentElement.clientWidth,height:doc.documentElement.clientHeight};const parent=layer.parentElement;const box=parent&&parent!==doc.body?parent.getBoundingClientRect():viewport;const x=Math.max(0,box.x),y=Math.max(0,box.y);return {bounds:{x,y,width:Math.max(0,Math.min(viewport.width,box.x+box.width)-x),height:Math.max(0,Math.min(viewport.height,box.y+box.height)-y)},defaultRect:typeof defaultRect === 'function' ? defaultRect() : defaultRect,epoch:typeof epoch === 'function' ? epoch() : epoch}; },
     toLocal: (x,y) => ({x,y}),
-    subscribe(invalidate) { win.addEventListener('resize',invalidate); doc.addEventListener('scroll',invalidate,true); win.visualViewport?.addEventListener('resize',invalidate);const observer=typeof win.ResizeObserver==='function'?new win.ResizeObserver(invalidate):null; if(layer.parentElement)observer?.observe(layer.parentElement);const visibility=typeof win.MutationObserver==='function'?new win.MutationObserver(invalidate):null;for(let ancestor=layer;ancestor;ancestor=ancestor.parentElement)visibility?.observe(ancestor,{attributes:true,attributeFilter:['hidden','style','class','inert','aria-hidden']});return () => {visibility?.disconnect();observer?.disconnect();win.removeEventListener('resize',invalidate); doc.removeEventListener('scroll',invalidate,true); win.visualViewport?.removeEventListener('resize',invalidate); }; }
+    subscribe(invalidate) {
+      win.addEventListener('resize',invalidate);doc.addEventListener('scroll',invalidate,true);
+      win.addEventListener('nozeli-editor-scroll',invalidate);
+      win.visualViewport?.addEventListener('resize',invalidate);
+      const observer=typeof win.ResizeObserver==='function'?new win.ResizeObserver(invalidate):null;
+      if(layer.parentElement)observer?.observe(layer.parentElement);
+      const visibility=typeof win.MutationObserver==='function'?new win.MutationObserver(invalidate):null;
+      for(let ancestor=layer;ancestor;ancestor=ancestor.parentElement)visibility?.observe(ancestor,{attributes:true,attributeFilter:['hidden','style','class','inert','aria-hidden']});
+      return ()=>{
+        visibility?.disconnect();observer?.disconnect();win.removeEventListener('resize',invalidate);
+        doc.removeEventListener('scroll',invalidate,true);win.removeEventListener('nozeli-editor-scroll',invalidate);
+        win.visualViewport?.removeEventListener('resize',invalidate);
+      };
+    }
   };
 }
 export const defaultLocalWindowView = () => ({schema:1,revision:0,placement:{mode:'auto'},size:null,collapsed:false,hidden:false});
 export function validLocalWindowView(value) {
   return (value?.schema === 1 || value?.schema === 2 && value.placement?.space === 'source-page') && Number.isSafeInteger(value.revision) && value.revision >= 0 && ['auto','manual'].includes(value.placement?.mode) && (value.placement.mode === 'auto' || [value.placement.x,value.placement.y].every(Number.isFinite)) && (value.size === null || value.size && [value.size.width,value.size.height].every(n => Number.isFinite(n) && n > 0)) && typeof value.collapsed === 'boolean' && typeof value.hidden === 'boolean';
 }
+// Only viewport defaults can supply a protected text rect. It is a live
+// measurement, never part of a saved position or source-page coordinates.
+function autoSource(state, measured) {
+  return state.placement.mode === 'auto' && !state.placement.space ? measured.defaultRect.avoid : null;
+}
+
+function avoidSource(rect, bounds, source) {
+  const {x,y,width,height} = source;
+  if (!(width > 0 && height > 0 && Number.isFinite(x + width) && Number.isFinite(y + height))) return;
+  if (rect.x >= x + width || rect.x + rect.width <= x || rect.y >= y + height || rect.y + rect.height <= y) return;
+
+  const gap = 8, bottom = bounds.y + bounds.height;
+  const above = y - bounds.y, below = bottom - (y + height);
+  const room = Math.max(above, below);
+  if (room < rect.height) {
+    // Try a full-size window beside the source before shortening it.
+    const right = bounds.x + bounds.width;
+    if (right - (x + width) >= rect.width) {
+      rect.x = Math.min(right - rect.width, x + width + gap);
+      return;
+    }
+    if (x - bounds.x >= rect.width) {
+      rect.x = Math.max(bounds.x, x - rect.width - gap);
+      return;
+    }
+    // Don't trade the header and composer for a sliver of free space.
+    // If neither side is usable, keep the window usable and allow overlap.
+    if (room >= 240) rect.height = room;
+  }
+  rect.y = below >= above ? Math.min(bottom - rect.height, y + height + gap)
+                          : Math.max(bounds.y, y - rect.height - gap);
+}
+
 export function localWindowRect(state, measured) {
   const b = measured.bounds, d = measured.defaultRect;
   const width = Math.max(0,Math.min(b.width,state.size?.width ?? d.width)), height = Math.max(0,Math.min(b.height,state.collapsed ? 36 : state.size?.height ?? d.height));
   const x = state.placement.mode === 'manual' ? state.placement.x : d.x, y = state.placement.mode === 'manual' ? state.placement.y : d.y;
-  return {x:Math.max(b.x,Math.min(x,b.x+b.width-width)),y:Math.max(b.y,Math.min(y,b.y+b.height-height)),width,height};
+  const rect = {x:Math.max(b.x,Math.min(x,b.x+b.width-width)),y:Math.max(b.y,Math.min(y,b.y+b.height-height)),width,height};
+  const source = autoSource(state, measured);
+  if (source) avoidSource(rect, b, source);
+  return rect;
 }
 export function mountLocalWindow({layer,key,title,body,actions,state=defaultLocalWindowView(),environment=viewportWindowEnvironment(layer),commitView,beforeHide,requestClose,onError=()=>{}}) {
   const doc = layer.ownerDocument, win = doc.defaultView, reg = registry(doc), token = Symbol(), cleanups = [];
@@ -41,7 +90,7 @@ export function mountLocalWindow({layer,key,title,body,actions,state=defaultLoca
   const requestHide=()=>requestClose?.()??api.hide();
   const fold = button('收起',()=>api.collapse(!view.collapsed)), close = button('关闭',requestHide);
   fold.dataset.localWindowCollapse='';close.dataset.localWindowHide='';
-  setActionButton(fold,'collapse',{label:'收起窗口'});setActionButton(close,'close-view',{label:'关闭窗口'});
+  setActionButton(close,'close-view',{label:'关闭窗口'});
   header.append(caption,fold,close);
   const content = doc.createElement('div'); content.className='local-window-body'; if(body)content.append(body); if(actions)content.append(actions);
   const notice = doc.createElement('div'); notice.className='local-window-error'; notice.hidden=true; notice.setAttribute('role','alert');
@@ -75,7 +124,10 @@ export function mountLocalWindow({layer,key,title,body,actions,state=defaultLoca
     const migrated=environment.migrateView?.(view,next);if(migrated){view=migrated;dirty=true;}
     measured=next;rect=localWindowRect(view,measured);
     paintRect(rect);
-    node.hidden=view.hidden||next.visible===false;node.classList.toggle('is-collapsed',view.collapsed);content.hidden=view.collapsed;resize.hidden=view.collapsed;setActionButton(fold,view.collapsed?'expand':'collapse',{label:view.collapsed?'展开窗口':'收起窗口'});fold.setAttribute('aria-expanded',String(!view.collapsed));
+    node.classList.toggle('has-auto-source', Boolean(autoSource(view, measured)));
+    node.hidden=view.hidden||next.visible===false;node.classList.toggle('is-collapsed',view.collapsed);content.hidden=view.collapsed;resize.hidden=view.collapsed;
+    setActionButton(fold,view.collapsed?'expand-window':'collapse-window');
+    fold.setAttribute('aria-expanded',String(!view.collapsed));
     const publication=publish(geometryRetries);if(migrated)void persist('reset').catch(()=>{});return publication;
   }
   function schedule() { if(!frame)frame=win.requestAnimationFrame(()=>{frame=0;paint();}); }
@@ -108,12 +160,23 @@ export function mountLocalWindow({layer,key,title,body,actions,state=defaultLoca
     const start=environment.toLocal(event.clientX,event.clientY,event); gesture={id:event.pointerId,pointerType:event.pointerType,target:event.currentTarget,mode,start,rect:{...rect},original:structuredClone(view),moved:false};
     event.currentTarget.setPointerCapture(event.pointerId);node.style.zIndex=String(++reg.z);event.preventDefault();
   }
+  function manualMove(base,dx,dy){
+    // First move adopts an auto-shortened window's visible size. Home still
+    // resets both size and placement; a collapsed header never sets size.
+    if(autoSource(view,measured)&&!view.collapsed&&base.height<Math.min(measured.bounds.height,view.size?.height??measured.defaultRect.height)){
+      view.size={width:base.width,height:base.height};
+    }
+    view.placement=placement('manual',base.x+dx,base.y+dy);
+  }
   function track(g,event) {
     const point=environment.toLocal(event.clientX,event.clientY,event),dx=point.x-g.start.x,dy=point.y-g.start.y;
     if(!g.moved&&Math.hypot(dx,dy)<3)return false;
     g.moved=true;
-    view.placement=placement('manual',g.rect.x+(g.mode==='move'?dx:0),g.rect.y+(g.mode==='move'?dy:0));
-    if(g.mode==='resize')view.size={width:Math.max(160,g.rect.width+dx),height:Math.max(100,g.rect.height+dy)};
+    if(g.mode==='move')manualMove(g.rect,dx,dy);
+    else{
+      view.placement=placement('manual',g.rect.x,g.rect.y);
+      view.size={width:Math.max(160,g.rect.width+dx),height:Math.max(100,g.rect.height+dy)};
+    }
     return true;
   }
   function moving(event) {
@@ -134,7 +197,19 @@ export function mountLocalWindow({layer,key,title,body,actions,state=defaultLoca
     if(frame){win.cancelAnimationFrame(frame);frame=0;}
     if(g.moved){paint();void persist(g.mode).catch(()=>{});}
   }
-  function keys(event,mode) { if(event.target!==event.currentTarget||event.isComposing||composing)return;if(event.key==='Home'){event.preventDefault();void api.reset().catch(()=>{});return;}if(!event.key.startsWith('Arrow'))return;event.preventDefault();const step=event.shiftKey?1:10,dx=event.key==='ArrowLeft'?-step:event.key==='ArrowRight'?step:0,dy=event.key==='ArrowUp'?-step:event.key==='ArrowDown'?step:0;view.placement=placement('manual',rect.x+(mode==='move'?dx:0),rect.y+(mode==='move'?dy:0));if(mode==='resize')view.size={width:Math.max(160,rect.width+dx),height:Math.max(100,rect.height+dy)};paint();dirty=true;clearTimeout(keyboardTimer);keyboardTimer=setTimeout(()=>{keyboardTimer=0;void persist('move');},180); }
+  function keys(event,mode) {
+    if(event.target!==event.currentTarget||event.isComposing||composing)return;
+    if(event.key==='Home'){event.preventDefault();void api.reset().catch(()=>{});return;}
+    if(!event.key.startsWith('Arrow'))return;
+    event.preventDefault();
+    const step=event.shiftKey?1:10,dx=event.key==='ArrowLeft'?-step:event.key==='ArrowRight'?step:0,dy=event.key==='ArrowUp'?-step:event.key==='ArrowDown'?step:0;
+    if(mode==='move')manualMove(rect,dx,dy);
+    else{
+      view.placement=placement('manual',rect.x,rect.y);
+      view.size={width:Math.max(160,rect.width+dx),height:Math.max(100,rect.height+dy)};
+    }
+    paint();dirty=true;clearTimeout(keyboardTimer);keyboardTimer=setTimeout(()=>{keyboardTimer=0;void persist('move');},180);
+  }
   function listen(target,type,fn,options) { target.addEventListener(type,fn,options);cleanups.push(()=>target.removeEventListener(type,fn,options)); }
   for(const [target,mode] of [[header,'move'],[resize,'resize']]){listen(target,'pointerdown',e=>down(e,mode));listen(target,'keydown',e=>keys(e,mode));listen(target,'lostpointercapture',()=>{if(gesture?.pointerType!=='mouse')cancel();});}
   // If a platform dropped the release entirely, the next press starts clean.
@@ -147,7 +222,7 @@ export function mountLocalWindow({layer,key,title,body,actions,state=defaultLoca
   function transition(run) {const next=visibility.catch(()=>{}).then(run);visibility=next;return next;}
   async function flushStable() {cancel();if(keyboardTimer){clearTimeout(keyboardTimer);keyboardTimer=0;await persist('move');}await saves;await publications;if(failure)throw failure;}
   const api={node,header,snapshot:()=>structuredClone(view),
-    show(opener) {return transition(async()=>{entry=opener?.focus?opener:doc.activeElement;view.hidden=false;view.collapsed=false;await paint();return persist('hide');});},
+    show(opener) {return transition(async()=>{entry=opener?.focus?opener:doc.activeElement;node.style.zIndex=String(++reg.z);view.hidden=false;view.collapsed=false;await paint();return persist('hide');});},
     async collapse(value=true) {cancel();view.collapsed=value;await paint();return persist('collapse');},
     hide() {return transition(async()=>{try{if(composing)throw Error('请先完成输入法组合，草稿仍保留。');await beforeHide?.();}catch(error){reportOperation(error);throw error;}operationFailure=null;paintNotice();await flushStable();cancel();view.hidden=true;await paint();try{await persist('hide');}catch(error){view.hidden=false;paint();throw error;}entry?.focus?.({preventScroll:true});});},
     async reset() {cancel();view.placement=placement('auto');view.size=null;await paint();return persist('reset');},

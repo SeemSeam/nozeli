@@ -56,7 +56,7 @@ export function codeMirrorAdapter(view, { readOnly = false } = {}) {
     },
     onScroll(listener) { live(); view.scrollDOM.addEventListener('scroll', listener, { passive: true }); return () => view.scrollDOM.removeEventListener('scroll', listener); },
     setViewportHeight(height) { live(); const size = Math.max(0, Number(height) || 0); view.dom.style.height = size + 'px'; view.dom.style.removeProperty('max-height'); view.scrollDOM.style.minHeight = '0'; view.scrollDOM.style.overflow = 'auto'; view.requestMeasure?.(); },
-    coordsAtOffset(offset) { live(); checkOffset(this.getText(), offset); return view.coordsAtPos(offset); },
+    coordsAtOffset(offset) { live(); checkOffset(view.state.doc, offset); return view.coordsAtPos(offset); },
     onComposition({ start, end } = {}) { live(); const element = view.dom; const onStart = () => start?.(); const onEnd = () => end?.(); element.addEventListener('compositionstart', onStart); element.addEventListener('compositionend', onEnd); return () => { element.removeEventListener('compositionstart', onStart); element.removeEventListener('compositionend', onEnd); }; },
     setSelection(anchor, head = anchor) { live(); const text = this.getText(); checkOffset(text, anchor); checkOffset(text, head); view.dispatch({ selection: { anchor, head } }); },
     applyEdit(edit) { live(); if (readOnly) throw new Error('Editor is read-only.'); view.dispatch({ changes: validateEdit(this.getText(), edit), userEvent: 'input', annotations: isolateHistory.of('full') }); },

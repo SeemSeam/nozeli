@@ -1,8 +1,8 @@
 // [EVIDENCE LABEL: renderer raw-message injection] Actual Electron regression
-// for the Design-1 compact material-anchored discussion card: ~28px header
+// for the Design-1 compact material-anchored discussion card: compact header
 // (number/title/more/collapse, NO font dropdown), source behind the number as
-// an on-demand details, ~32px empty composer that auto-grows to ~4 lines then
-// scrolls, send inside the composer row, busy/IME-safe sending, draft+height
+// on-demand details, a two-line empty composer that grows then scrolls,
+// send in the composer action row, busy/IME-safe sending, draft+height
 // retention across async replies and failures, secondary actions behind the
 // card menu with confirmed destructive removal, and global conversation size.
 // Replies are synthetic canonical messages injected through the production
@@ -24,29 +24,43 @@ try{
  for(let i=0;i<150;i++){try{browser=await puppeteer.connect({browserURL:'http://127.0.0.1:'+port,defaultViewport:null});break;}catch{await new Promise(r=>setTimeout(r,100));}}
  const shell=await surface(s=>s.role==='shell');await prepareReading(shell);await shell.locator('#pick-project').click();await shell.locator('#file-tree button[data-path="a.txt"]').click();
  const page=await surface(s=>s.role==='surface'&&s.kind==='document'&&s.relPath==='a.txt');await page.waitForFunction(()=>window.__nozeliInput?.text().startsWith('A selected'));
- await page.evaluate(()=>window.__nozeliInput.select(2,10));await page.locator('#selection-discuss').click();await page.waitForSelector('.tag-chat-window .tag-composer .tag-editor');
+ const tagWindow='.local-window.tag-discuss';
+ const tagEditor=`${tagWindow} .tag-editor`;
+ await page.locator('#text-host .cm-line').click();
+ await page.keyboard.down('Control');await page.keyboard.press('Home');await page.keyboard.up('Control');
+ await page.keyboard.press('ArrowRight');await page.keyboard.press('ArrowRight');
+ await page.keyboard.down('Shift');
+ for(let i=0;i<'selected'.length;i++)await page.keyboard.press('ArrowRight');
+ await page.keyboard.up('Shift');
+ assert.equal(await page.evaluate(()=>{const i=window.__nozeliInput,s=i.selection();return i.text().slice(s.from,s.to);}), 'selected');
+ await page.locator('#selection-menu:not([hidden]) #selection-discuss').click();
+ await page.waitForSelector(tagEditor,{visible:true});
  const box=()=>page.evaluate(()=>{const e=document.querySelector('.tag-composer .tag-editor'),c=getComputedStyle(e),b=e.getBoundingClientRect();return {h:b.height,sh:e.scrollHeight,ch:e.clientHeight,fs:c.fontSize,lh:parseFloat(c.lineHeight)||parseFloat(c.fontSize)*1.6,value:e.value};});
  const userBubbles=()=>page.$$eval('.tag-transcript .tag-message-user',ns=>ns.map(n=>n.textContent));
- const typeLines=async lines=>{await page.locator('.tag-composer .tag-editor').click();for(let i=0;i<lines;i++){await page.keyboard.type('Draft line '+i+' with some real content.');if(i<lines-1)await page.keyboard.press('Enter');}};
- const ctrlEnter=async()=>{await page.keyboard.down('Control');await page.keyboard.press('Enter');await page.keyboard.up('Control');};
+ const typeLines=async lines=>{await page.locator('.tag-composer .tag-editor').click();for(let i=0;i<lines;i++){await page.keyboard.type('Draft line '+i+' with some real content.');if(i<lines-1){await page.keyboard.down('Shift');await page.keyboard.press('Enter');await page.keyboard.up('Shift');}}};
  const syntheticKey=async init=>page.evaluate(init=>{const e=document.querySelector('.tag-composer .tag-editor');e.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true,cancelable:true,...init}));},init);
  assert(await page.evaluate(()=>{const e=document.querySelector('.tag-delivery');return !e||e.hidden||!e.textContent.trim();}),'idle card shows no always-visible shortcut/status row');
- const head=await page.$eval('.tag-chat-window .note-projection-head',e=>({h:e.getBoundingClientRect().height,ordinal:Boolean(e.querySelector('button.tag-ordinal')),title:Boolean(e.closest('.local-window')?.querySelector('.tag-window-title')??e.querySelector('.tag-window-title')),more:Boolean(e.querySelector('[data-tag-more]')),close:Boolean(e.closest('.local-window')?.querySelector('[data-local-window-collapse]')??e.querySelector('.tag-close')),fontInCard:e.closest('.tag-chat-window').querySelectorAll('[data-chat-font]').length}));
- assert(head.h<=36,'head stays compact (<=36px), got '+head.h);assert(head.ordinal&&head.title&&head.more&&head.close,'window carries number/title/more/collapse');
+ const head=await page.$eval(`${tagWindow} [data-local-window-header]`,e=>({h:e.getBoundingClientRect().height,ordinal:Boolean(e.querySelector('button.tag-ordinal')),title:Boolean(e.querySelector('.tag-window-title')),more:Boolean(e.querySelector('[data-tag-more]')),fold:Boolean(e.querySelector('[data-local-window-collapse]')),fontInCard:e.closest('.local-window').querySelectorAll('[data-chat-font]').length}));
+ assert(head.h<=40,'head stays compact (<=40px), got '+head.h);assert(head.ordinal&&head.title&&head.more&&head.fold,'window carries number/title/more/collapse');
  assert.equal(head.fontInCard,0,'per-card font dropdown removed; size is owned by global settings');
  // --- Source behind the number: closed details occupies no row; open shows quote.
- assert(await page.$eval('details.tag-source',e=>e.hidden||!e.open),'closed source details occupies no persistent row');
- await page.locator('.tag-chat-window .tag-ordinal').click();
- await page.waitForSelector('details.tag-source:not([hidden])',{timeout:10000});
- assert(await page.$eval('details.tag-source',e=>e.open&&e.querySelector('.tag-source-quote')?.textContent.includes('selected')),'opening the number shows the frozen source quote');
- await page.locator('.tag-chat-window .tag-ordinal').click();await page.waitForFunction(()=>document.querySelector('details.tag-source')?.hidden);
+ const sourceDetails=`${tagWindow} details.tag-source`;
+ const sourceNumber=`${tagWindow} .tag-ordinal`;
+ assert(await page.$eval(sourceDetails,e=>e.hidden&&!e.open),'closed source details occupies no persistent row');
+ await page.locator(sourceNumber).click();
+ const sourceQuote=await page.waitForSelector(`${sourceDetails}[open] .tag-source-quote`,{visible:true,timeout:10000});
+ assert.equal(await sourceQuote.evaluate(quote=>quote.textContent),'selected','opening the number shows the exact frozen source quote');
+ await page.locator(sourceNumber).click();
+ await page.waitForSelector(`${sourceDetails}[hidden]:not([open])`);
  // --- No welcome bubble in the tag transcript before the first explicit send.
  assert.equal(await page.$$eval('.tag-transcript .tag-message',ns=>ns.length),0,'no welcome/shortcut bubble; empty transcript until the user actually speaks');
 assert(await page.evaluate(()=>{const e=document.querySelector('.tag-delivery');return !e||e.hidden||!e.textContent.trim();}),'idle card shows no always-visible shortcut/status row');
 // The empty editor reserves two text lines and keeps actions below it.
 const empty=await box();assert(empty.h>=empty.lh*2,'empty composer reserves two lines');assert(empty.sh<=empty.ch+4,'empty composer does not scroll');
-await typeLines(6);const grown=await box();
-assert(grown.h>empty.h,'multi-line draft grows the composer');assert(grown.sh>grown.ch,'long drafts scroll inside the capped editor');assert(grown.h<grown.lh*5.2,'cap keeps the composer near four text rows');
+await typeLines(12);const grown=await box();
+assert(grown.h>empty.h,'multi-line draft grows the composer');
+assert(grown.sh>grown.ch,'long drafts scroll inside the capped editor');
+assert(grown.h<=160,'the editor stays within its compact height cap');
 // --- D. send button lives inside the composer row and submits the draft.
 assert(await page.$eval('.tag-composer',row=>row.querySelector('.discussion-composer-actions .tag-send').getBoundingClientRect().top>=row.querySelector('textarea.tag-editor').getBoundingClientRect().bottom),'send action follows the editor in its own row');
 const beforeUsers=(await userBubbles()).length;await page.locator('.tag-composer .tag-send').click();
@@ -60,66 +74,62 @@ await page.waitForFunction(()=>document.querySelector('.tag-transcript')?.textCo
 const afterReply=await box();assert(afterReply.value===grownAgain.value,'async reply does not clear the nonempty draft');assert(afterReply.h>empty.h*1.5,'async reply does not shrink the grown composer back to the empty row');
 // --- E. busy permits typing but never an accidental send; IME guarded.
 await page.locator('.tag-composer .tag-editor').click();await page.keyboard.down('Control');await page.keyboard.press('a');await page.keyboard.up('Control');
-await page.keyboard.type('busy round question');await ctrlEnter();
+await page.keyboard.type('busy round question');await page.keyboard.press('Enter');
 await page.waitForFunction(text=>[...document.querySelectorAll('.tag-transcript .tag-message-user')].some(node=>node.textContent.includes(text)),{},'busy round question');
 await page.evaluate(()=>__tagCompact.deliver([{id:'r2',requestId:'compact-2',role:'qa',sequence:21,text:'',durable:true,jobStatus:'running'}]));
 await page.waitForFunction(()=>document.querySelector('.tag-composer .tag-send')?.disabled===true);
  await typeLines(3);const busy=await box();assert(busy.value.includes('Draft line 2'),'typing stays possible while a reply is pending');
  const usersWhileBusy=(await userBubbles()).length;
- await ctrlEnter();await new Promise(r=>setTimeout(r,400));
- assert.equal((await userBubbles()).length,usersWhileBusy,'Ctrl+Enter cannot send while the send button is disabled (busy)');
- await syntheticKey({ctrlKey:true,isComposing:true});await syntheticKey({ctrlKey:true,keyCode:229,which:229});await new Promise(r=>setTimeout(r,400));
+ await page.keyboard.press('Enter');await new Promise(r=>setTimeout(r,400));
+ assert.equal((await userBubbles()).length,usersWhileBusy,'Enter cannot send while the send button is disabled (busy)');
+ await syntheticKey({isComposing:true});await syntheticKey({keyCode:229,which:229});await new Promise(r=>setTimeout(r,400));
  assert.equal((await userBubbles()).length,usersWhileBusy,'IME composition (isComposing / keyCode 229) never sends');
  // --- F. genuine failure retains the draft AND its grown height, then recovers.
  await page.evaluate(()=>{__tagCompact.mode='reject';__tagCompact.deliver([{id:'r2',requestId:'compact-2',role:'qa',sequence:21,text:'',durable:true,jobStatus:'failed'}]);});
  await page.waitForFunction(()=>document.querySelector('.tag-chat-window')?.textContent.includes('失败')||document.querySelector('.tag-delivery')?.textContent.includes('失败'));
- const failedDraft=await box();assert(failedDraft.value.includes('Draft line 2'),'failed delivery keeps the draft text');assert(failedDraft.h>empty.h*1.5,'failed delivery keeps the grown composer height');
- await page.evaluate(()=>{__tagCompact.mode='accept';});const beforeRetry=(await userBubbles()).length;await ctrlEnter();
+ const failedDraft=await box();assert.equal(failedDraft.value,busy.value,'failed delivery keeps the exact draft');assert(Math.abs(failedDraft.h-busy.h)<=1,'failed delivery keeps the pre-failure composer height');
+ await page.evaluate(()=>{__tagCompact.mode='accept';});const beforeRetry=(await userBubbles()).length;await page.keyboard.press('Enter');
  await page.waitForFunction(n=>document.querySelectorAll('.tag-transcript .tag-message-user').length>n,{},beforeRetry);
  assert.equal((await box()).value==='',true,'explicit retry send clears the draft after acceptance');
  // --- G. secondary actions in the card menu; removal confirms; collapse!=delete.
- await page.locator('.tag-chat-window [data-tag-more]').click();
- const menu=await page.waitForSelector('.nozeli-context-menu:not([hidden])',{timeout:10000});
+ await page.locator(`${tagWindow} [data-tag-more]`).click();
+ const menu=await page.waitForSelector('#tag-card-menu:not([hidden])',{visible:true});
  const menuText=await menu.evaluate(e=>e.textContent);
  assert(menuText.includes('移除标签'),'card menu carries the destructive removal action');
  assert(menuText.includes('折叠')||menuText.includes('收起'),'card menu carries collapse (never destructive)');
- const removeItem=await page.$('xpath/.//div[contains(@class,"nozeli-context-menu") and not(@hidden)]//button[contains(normalize-space(.),"移除标签")]');await removeItem.click();
+ const removeSelector='#tag-card-menu:not([hidden]) [data-command="card-remove"]';
+ await page.locator(removeSelector).click();
  await page.waitForSelector('#action-confirmation[open]',{timeout:10000});
  const annotations=async()=>page.evaluate(async()=>{const r=await nozeli.invoke('annotation.list',{projectId:window.__workspaceScope.projectId,relPath:'a.txt'});return r.ok?(r.value.annotations||[]).map(n=>({id:n.id,history:(n.projection?.history||[]).length})):[{error:r.error.message}];});
  const beforeRemove=await annotations();
  await page.locator('#action-confirmation-cancel').click();await page.waitForFunction(()=>!document.querySelector('#action-confirmation')?.open);
  assert((await annotations()).length===beforeRemove.length,'cancelled confirmation removes nothing');
- const foldSelector=await page.$('.local-window:has(.tag-chat-window) [data-local-window-collapse]')?'.local-window:has(.tag-chat-window) [data-local-window-collapse]':'.tag-chat-window .tag-close';
- await page.locator(foldSelector).click();await page.waitForSelector('.local-window.is-collapsed:has(.tag-chat-window), .tag-chat-window.is-collapsed');
+ const foldSelector=`${tagWindow} [data-local-window-collapse]`;
+ await page.locator(foldSelector).click();await page.waitForSelector(`${tagWindow}.is-collapsed`);
  assert((await annotations()).length===beforeRemove.length,'collapse is not delete: the annotation survives');
- await page.locator(foldSelector).click();await page.waitForFunction(()=>!document.querySelector('.local-window.is-collapsed:has(.tag-chat-window), .tag-chat-window.is-collapsed'));
- await page.locator('.tag-chat-window [data-tag-more]').click();
- const removeItem2=await page.waitForSelector('xpath/.//div[contains(@class,"nozeli-context-menu") and not(@hidden)]//button[contains(normalize-space(.),"移除标签")]',{timeout:10000});await removeItem2.click();
- await page.locator('#action-confirmation-accept').click();await page.waitForFunction(()=>!document.querySelector('.tag-chat-window'));
+ await page.locator(foldSelector).click();await page.waitForSelector(tagEditor,{visible:true});
+ await page.locator(`${tagWindow} [data-tag-more]`).click();
+ await page.locator(removeSelector).click();
+ await page.locator('#action-confirmation-accept').click();await page.waitForSelector(tagWindow,{hidden:true});
  const afterRemove=await annotations();
  assert(afterRemove.length===beforeRemove.length&&afterRemove.some(n=>n.history>=1),'removing the projection keeps the persisted conversation history (messages are not deleted)');
- // --- H. global settings own the size: conversation menu resizes the composer;
+ // --- H. project-wide conversation font size applies to the tag composer;
  // no per-tag font control anywhere in a fresh card.
- // Fresh card via a REAL right-click position discussion (the removed-tag
- // state suppresses the old programmatic selection toolbar path).
+ // Open a fresh file discussion from the document context menu.
  await page.evaluate(()=>{__tagCompact.deliver([]);});
  const freshLeaf=await page.evaluate(()=>{const leaf=document.querySelector('#text-host .cm-line, #text-preview [data-md-from]');const b=leaf.getBoundingClientRect();return {x:b.left+Math.min(40,b.width/2),y:b.top+b.height/2};});
  await page.mouse.click(freshLeaf.x,freshLeaf.y,{button:'right'});await page.waitForSelector('#document-context-menu:not([hidden])',{timeout:15000});
- await page.click('#document-context-menu [data-command="discuss-here"]');await page.waitForSelector('.tag-chat-window .tag-composer .tag-editor');
+ await page.click('#document-context-menu [data-command="discuss-here"]');await page.waitForSelector(tagEditor,{visible:true});
  const beforeFont=await box();
- await page.waitForSelector('.tag-chat-window .tag-composer .tag-editor',{visible:true});
- // The ACTUAL global control: settings → 项目阅读 → 对话与标签字号
+ // Settings → 阅读与对话 → 对话与标签字号
  // (per-project conversationFontSize shared by all discussion surfaces).
  await shell.bringToFront();await shell.click('#open-settings');
- try{await shell.waitForSelector('select[data-project-reading="conversationFontSize"]',{timeout:8000});}catch{
-   await shell.click('[data-settings-section="settings-project-reading"]');
-   await shell.waitForSelector('select[data-project-reading="conversationFontSize"]',{timeout:10000}).catch(async()=>{
-     throw new Error('settings project-reading font select missing; dialog state='+JSON.stringify(await shell.evaluate(()=>({status:document.querySelector('.settings-status, [role="status"]')?.textContent??null,sections:[...document.querySelectorAll('[data-settings-section]')].map(node=>node.dataset.settingsSection)}))));
-   });
- }
- await shell.$eval('select[data-project-reading="conversationFontSize"]',node=>{node.value='22';node.dispatchEvent(new Event('change',{bubbles:true}));});
- await shell.waitForFunction(()=>document.body.textContent.includes('已应用并保存到当前项目'),{timeout:10000},'the real workspace.settings persistence path confirmed its saved status');
- await shell.keyboard.press('Escape');
+ await shell.locator('#settings-dialog[open] [data-settings-section="settings-project-reading"]').click();
+ const fontSelect='#settings-project-reading select[data-project-reading="conversationFontSize"]';
+ await shell.waitForSelector(fontSelect,{visible:true});
+ assert.deepEqual(await shell.select(fontSelect,'22'),['22']);
+ await shell.waitForFunction(()=>document.querySelector('#settings-project-reading [role="status"]')?.textContent.includes('已应用并保存到当前项目'),{timeout:10000});
+ await shell.locator('#settings-close').click();
  await page.bringToFront();
  const beforePx=parseFloat(beforeFont.fs);assert(Number.isFinite(beforePx)&&beforePx<22,'beforeFont numeric baseline: '+beforeFont.fs);
  try{await page.waitForFunction(before=>parseFloat(getComputedStyle(document.querySelector('.tag-composer .tag-editor')).fontSize)>before,{timeout:15000},beforePx);}catch(error){const dump=await page.evaluate(()=>({conversationFont:getComputedStyle(document.documentElement).getPropertyValue('--conversation-font'),editorFont:getComputedStyle(document.querySelector('.tag-composer .tag-editor')).fontSize,editorInline:document.querySelector('.tag-composer .tag-editor')?.style?.cssText??null})).catch(()=>null);const shellSelect=await shell.evaluate(()=>document.querySelector('select[data-project-reading="conversationFontSize"]')?.value??null).catch(()=>null);throw new Error('live cross-surface font update failed — '+JSON.stringify({dump,shellSelect})+' (var updated ⇒ CSS; var stale ⇒ broadcast) | '+error.message);}

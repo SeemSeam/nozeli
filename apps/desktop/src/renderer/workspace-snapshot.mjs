@@ -24,7 +24,8 @@ import {createDiscussionTransport,createDiscussionThread,createThreadMessageSour
 import {mountLocalWindow,ensureLocalWindowLayer,viewportWindowEnvironment} from './local-window.mjs';
 import {createLocalWindowView} from './local-window-view.mjs';
 import {migrateLegacyCardOffset,consumableLegacyCardOffset,cardWindowOwnerId} from './snapshot-card-view.mjs';
-import {menuShortcut,mountContextMenu} from './context-menu.mjs';
+import {mountContextMenu} from './context-menu.mjs';
+import {bindComposerKeys,composerShortcutHint} from './conversation-composer-keys.mjs';
 import {panelButton,panelMenuPosition} from './panel-menu.mjs';
 
 export function mountWorkspaceSnapshot({invoke,getProjectId,toast=()=>{},openConversation=null,subscribe=null}){
@@ -416,13 +417,13 @@ export function mountWorkspaceSnapshot({invoke,getProjectId,toast=()=>{},openCon
     cardTaskReceipt=document.createElement('span');cardTaskReceipt.className='snapshot-card-task-receipt';cardTaskReceipt.setAttribute('role','status');cardTaskReceipt.hidden=true;
     cardThreadEl=document.createElement('span');cardThreadEl.className='tag-transcript snapshot-card-thread';cardThreadEl.setAttribute('role','log');cardThreadEl.setAttribute('aria-label','此涂鸦的完整讨论');
     renderTranscript=mountThreadTranscript(cardThreadEl);
-    cardText=document.createElement('textarea');cardText.rows=1;cardText.placeholder='关于这处涂鸦，聊一聊…';cardText.title=menuShortcut('Ctrl/Cmd+Enter 发送讨论');cardText.setAttribute('aria-label','讨论说明');cardText.className='snapshot-card-text';
+    cardText=document.createElement('textarea');cardText.rows=2;cardText.placeholder=composerShortcutHint(false,true);cardText.setAttribute('aria-label','讨论说明');cardText.className='tag-editor snapshot-card-text';
     cardStatusLine=document.createElement('span');cardStatusLine.className='snapshot-card-status';cardStatusLine.setAttribute('role','status');cardStatusLine.hidden=true;cardHeading.append(cardStatusLine);
     const row=document.createElement('div');row.className='snapshot-card-actions snapshot-card-secondary';row.hidden=true;
-    cardSend=document.createElement('button');cardSend.type='button';setActionButton(cardSend,'send',{label:'发送讨论'});cardSend.className='snapshot-card-send';
+    cardSend=document.createElement('button');cardSend.type='button';cardSend.className='tag-send';setActionButton(cardSend,'send',{label:'发送讨论'});
     cardTask=document.createElement('button');cardTask.type='button';cardTask.textContent='后台任务';cardTask.className='snapshot-card-task';cardTask.title='将当前要求与同一冻结截图交给后台，不先等待前台回复';
-    const primary=document.createElement('div');primary.className='snapshot-card-actions snapshot-card-primary';primary.setAttribute('role','group');primary.setAttribute('aria-label','提交方式');
-    const composer=document.createElement('div');composer.className='tag-composer snapshot-card-composer';
+    const primary=document.createElement('div');primary.className='discussion-composer-actions';primary.setAttribute('role','group');primary.setAttribute('aria-label','提交方式');
+    const composer=document.createElement('div');composer.className='tag-composer discussion-composer snapshot-card-composer';
     cardDraft=document.createElement('button');cardDraft.type='button';cardDraft.textContent='加入对话草稿';cardDraft.className='snapshot-card-local';
     cardLocal=document.createElement('button');cardLocal.type='button';cardLocal.className='snapshot-card-local';setActionButton(cardLocal,'save',{label:'仅保存本地，不发送'});
     cardBack=document.createElement('button');cardBack.type='button';cardBack.textContent='返回笔迹';cardBack.className='snapshot-card-back';
@@ -431,17 +432,17 @@ export function mountWorkspaceSnapshot({invoke,getProjectId,toast=()=>{},openCon
     cardText.addEventListener('input',()=>{if(!cardState)return;changeSeq++;clearTimeout(saveTimer);saveTimer=setTimeout(()=>void enqueueWrite(),400);});
     cardText.addEventListener('compositionstart',()=>{cardText.dataset.composing='true';});
     cardText.addEventListener('compositionend',()=>{delete cardText.dataset.composing;});
-    cardText.addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key==='Enter'&&!event.isComposing&&event.keyCode!==229&&!event.repeat&&!cardSend.disabled){event.preventDefault();cardSend.click();}});
+    bindComposerKeys(cardText,{isComposing:()=>cardText.dataset.composing==='true',send:()=>cardSend.click(),history:()=>(discussion?.thread?.history||[]).map(round=>round?.question)});
     cardSend.onclick=()=>void sendDiscussion();cardTask.onclick=()=>void sendDiscussion(true);cardDraft.onclick=()=>void finishCard(false);cardLocal.onclick=()=>void finishCard(true);cardBack.onclick=()=>void backToDrawing();
     cardOpen.onclick=()=>void enterConversation();cardDone.onclick=()=>void exitDialog();
-    primary.append(cardSend,cardTask);composer.append(cardText,primary);row.append(cardDraft,cardLocal,cardBack,cardOpen,cardDone);
+    primary.append(cardTask,cardSend);composer.append(cardText,primary);row.append(cardDraft,cardLocal,cardBack,cardOpen,cardDone);
     cardMenu=mountContextMenu({id:'snapshot-card-menu',label:'涂鸦讨论操作',onClose:()=>cardMore?.setAttribute('aria-expanded','false'),onError:message=>cardStatus(message,'error')});
     cardMenu.menu.classList.add('snapshot-card-menu');dialog.append(cardMenu.menu);
     cardMore=panelButton(null,'涂鸦讨论更多操作');cardMore.classList.add('snapshot-card-more');
     cardMore.addEventListener('click',event=>{
       event.stopPropagation();cardMore.setAttribute('aria-expanded','true');
       const buttons=[...row.children].filter(button=>!button.hidden);
-      cardMenu.open([{id:'source',label:sourceDetails.hidden?'查看截图与位置':'收起截图与位置'},...buttons.map((button,index)=>({id:String(index),label:button.textContent,enabled:!button.disabled}))],{...panelMenuPosition(cardMore),focus:cardMore,run:command=>{
+      cardMenu.open([{id:'source',label:sourceDetails.hidden?'查看截图与位置':'收起截图与位置'},...buttons.map((button,index)=>({id:String(index),label:button===cardLocal?'仅保存本地':button.textContent,enabled:!button.disabled}))],{...panelMenuPosition(cardMore),focus:cardMore,run:command=>{
         if(command==='source'){sourceDetails.hidden=!sourceDetails.hidden;sourceDetails.open=!sourceDetails.hidden;return;}
         buttons[Number(command)]?.click();
       }});
