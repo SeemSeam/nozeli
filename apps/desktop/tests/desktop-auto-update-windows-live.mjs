@@ -92,6 +92,10 @@ function installEnv() {
   const env = {...process.env};
   for (const key of Object.keys(env)) if (/^(NOZELI_|CCB_|CODEX_|OMP_|PI_|GIT_)/i.test(key) || /AUTH|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY|ASKPASS/i.test(key) || /^(PATH|NODE_OPTIONS|NODE_PATH|ELECTRON_RUN_AS_NODE)$/i.test(key)) delete env[key];
   env.Path = path.join(env.SystemRoot ?? env.SYSTEMROOT, 'System32');
+  // The runner uses pwsh 7. Its module path can shadow Windows PowerShell
+  // 5.1's own Security module. Use only the system modules of the queried host.
+  for (const key of Object.keys(env)) if (/^PSModulePath$/i.test(key)) delete env[key];
+  env.PSModulePath = path.join(path.dirname(powershell), 'Modules');
   return env;
 }
 function runBundled(node, script, argv) {
@@ -310,7 +314,7 @@ class Installation {
       pin = openExperimentalProcessIdentity(app.pid);
       const identity = pin.snapshot();
       if (identity.state !== 'running' || identity.stamp !== app.stamp || path.resolve(identity.imagePath).toLowerCase() !== expectedImage.toLowerCase()) return null;
-      const listeners = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `Get-NetTCPConnection -OwningProcess ${identity.pid} -State Listen -ErrorAction SilentlyContinue | Where-Object LocalAddress -eq "127.0.0.1" | ForEach-Object LocalPort`], {encoding: 'utf8', timeout: 5000, windowsHide: true});
+      const listeners = spawnSync(powershell, ['-NoProfile', '-NonInteractive', '-Command', `Get-NetTCPConnection -OwningProcess ${identity.pid} -State Listen -ErrorAction SilentlyContinue | Where-Object LocalAddress -eq "127.0.0.1" | ForEach-Object LocalPort`], {env: installEnv(), encoding: 'utf8', timeout: 5000, windowsHide: true});
       this.debugAttachment.stage = listeners.status === 0 ? 'listener-discovery' : 'listener-query-failed';
       for (const port of listeners.stdout?.trim().split(/\s+/) ?? []) {
         if (port === previousPort || !/^\d{1,5}$/.test(port) || Number(port) < 1 || Number(port) > 65535) continue;

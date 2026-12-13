@@ -62,19 +62,15 @@ jobs:
           [IO.Compression.ZipFile]::ExtractToDirectory("$out/$stem.zip", $extract, [Text.Encoding]::UTF8)
       - name: Exercise extracted reading on a dedicated system-volume project
         run: |
-          $stem = 'Nozeli-' + (node -p 'require("./package.json").version') + '-windows-x64'
-          $extract = Join-Path $env:RUNNER_TEMP 'wx'
-          $pkg = Join-Path $extract $stem
-          $app = Join-Path $pkg 'resources/app'
-          & "$app/runtime/node/node.exe" tests/windows-desktop-reading.mjs "C:\nzr-$env:GITHUB_RUN_ID" $app "$pkg/Nozeli.exe"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $version = node -p 'require("./package.json").version'
+          ./tools/run-windows-native-ci.ps1 -Journey Reading -Version $version -EvidenceParent "C:\nzr-$env:GITHUB_RUN_ID"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: windows-reading-${{ inputs.ref || github.sha }}
           path: |
-            C:/nzr-${{ github.run_id }}/report.json
-            C:/nzr-${{ github.run_id }}/*.png
+            C:/nzr-${{ github.run_id }}/results/report.json
+            C:/nzr-${{ github.run_id }}/results/*.png
           if-no-files-found: warn
           retention-days: 7
       # The public beta.10 ZIP was manual-only. Build its exact source with
@@ -103,16 +99,15 @@ jobs:
         if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
         run: |
           $old = 'Nozeli-0.1.0-beta.10-windows-x64'
-          $new = 'Nozeli-' + (node -p 'require("./package.json").version') + '-windows-x64'
+          $version = node -p 'require("./package.json").version'
           $sourceZip = "$env:RUNNER_TEMP/b10/$old.zip"
-          $targetZip = "$env:RUNNER_TEMP/nozeli-windows-release/$new.zip"
           [IO.Compression.ZipFile]::ExtractToDirectory($sourceZip, "$env:RUNNER_TEMP/wx", [Text.Encoding]::UTF8)
-          node tests/desktop-auto-update-windows-live.mjs --output "C:\nzu-$env:GITHUB_RUN_ID" --original "$env:RUNNER_TEMP/wx/$old" --target "$env:RUNNER_TEMP/wx/$new" --original-zip $sourceZip --target-zip $targetZip --scenarios success,startup-failure
+          ./tools/run-windows-native-ci.ps1 -Journey Update -Version $version -EvidenceParent "C:\nzu-$env:GITHUB_RUN_ID"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: windows-update-${{ inputs.ref || github.sha }}
-          path: C:/nzu-${{ github.run_id }}/report.json
+          path: C:/nzu-${{ github.run_id }}/results/report.json
           if-no-files-found: warn
           retention-days: 7
       - name: Record draft-only boundary
