@@ -1635,33 +1635,54 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
   }
   if(action==='model.options'||action==='model.set'){
    if(typeof p.target!=='string'||!p.target.trim()||p.target.length>200)throw new HostError('INVALID_PAYLOAD','需要原角色或工作身份');
-   const controller=this.controllers.get(p.projectId),session=controller?.sessions?.get(p.target);
+   const worker=!['frontdesk','orchestrator'].includes(p.target);
    const page=await this.host.storage.managedAgentPage(p.projectId,{limit:1,target:p.target});
-   const targetKnown=['frontdesk','orchestrator'].includes(p.target)||(page.works??[]).some(w=>(w.target??w.id)===p.target);
-   if(!['frontdesk','orchestrator'].includes(p.target)&&!controller?.store?.state?.works?.some(work=>work.id===p.target)&&!targetKnown)throw new HostError('MODEL_TARGET_UNKNOWN','目标Agent不存在；不会创建新工作');
-   const record=controller?.store?.state?.works?.find(work=>work.id===p.target)??(page.works??[]).find(w=>(w.target??w.id)===p.target),resident=page.residents?.[p.target];
-   const intent=await this.modelIntents.snapshot(p.projectId,p.target,session,resident?{model:resident.model??null,effort:resident.effort??null}:null);
+   const cached=(page.works??[]).find(w=>(w.target??w.id)===p.target),resident=page.residents?.[p.target];
+   const workFor=c=>c?.store?.state?.works?.find(work=>work.id===p.target);
+   if(worker&&!cached&&!workFor(this.controllers.get(p.projectId)))throw new HostError('MODEL_TARGET_UNKNOWN','目标Agent不存在；不会创建新工作');
+   const catalog=action==='model.options'&&this.modelCatalog?await this.modelCatalog():null;
+   const controller=this.controllers.get(p.projectId),owner=controller?.sessions?.get(p.target);
+   const intent=await this.modelIntents.snapshot(p.projectId,p.target,owner,resident?{model:resident.model??null,effort:resident.effort??null}:null);
+   // Exit cleanup can leave the closed PiSession in sessions. Its activity is
+   // always unknown, but it no longer owns model changes or native controls.
+   const liveOwner=value=>value&&!value.closed?value:null;
+   const session=liveOwner(owner),record=workFor(controller)??cached;
+   const blockFor=(c,work)=>{
+    if(work?.readOnly||work?.contextRecovery||work?.provider&&work.provider!=='pi'||work?.binding?.provider&&work.binding.provider!=='pi'||['closing','ended'].includes(work?.status))return {code:'HISTORICAL_SESSION_READ_ONLY',message:'历史会话仅可查看，不能覆盖模型'};
+    if(c?.stopping||c?.store?.lifecycleHold||this.host.storage.lifecycleHolds?.has(p.projectId))return {code:'PROJECT_STOPPING',message:'项目正在停用，未修改模型。'};
+    if(session&&session.activitySnapshot?.()?.known!==true)return {code:'PI_ACTIVITY_UNKNOWN',message:'原生状态待核实，未覆盖模型。'};
+    if(c?.store?.commitUnknown||c?.store?.nativeCommitUnknown)return {code:'STORAGE_RESULT_UNKNOWN',message:'宿主提交结果待核实，模型保持不变。'};
+    const providers=c?.store?.state?.providers;
+    const unconfirmed={code:'PI_OWNER_UNCONFIRMED',message:'原执行进程尚未核实，未覆盖模型。'};
+    if(!session&&(providers&&Object.hasOwn(providers,p.target)||page.providers?.some(value=>value.target===p.target)))return unconfirmed;
+    for(const slot of this.processBudget.slots)if(slot.projectId===p.projectId&&slot.target===p.target&&(!session||slot.state==='unconfirmed'))return unconfirmed;
+    return null;
+   };
    if(action==='model.options'){
-    const catalog=this.modelCatalog?await this.modelCatalog():null;
-    return {models:catalog??[],...intent,ownerId:session&&!session.closed?session.viewOwnerId:null,ownerGeneration:session&&!session.closed?session.epoch:null,workRevision:record?.revision??null,workName:record?.name??null,pending:['saved','pending','submitted'].includes(intent.state)?intent.desired:null,modelError:modelErrorDTO(session?.modelError),thinkingLevels:session?.thinkingLevels??null,available:!record?.readOnly&&!record?.contextRecovery&&(!record?.provider||record.provider==='pi')&&(!record?.binding?.provider||record.binding.provider==='pi')&&!['ended','closing'].includes(record?.status)&&session?.activitySnapshot?.().known!==false&&!controller?.stopping&&!controller?.store?.commitUnknown&&!controller?.store?.nativeCommitUnknown&&!['submitted','unknown'].includes(intent.state)&&!((!session||session.closed)&&(page.providers??[]).some(value=>value.target===p.target)),ownerAvailable:Boolean(session&&!session.closed)};
+    // Writes check the actual ledger state inside request(), after receipt deduplication.
+    const modelBlock=blockFor(controller,record)??(['submitted','unknown'].includes(intent.state)?{code:'MODEL_APPLY_UNKNOWN',message:'原模型变更结果待核实，未覆盖'}:null);
+    return {models:catalog??[],...intent,ownerId:session?.viewOwnerId??null,ownerGeneration:session?.epoch??null,workRevision:record?.revision??null,workName:record?.name??null,
+     pending:['saved','pending','submitted'].includes(intent.state)?intent.desired:null,modelError:modelErrorDTO(session?.modelError),thinkingLevels:session?.thinkingLevels??null,
+     available:!modelBlock,modelBlock,ownerAvailable:Boolean(session)};
    }
    if(typeof p.requestKey!=='string'||!/^[a-zA-Z0-9:_-]{8,160}$/.test(p.requestKey)||!Number.isSafeInteger(p.expectedRevision)||p.expectedRevision<0)throw new HostError('INVALID_PAYLOAD','模型选择需要请求键和配置版本');
    if(p.model!==undefined&&(typeof p.model!=='string'||!p.model.includes('/'))||p.effort!==undefined&&!THINKING_LEVELS.includes(p.effort))throw new HostError('INVALID_PAYLOAD','模型或思考档位选择无效');
    const actionName=p.action??'set';
    if(!['set','inherit','cancel'].includes(actionName)||(actionName==='set'&&p.model===undefined&&p.effort===undefined))throw new HostError('INVALID_PAYLOAD','模型动作无效');
-   if(record?.readOnly||record?.contextRecovery||record?.provider&&record.provider!=='pi'||record?.binding?.provider&&record.binding.provider!=='pi'||['closing','ended'].includes(record?.status))throw new HostError('HISTORICAL_SESSION_READ_ONLY','历史会话仅可查看，不能覆盖模型');
-   if(session&&!session.closed&&p.ownerId!==session.viewOwnerId)throw new HostError('INTERACTION_STALE','需要当前原生owner确认，请刷新模型菜单。');
-   if(session&&!session.closed&&session.activitySnapshot?.().known===false)throw new HostError('PI_ACTIVITY_UNKNOWN','原生状态待核实，未覆盖模型。');
-   if(controller?.store?.commitUnknown||controller?.store?.nativeCommitUnknown)throw new HostError('STORAGE_RESULT_UNKNOWN','宿主提交结果待核实，模型保持不变。');
-   if((!session||session.closed)&&(page.providers??[]).some(value=>value.target===p.target)||[...this.processBudget.slots].some(value=>value.projectId===p.projectId&&value.target===p.target&&value.state==='unconfirmed'))throw new HostError('PI_OWNER_UNCONFIRMED','原执行进程尚未核实，未覆盖模型。');
-   if(!['frontdesk','orchestrator'].includes(p.target)&&(!Number.isSafeInteger(p.workRevision)||p.workRevision!==record?.revision))throw new HostError('MODEL_TARGET_STALE','需要当前工作修订，模型选择未保存。');
-   const role=['frontdesk','orchestrator'].includes(p.target)?p.target:'worker',defaults=actionName==='inherit'?await this.piSource?.roleDefaultsFor?.(role):null;
+   const assertModelCurrent=()=>{
+    assertModelScope?.();
+    const latest=this.controllers.get(p.projectId),current=latest?.sessions?.get(p.target);
+    if(latest!==controller||liveOwner(current)!==session||p.ownerId!==session?.viewOwnerId)throw new HostError('INTERACTION_STALE','模型菜单所属会话已变化，请刷新。');
+    const work=workFor(latest)??cached,block=blockFor(latest,work);
+    if(block)throw new HostError(block.code,block.message);
+    if((worker||p.workRevision!=null)&&(!Number.isSafeInteger(p.workRevision)||p.workRevision!==work?.revision))throw new HostError('MODEL_TARGET_STALE','需要当前工作修订，模型选择未保存。');
+   };
+   assertModelCurrent();
+   const role=worker?'worker':p.target,defaults=actionName==='inherit'?await this.piSource?.roleDefaultsFor?.(role):null;
    const selected=actionName==='inherit'?(defaults?.selector?{model:defaults.selector,effort:defaults.effort??null}:null):{model:p.model??intent.desired?.model??intent.effective?.model??resident?.model,effort:p.effort??intent.desired?.effort??resident?.effort??null};
    if(actionName==='set'&&(!selected?.model||!selected.model.includes('/')))throw new HostError('INVALID_PAYLOAD','缺少模型选择');
    if(actionName==='set'&&this.modelCatalog){const catalog=await this.modelCatalog();if(!catalog.some(model=>model.selector===selected.model||model.provider+'/'+model.id===selected.model))throw new HostError('PI_MODEL_UNAVAILABLE','模型不在当前可用目录中，未保存选择。');}
-   const assertCurrent=()=>{const latestController=this.controllers.get(p.projectId),latest=latestController?.sessions?.get(p.target);if(latestController?.stopping||this.host.storage.lifecycleHolds?.has(p.projectId))throw new HostError('PROJECT_STOPPING','项目正在停用，未修改模型。');if(latest&&!latest.closed&&p.ownerId!==latest.viewOwnerId||p.ownerId!==undefined&&(!latest||latest.closed||latest.viewOwnerId!==p.ownerId))throw new HostError('INTERACTION_STALE','模型菜单所属会话已变化');const latestWork=latestController?.store?.state?.works?.find(w=>w.id===p.target)??record;if(latestWork?.readOnly||latestWork?.contextRecovery||['ended','closing'].includes(latestWork?.status)||p.workRevision!=null&&latestWork?.revision!==p.workRevision)throw new HostError('MODEL_TARGET_STALE','目标工作已变化，请刷新。');};
-   const assertModelCurrent=()=>{assertModelScope?.();assertCurrent();};
-   const result=await this.modelIntents.request(p.projectId,p.target,{...p,action:actionName},{session:session&&!session.closed?session:null,selection:selected,assertCurrent:assertModelCurrent});
+   const result=await this.modelIntents.request(p.projectId,p.target,{...p,action:actionName},{session,selection:selected,assertCurrent:assertModelCurrent});
    controller?.changed?.();return result;
   }
   if(action==='terminal.screen'&&!this.controllers.has(p.projectId))return {available:false,reason:'Worker 终端尚未就绪或已断开；预览不会启动新会话。'};

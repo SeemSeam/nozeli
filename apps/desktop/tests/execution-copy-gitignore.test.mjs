@@ -213,12 +213,22 @@ test('publishing a regular artifact preserves an unrelated tracked submodule poi
  await git(f.project,['update-index','--add','--cacheinfo','160000,'+base+',tex']);
  await git(f.project,['-c','user.name=Test','-c','user.email=test@example.invalid','commit','-m','track gitlink']);
  const m=await f.execution.prepare(f.work.id);
+ assert.match(await str(f.project,['ls-tree',m.inputCommit,'tex']),new RegExp('^160000 commit '+base));
+ assert.equal(m.files.tex,undefined);
  await fs.mkdir(path.join(m.directory,'tex'),{recursive:true});
  await fs.writeFile(path.join(m.directory,'worker.txt'),'new candidate\n');
  const {candidate}=await f.execution.publish(f.work,{id:'with-gitlink'},()=>true,null,{explicitFiles:['worker.txt']});
  assert.deepEqual(candidate.files,['worker.txt']);
  assert.match(await str(f.project,['ls-tree',candidate.commit,'tex']),new RegExp('^160000 commit '+base));
  await assert.rejects(f.execution.publish(f.work,{id:'explicit-gitlink'},()=>true,null,{explicitFiles:['tex']}),{code:'PATH_REJECTED'});
+ await fs.writeFile(path.join(m.directory,'tex','nested.txt'),'submodule content\n');
+ await assert.rejects(f.execution.publish(f.work,{id:'inside-gitlink'},()=>true,null,{explicitFiles:['tex/nested.txt']}),{code:'PATH_REJECTED'});
+ await fs.unlink(path.join(m.directory,'tex','nested.txt'));await fs.rmdir(path.join(m.directory,'tex'));
+ await assert.rejects(f.execution.publish(f.work,{id:'absent-gitlink'},()=>true,null,{explicitFiles:['tex']}),{code:'PATH_REJECTED'});
+ assert.equal(await str(f.project,['rev-parse',m.branchRef]),candidate.commit);
+ await finish(f);assert.equal(await f.read('worker.txt'),'new candidate\n');
+ assert.match(await str(f.project,['ls-tree','HEAD','tex']),new RegExp('^160000 commit '+base));
+ assert.equal(await str(f.project,['rev-parse',':tex']),base);
 });
 
 test('explicit capture refuses missing files, credentials and protected metadata without changing target',async t=>{

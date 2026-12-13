@@ -16,6 +16,16 @@ const workPath=writablePath;
 async function copyToHandle(file,handle){const source=await fs.open(file,'r');try{await handle.writeFile(source.createReadStream({autoClose:false}));}finally{await source.close();}}
 function documentText(bytes){if(bytes===null)return '';let text;try{text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);}catch{fail('UNSUPPORTED','文档操作仅支持UTF-8文本');}if(text.includes('\0'))fail('UNSUPPORTED','文档操作不支持二进制文件');return text.replace(/\r\n?/g,'\n');}
 const names=buffer=>buffer.toString().split('\0').filter(Boolean);
+// A gitlink is an opaque commit pointer, not a file or a directory of
+// deliverables. Only paths absent from the parent tree need an ancestor check.
+function atGitlink(tracked,rel){
+ const entry=tracked.get(rel);
+ if(entry)return entry[0]==='160000';
+ for(let end=rel.indexOf('/');end!==-1;end=rel.indexOf('/',end+1)){
+  if(tracked.get(rel.slice(0,end))?.[0]==='160000')return true;
+ }
+ return false;
+}
 const repositoryQueues=new Map();
 export class ExecutionWorkspace {
  // Explicit platform filesystem adapter injection: anchored captures and
@@ -77,7 +87,17 @@ export class ExecutionWorkspace {
    await git(m.repo,['read-tree',parent],env);
    const tracked=await gitEntries(m.repo,['ls-tree','-r','-z',parent]),explicit=new Set(explicitFiles.map(rel=>workPath(rel))),selected=new Set([...tracked.keys(),...await gitRecords(root,['ls-files','-co','--exclude-standard','-z']),...explicit]),files={},batch=[],rows=[],format=await str(m.repo,['rev-parse','--show-object-format']);
    const flush=async()=>{if(!batch.length)return;const captured=await blobFiles(m.repo,root,batch,tracked,format,{filesystem:this.filesystem});for(const rel of batch){const file=captured.get(rel);if(file){files[rel]=file;const old=tracked.get(rel);if(old?.[0]===file.mode&&old?.[2]===file.oid)continue;rows.push({rel,...file});}else if(tracked.has(rel))rows.push({rel,oid:null});}batch.length=0;};
-   for(const rel of [...selected].sort()){try{if(explicit.has(rel))workPath(rel);else capturePath(rel);}catch{continue;}if(explicit.has(rel)&&!tracked.has(rel)&&!await this.files.inspectFile(root,rel))fail('ARTIFACT_UNAVAILABLE','声明的交付文件不存在：'+rel);batch.push(rel);if(batch.length===16)await flush();}await flush();await updateIndexRows(m.repo,index,rows);
+   for(const rel of [...selected].sort()){
+    if(!explicit.has(rel)){try{capturePath(rel);}catch{continue;}}
+    // Leave read-tree's original mode and OID intact even without a checkout.
+    if(atGitlink(tracked,rel)){
+     if(explicit.has(rel))fail('PATH_REJECTED','不能发布 Git 子模块或其内部文件：'+rel);
+     continue;
+    }
+    if(explicit.has(rel)&&!tracked.has(rel)&&!await this.files.inspectFile(root,rel))fail('ARTIFACT_UNAVAILABLE','声明的交付文件不存在：'+rel);
+    batch.push(rel);if(batch.length===16)await flush();
+   }
+   await flush();await updateIndexRows(m.repo,index,rows);
    const tree=await str(m.repo,['write-tree'],env);return {tree,files};
   }finally{await fs.rm(index,{force:true});}
  }

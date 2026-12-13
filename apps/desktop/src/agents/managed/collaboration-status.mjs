@@ -57,7 +57,7 @@ export function collaborationProjection({projectId,instanceId,controller=null,re
  const faultGates=new Map();for(const target of ['frontdesk','orchestrator',...works.map(work=>work.id??work.target)]){const held=Boolean(controller?.serviceFaultGate?.({target})?.held);faultGates.set(target,held);hash.update(JSON.stringify(['service-fault',target,held]));}
  const activity=new Map();
  for(const [target,session] of controller?.sessions??[]){
-  const facts=session.activitySnapshot?.()??null;activity.set(target,facts);
+  const facts=session.closed?null:session.activitySnapshot?.()??null;activity.set(target,facts);
   hash.update(JSON.stringify([target,session.viewOwnerId,session.closed,session.busy,session.phase,facts?.activityRevision??null,facts?.known??null,session.model,session.desiredModel,session.pendingModel,session.modelError?.code??null]));
  }
  for(const slot of projectSlots)hash.update(JSON.stringify([slot.target,slot.state]));
@@ -65,15 +65,15 @@ export function collaborationProjection({projectId,instanceId,controller=null,re
  hash.update(JSON.stringify([controller?.closures?.size??0,!!controller?.mergeDrain,[...(controller?.hostOperations??[])],[...(controller?.maintenanceFlights?.keys?.()??[])],providers.map(value=>value.target),(state?.backstageEvents??[]).map(event=>[event.key,event.status,event.jobId])]));
  const revision=hash.digest('hex');let after='';if(cursor){try{const value=JSON.parse(Buffer.from(cursor,'base64url').toString());if(value.projectId!==projectId||value.instanceId!==instanceId||value.revision!==revision||typeof value.after!=='string')throw Error();after=value.after;}catch{throw fail('COLLABORATION_CURSOR_STALE');}}
  const rows=[];const targetRows=(target,work)=>{
-  const session=controller?.sessions?.get(target),facts=activity.get(target),resident=residents[target],threadId=identity(session?.threadId??work?.threadId??resident?.threadId),slot=projectSlots.find(value=>value.target===target),registered=providers.find(value=>value.target===target),targetJobs=byTarget.get(target)??[],eligible=targetJobs.filter(job=>!controller?.coldJobs?.has(job.id)&&!workControlHeldFor(pureState,job)),cold=targetJobs.some(job=>controller?.coldJobs?.has(job.id)),targetHeld=targetJobs.filter(job=>job.status==='queued'&&workControlHeldFor(pureState,job)).length;
+  const owner=controller?.sessions?.get(target),session=owner?.closed?null:owner,facts=activity.get(target),resident=residents[target],threadId=identity(owner?.threadId??work?.threadId??resident?.threadId),slot=projectSlots.find(value=>value.target===target),registered=providers.find(value=>value.target===target),targetJobs=byTarget.get(target)??[],eligible=targetJobs.filter(job=>!controller?.coldJobs?.has(job.id)&&!workControlHeldFor(pureState,job)),cold=targetJobs.some(job=>controller?.coldJobs?.has(job.id)),targetHeld=targetJobs.filter(job=>job.status==='queued'&&workControlHeldFor(pureState,job)).length;
   const storageUnknown=!!controller?.store?.commitUnknown||!!controller?.store?.nativeCommitUnknown;
-  const unconfirmed=slot?.state==='unconfirmed'||!!registered&&(!session||session.closed)||session?.closed&&slot!=null;
+  const unconfirmed=slot?.state==='unconfirmed'||!session&&!!registered||owner?.closed&&slot!=null;
   let primaryState=live?(threadId?'sleeping':'not-started'):(threadId?'sleeping':'unloaded'),reason=null,protectedActivity=false;
   const running=controller?.running?.has(target)||controller?.current?.has(target),starting=controller?.starting?.has(target)||controller?.restarting?.has(target);
-  if(unconfirmed||storageUnknown||session&&!session.closed&&facts&&facts.known!==true){primaryState='unknown';reason=storageUnknown?'存储提交结果待核对':'原生状态或退出尚未核实';protectedActivity=true;}
+  if(unconfirmed||storageUnknown||session&&facts&&facts.known!==true){primaryState='unknown';reason=storageUnknown?'存储提交结果待核对':'原生状态或退出尚未核实';protectedActivity=true;}
   else if(starting||connecting&&!session){primaryState='starting';protectedActivity=true;}
-  else if(controller?.reclaiming?.has(target)||controller?.stopping&&session&&!session.closed){primaryState='stopping';protectedActivity=true;}
-  else if(session&&!session.closed){
+  else if(controller?.reclaiming?.has(target)||controller?.stopping&&session){primaryState='stopping';protectedActivity=true;}
+  else if(session){
    primaryState='idle';
    if(facts?.interactionCount>0||session.interactions?.length){primaryState='waiting';reason='原生交互待处理';protectedActivity=true;}
    else if(facts?.compaction||session.phase==='compacting'){primaryState='compacting';protectedActivity=true;}

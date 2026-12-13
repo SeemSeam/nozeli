@@ -1,4 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs/promises';import os from 'node:os';import path from 'node:path';import {DesktopHost} from '../src/main/host.mjs';import {ManagedProjects} from '../src/agents/managed-projects.mjs';import {collaborationProjection} from '../src/agents/managed/collaboration-status.mjs';
+import {PiSession} from '../src/agents/managed/pi-session.mjs';
 const controller=()=>({store:{state:{works:[],jobs:[],residents:{}}},sessions:new Map(),starting:new Map(),running:new Map(),current:new Map(),reclaiming:new Map(),configuring:new Set(),nativeDraftTargets:new Set(),externalTerminalTargets:new Set(),coldJobs:new Set()});
 const project=(c,extra={})=>collaborationProjection({projectId:'p',instanceId:'i',controller:c,...extra});
 test('running peer keeps project service active while another Agent remains safely sleeping',()=>{const c=controller();c.store.state.works=[{id:'w',status:'running',revision:1,threadId:'original'}];c.sessions.set('w',{viewOwnerId:'owner',epoch:'generation',threadId:'original',busy:true,phase:'prompt-inflight',activitySnapshot:()=>({known:true,activityRevision:1,runActive:true})});const value=project(c);assert.equal(value.project.projectKeepsRunning,true);assert.equal(value.agents.find(row=>row.target==='w').primaryState,'running');assert.equal(value.agents.find(row=>row.target==='orchestrator').primaryState,'not-started');assert.equal(c.sessions.size,1);});
@@ -24,6 +25,9 @@ test('paused Worker can save a next model after its Pi session closes',async t=>
  const active=await options();
  assert.equal(active.available,false);
  assert.equal(active.modelBlock.code,'PI_ACTIVITY_UNKNOWN');
+ assert.equal(active.ownerId,'original');
+ assert.equal(active.effective,null);
+ assert.match(active.modelBlock.message,/待核实/);
  await assert.rejects(f.manager.invoke('managed.model.set',{...save,ownerId:'original'}),{code:active.modelBlock.code});
  assert.equal(await f.host.storage.getLocalRecord(projectId,'managed:model-intent:'+target),null);
  owner.closed=true;
@@ -31,6 +35,8 @@ test('paused Worker can save a next model after its Pi session closes',async t=>
  assert.equal(closed.available,true);
  assert.equal(closed.ownerAvailable,false);
  assert.equal(closed.ownerId,null);
+ assert.equal(closed.ownerGeneration,null);
+ assert.equal(closed.modelBlock,null);
  await assert.rejects(f.manager.invoke('managed.model.set',{...save,ownerId:'original'}),{code:'INTERACTION_STALE'});
  const saved=await f.manager.invoke('managed.model.set',save);
  assert.equal(saved.state,'saved');
@@ -38,6 +44,82 @@ test('paused Worker can save a next model after its Pi session closes',async t=>
  assert.equal(c.sessions.get(target),owner);
  assert.equal(c.store.state.works[0].status,'paused');
  assert.deepEqual(c.store.state.jobs,[]);
+});
+
+test('confirmed Pi stop retires native model controls, not the paused Work or its saved selection',async t=>{
+ const f=await fixture(t),c=controller(),target='worker',projectId=f.id;
+ const s=new PiSession({role:'worker',home:f.root,cwd:f.root,model:'p/current'});
+ c.store.state.works=[{id:target,status:'paused',revision:3,binding:{provider:'pi'}}];
+ c.sessions.set(target,s);f.manager.controllers.set(projectId,c);
+ const budget=f.manager.processBudget;
+ budget.bind(budget.reserve(projectId,target),s);
+ f.manager.modelCatalog=async()=>[{selector:'p/next'}];
+ const options=()=>f.manager.invoke('managed.model.options',{projectId,target});
+ const save={projectId,target,workRevision:3,expectedRevision:0,requestKey:'next-while-busy',model:'p/next'};
+ s.threadId='same-thread';s.busy=true;s.phase='prompt-inflight';
+ s.acceptActivity({ownerId:s.viewOwnerId,ownerGeneration:s.epoch,sessionId:s.threadId,activityRevision:1,known:true,runActive:true});
+ assert.equal((await options()).effective.model,'p/current');
+ const pending=await f.manager.invoke('managed.model.set',{...save,ownerId:s.viewOwnerId});
+ assert.equal(pending.state,'pending');assert.equal(s.model,'p/current');
+ assert.equal((await s.stop()).confirmationComplete,true);
+ assert.equal(s.activitySnapshot().known,false);
+ const closed=await options();
+ assert.equal(closed.available,true);assert.equal(closed.ownerId,null);assert.equal(closed.effective,null);
+ assert.equal(closed.desired.model,'p/next');
+ await f.manager.invoke('managed.model.set',{projectId,target,workRevision:3,expectedRevision:pending.revision,requestKey:'cancel-after-stop',action:'cancel'});
+ const [row]=(await f.manager.invoke('managed.collaboration.status',{projectId,target})).agents;
+ assert.equal(row.ownerId,null);assert.equal(row.ownerGeneration,null);assert.equal(row.threadId,'same-thread');
+ assert.equal(row.model.desired,null);assert.equal(row.primaryState,'paused');
+ assert.equal(s.pendingModel.selector,'p/next');assert.deepEqual(c.store.state.jobs,[]);
+});
+
+test('dormant model selection still respects owner, storage, lifecycle and Work guards',async t=>{
+ const f=await fixture(t),c=controller(),target='worker',projectId=f.id;
+ const work={id:target,status:'paused',revision:3,binding:{provider:'pi'}};
+ c.store.state.works=[work];c.sessions.set(target,{closed:true,viewOwnerId:'old'});f.manager.controllers.set(projectId,c);
+ f.manager.modelCatalog=async()=>[{selector:'p/next'}];
+ const save={projectId,target,workRevision:3,expectedRevision:0,requestKey:'paused-guard-test',model:'p/next'};
+ const blocked=async code=>{
+  const info=await f.manager.invoke('managed.model.options',{projectId,target});
+  assert.equal(info.available,false);assert.equal(info.modelBlock.code,code);
+  await assert.rejects(f.manager.invoke('managed.model.set',save),{code,message:info.modelBlock.message});
+ };
+ const slot=f.manager.processBudget.restoreSlot(projectId,target);
+ await blocked('PI_OWNER_UNCONFIRMED');f.manager.processBudget.release(slot);
+ c.store.nativeCommitUnknown=true;await blocked('STORAGE_RESULT_UNKNOWN');c.store.nativeCommitUnknown=false;
+ c.stopping=true;await blocked('PROJECT_STOPPING');c.stopping=false;
+ work.binding.provider='omp';await blocked('HISTORICAL_SESSION_READ_ONLY');work.binding.provider='pi';
+ await assert.rejects(f.manager.invoke('managed.model.set',{...save,workRevision:2}),{code:'MODEL_TARGET_STALE'});
+ let allowed=true;
+ f.manager.modelCatalog=async()=>{allowed=false;return [{selector:'p/next'}];};
+ await assert.rejects(f.manager.invoke('managed.model.set',save,null,{assertModelScope(){if(!allowed)throw Object.assign(Error('scope lost'),{code:'REVIEW_SCOPE_DENIED'});}}),{code:'REVIEW_SCOPE_DENIED'});
+ assert.equal(await f.host.storage.getLocalRecord(projectId,'managed:model-intent:'+target),null);
+});
+
+test('closing Pi does not turn an unacknowledged model submission into an editable preference',async t=>{
+ const f=await fixture(t),c=controller(),target='worker',projectId=f.id;
+ c.store.state.works=[{id:target,status:'paused',revision:3,binding:{provider:'pi'}}];
+ c.sessions.set(target,{closed:true,viewOwnerId:'old'});f.manager.controllers.set(projectId,c);
+ const save={projectId,target,workRevision:3,expectedRevision:0,requestKey:'first-preference',model:'p/first'};
+ f.manager.modelCatalog=async()=>[{selector:'p/first'},{selector:'p/second'}];
+ const intents=f.manager.modelIntents;
+ const first=await intents.request(projectId,target,save,{selection:{model:save.model}});
+ await intents.mark(projectId,target,first,'submitted',{ownerId:'old'});
+ const info=await f.manager.invoke('managed.model.options',{projectId,target});
+ assert.equal(info.state,'unknown');assert.equal(info.available,false);
+ assert.equal(info.modelBlock.code,'MODEL_APPLY_UNKNOWN');
+ await assert.rejects(f.manager.invoke('managed.model.set',{...save,expectedRevision:info.revision,requestKey:'second-preference',model:'p/second'}),{code:'MODEL_APPLY_UNKNOWN'});
+ const result=await intents.read(projectId,target);
+ assert.equal(result.state,'submitted');assert.equal(result.desired.model,'p/first');
+});
+
+test('an active Pi owner losing activity confirmation during catalog lookup cannot save an intent',async t=>{
+ const f=await fixture(t),c=controller(),target='frontdesk',projectId=f.id;
+ let known=true;
+ c.sessions.set(target,{viewOwnerId:'original',activitySnapshot:()=>({known})});f.manager.controllers.set(projectId,c);
+ f.manager.modelCatalog=async()=>{known=false;return [{selector:'p/next'}];};
+ await assert.rejects(f.manager.invoke('managed.model.set',{projectId,target,ownerId:'original',expectedRevision:0,requestKey:'activity-lost',model:'p/next'}),{code:'PI_ACTIVITY_UNKNOWN'});
+ assert.equal(await f.host.storage.getLocalRecord(projectId,'managed:model-intent:'+target),null);
 });
 
 const clock=Date.parse('2026-11-03T12:00:00.000Z');

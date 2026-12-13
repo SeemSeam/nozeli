@@ -73,7 +73,8 @@ export class TargetModelIntents {
  }
  async snapshot(projectId,target,session=null,recorded=null){
   const state=publicState(await this.read(projectId,target));
+  if(session?.closed)session=null;
   if(!session&&state.state==='submitted')state.state='unknown';
-  return {...state,configurationRevision:state.revision,effective:session&&!session.closed&&session.activitySnapshot?.().known!==false&&state.state!=='unknown'?(session.effective??{model:session.model,effort:session.effort}):null,recorded:state.recorded??recorded,desired:state.state==='cancelled'&&!session&&state.preference?state.preference:['applied','cancelled','inherited'].includes(state.state)?null:state.desired,override:state.preference};
+  return {...state,configurationRevision:state.revision,effective:session&&session.activitySnapshot?.()?.known===true&&state.state!=='unknown'?(session.effective??{model:session.model,effort:session.effort}):null,recorded:state.recorded??recorded,desired:state.state==='cancelled'&&!session&&state.preference?state.preference:['applied','cancelled','inherited'].includes(state.state)?null:state.desired,override:state.preference};
  }
 }
