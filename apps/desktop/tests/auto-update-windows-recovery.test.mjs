@@ -37,10 +37,14 @@ import {acknowledgeWindowsUpdateRecoveryHealth, detectWindowsInstallation, recov
 const windows = {skip: process.platform !== 'win32' || process.arch !== 'x64'};
 const OUTPUT = path.join(import.meta.dirname, '../.test-output/windows-update-recovery');
 
+// Windows may keep a just-closed synthetic directory delete-pending. Only
+// teardown retries transient filesystem contention; a persistent lock fails.
+const removeFixture = root => fs.rm(root, {recursive: true, force: true, maxRetries: 3});
+
 async function syntheticInstallation(t, name, {state = true} = {}) {
   const root = path.join(OUTPUT, name + '-' + randomUUID());
   await fs.mkdir(OUTPUT, {recursive: true});
-  t.after(() => fs.rm(root, {recursive: true, force: true}));
+  t.after(() => removeFixture(root));
   const parent = openExperimentalPersistenceParent(path.dirname(root), path.basename(root));
   let directory;
   try {
@@ -77,7 +81,7 @@ const selfIdentity = () => windowsProcessIdentity(process.pid);
 test('detect returns null for layouts without an installation claim', windows, async t => {
   const bare = path.join(OUTPUT, 'bare-' + randomUUID());
   await fs.mkdir(bare, {recursive: true});
-  t.after(() => fs.rm(bare, {recursive: true, force: true}));
+  t.after(() => removeFixture(bare));
   assert.equal(await detectWindowsInstallation(path.join(bare, 'resources', 'app')), null);
 });
 

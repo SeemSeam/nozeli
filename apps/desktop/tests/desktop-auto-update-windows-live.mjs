@@ -15,9 +15,9 @@
 // physical keyboard/IME/multi-display proof; the feed is synthetic loopback,
 // not GitHub; timing of parent-exit/identity races uses Node-side process
 // observation and is reported as such. No accounts, providers, model calls,
-// signing, SmartScreen or power-loss claims. Not executed until the parent
-// integration provides the preserved-env seams it owns; the driver fails
-// loudly (and preserves a sanitized first-failure JSON) when a seam is absent.
+// signing, SmartScreen or power-loss claims. The installed app acknowledges
+// renderer readiness itself; the driver observes promotion before attaching
+// to the healthy successor over CDP.
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
@@ -58,10 +58,8 @@ assert.equal(process.arch, 'x64', 'Requires native Windows x64');
 for (const value of [args.output, args.original, args.target, ...(args.foreign ? [args.foreign] : [])]) assert(path.isAbsolute(value), 'Absolute paths required: ' + value);
 assert(/^c:\\/i.test(path.resolve(args.output)), 'Evidence/installation root must live on the C: volume (synthetic install roots/profiles on C:)');
 const home = process.env.USERPROFILE || process.env.HOME;
-// The installer itself rejects roots inside the OS account home ("dedicated
-// non-daily installation root") and the daily profile tree; fail early with
-// the same facts instead of a deep installer error.
-if (home && path.resolve(args.output).toLowerCase().startsWith(path.resolve(home).toLowerCase() + path.sep)) throw Error('Evidence root is inside the OS account home; the installer requires a dedicated non-home installation root on C:');
+// Keep synthetic fixtures outside the entire account home, not just the daily profile.
+if (home && path.resolve(args.output).toLowerCase().startsWith(path.resolve(home).toLowerCase() + path.sep)) throw Error('Evidence root must be a dedicated non-home directory on C:');
 if (home && path.resolve(args.output).toLowerCase().startsWith(path.resolve(home, '.Nozeli').toLowerCase() + path.sep)) throw Error('Output root overlaps the daily profile root; choose a dedicated C: directory');
 
 const stopping = {value: false};
@@ -81,13 +79,18 @@ async function cleanup() {
     try {report.retainedProcesses.push(...await processesUnder(root));} catch(error) {report.retainedProcesses.push({root,error:String(error.message)});}
   }
   for (const child of launchers) { child.stdout?.destroy(); child.stderr?.destroy(); child.unref(); }
-  for (const server of servers) await server.close().catch(() => {});
+  for (const feed of servers) {
+    // A startup request may still be waiting at the feed gate on failure.
+    const closed = feed.close();
+    feed.server.closeAllConnections();
+    await closed;
+  }
 }
 for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, () => { void cleanup().finally(() => process.exit(signal === 'SIGINT' ? 130 : 143)); });
 
 function installEnv() {
   const env = {...process.env};
-  for (const key of Object.keys(env)) if (/^(NOZELI_|CCB_|CODEX_|OMP_|PI_|GIT_)/i.test(key) || /AUTH|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY|ASKPASS/i.test(key) || ['NODE_OPTIONS', 'NODE_PATH', 'ELECTRON_RUN_AS_NODE'].includes(key)) delete env[key];
+  for (const key of Object.keys(env)) if (/^(NOZELI_|CCB_|CODEX_|OMP_|PI_|GIT_)/i.test(key) || /AUTH|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY|ASKPASS/i.test(key) || /^(PATH|NODE_OPTIONS|NODE_PATH|ELECTRON_RUN_AS_NODE)$/i.test(key)) delete env[key];
   env.Path = path.join(env.SystemRoot ?? env.SYSTEMROOT, 'System32');
   return env;
 }
@@ -101,7 +104,10 @@ function runBundled(node, script, argv) {
 
 // Real product tooling imported from the actual candidate payload (never from
 // a renamed or rebuilt copy of the baseline package).
-async function loadCandidate(directory) {
+async function loadCandidate(input) {
+  // PowerShell appends /wx/... to RUNNER_TEMP. Use the same spelling for
+  // validation and --candidate; leave other noncanonical paths to be rejected.
+  const directory = input.replaceAll('/', path.sep);
   const app = path.join(directory, 'resources/app');
   const tools = path.join(app, 'tools');
   const core = await import(pathToFileURL(path.join(tools, 'windows-install-core.mjs')).href);
@@ -143,9 +149,9 @@ await fs.mkdir(output); // EEXIST is an error even for an empty evidence root.
 const checks = [];
 const report = {ok: false, scenarios: [], inputScope: 'Real installed Nozeli.exe GUI journeys driven via browser CDP (VM/CDP keyboard and mouse, not physical keyboard/IME/multi-display); controlled loopback release feed/tag/checksum server (host-test-only synthetic seam); real source-bound candidate packages with real version/commit metadata, never renamed or relabeled; startup-health failure uses the identity-bound synthetic updateTest.failChildHealth on the real package; the wrong-architecture refusal uses an intentionally invalid adversarial fixture claiming no valid source; fault-injection termination binds the exact original process incarnation through the native HANDLE pin (allowTerminate) with journal creation-stamp verification and never acts on a PID after the open; no accounts, providers, model calls, signing, SmartScreen or power-loss durability claims', apiNeeds: [
   'install-windows.mjs launch must preserve NOZELI_TEST_UPDATE_INSTALLATION and NOZELI_TEST_UPDATE_FEED (the pair main.cjs verifies against WINDOWS-UPDATE-TEST.json) into the Nozeli.exe child env for synthetic installations',
-  'the update helper must preserve NOZELI_DEBUG_PORT (and the NOZELI_TEST_UPDATE_* pair) into the successor app so the driver completes the real renderer acknowledgment over CDP',
-  'attempt journal records in profile/updates must carry {token, phase} with phases prepared/helper-ready/promoting/awaiting-health/complete (+rolled-back/cancelled/error) and helperIdentity:{pid,start,creationTime100ns,stamp} so interruption journeys bind and terminate the exact original helper incarnation through the retained native HANDLE pin (allowTerminate build of nozeli_windows_process.node; parent rebuilds it)',
-  'WINDOWS-UPDATE-TEST.json updateTest honored by the helper with bounded timing: failChildHealth + healthTimeout hold the successor at awaiting-health so interruption journeys can bind and terminate the exact helper (startup-health failure, quarantine, interrupted, foreign-dirty); pollMs widens the parent-exit identity loop. A bounded identity gate (hold before the helper identity snapshot) is still wanted for a fully deterministic parent-exit race; the driver classifies each run until then. No forged broken source builds',
+  'the helper preserves NOZELI_DEBUG_PORT and the NOZELI_TEST_UPDATE_* pair for the successor; main.cjs acknowledges renderer readiness independently of CDP',
+  'profile/desktop/updates/handoff.json binds the attempt token and phase to helperIdentity:{pid,creationTime100ns,stamp}; interruption requires the exact helper incarnation pinned through the native HANDLE',
+  'WINDOWS-UPDATE-TEST.json updateTest.failChildHealth withholds child health; parentDelayMs opens a bounded window after testParentPinned and before the first parent identity snapshot',
 ]};
 report.launcherExecutionPolicy = executionPolicy;
 
@@ -175,10 +181,16 @@ async function checkUntilStaged(installation, page) {
 const statusOf = page => page.evaluate(() => window.nozeli.invoke('update.status', {})).then(result => { assert.equal(result.ok, true, JSON.stringify(result)); return result.value; });
 async function findShell(connection) {
   return waitFor(async () => {
-    for (const target of await connection.pages()) if (await target.evaluate(() => location.href.startsWith('http://127.0.0.1:') && window.__nozeliReady === true && window.__workspaceScope?.role === 'shell').catch(() => false)) return target;
-  }, 'installed shell renderer ready');
+    for (const target of await connection.pages()) {
+      if (!await target.evaluate(() => location.href.startsWith('http://127.0.0.1:') && window.__nozeliReady === true && window.__workspaceScope?.role === 'shell').catch(() => false)) continue;
+      // createWindow precedes autoUpdater.start(); a ready renderer can
+      // still report the constructor's uninitialized installation status.
+      if ((await statusOf(target)).phase !== 'stopped') return target;
+    }
+  }, 'installed shell renderer ready and updater started', 120000, {stopping});
 }
 async function openSettings(page) {
+  await page.bringToFront();
   if (await page.$('#configuration-setup[open]')) await page.click('#configuration-cancel');
   await page.click('#open-settings');
   await page.waitForSelector('#settings-dialog[open]');
@@ -186,22 +198,28 @@ async function openSettings(page) {
 }
 
 async function openSyntheticDocument(shell, project) {
-  await shell.click('#pick-project');
+  await shell.bringToFront();
+  await shell.waitForFunction(() => document.visibilityState === 'visible' && document.querySelector('#pick-project:enabled'));
+  await shell.locator('#pick-project').click();
   const picked = await waitFor(async () => {
     const recent = await invoke(shell, 'project.recent');
-    return recent.projects.find(entry => entry.rootDisplay === project);
+    return recent.projects.find(entry => path.isAbsolute(entry.rootDisplay) && path.relative(entry.rootDisplay, project) === '');
   }, 'synthetic project imported in installed shell', 30000, {stopping});
   await shell.waitForFunction(id => document.querySelector('#recent button[aria-current="true"]')?.dataset.projectId === id, {}, picked.id);
   await shell.click('#file-tree button[data-path="edit.txt"]');
   const editor = await waitFor(async () => {
-    for (const surface of await browser.pages()) if (await surface.evaluate(() => window.__nozeliReady && window.__workspaceScope?.kind === 'document' && window.__workspaceScope?.relPath === 'edit.txt').catch(() => false)) return surface;
+    for (const surface of await browser.pages()) if (await surface.evaluate(projectId => {
+      const scope = window.__workspaceScope;
+      return window.__nozeliReady === true && scope?.kind === 'document' && scope.projectId === projectId && scope.relPath === 'edit.txt';
+    }, picked.id).catch(() => false)) return surface;
   }, 'edit.txt document surface', 30000, {stopping});
+  await editor.bringToFront();
   await editor.waitForSelector('#text-host .cm-content', {visible: true});
   return editor;
 }
 
 async function installViaUi(page) {
-  await page.evaluate(() => window.nozeli.invoke('update.preferences', {enabled: false}));
+  await invoke(page, 'update.preferences', {enabled: false});
   await page.waitForFunction(() => [...document.querySelectorAll('#settings-update button')].some(node => node.textContent === '安装并重启' && !node.disabled));
   const handle = await page.evaluateHandle(() => [...document.querySelectorAll('#settings-update button')].find(node => node.textContent === '安装并重启'));
   await handle.asElement().click();
@@ -264,18 +282,22 @@ class Installation {
     }, 'attempt phase in ' + phases.join('/'), timeout, {deadline, stopping});
   }
   async records() { return scanUpdateRecords(this.updates); }
-  async waitForHealthyPromotion() {
+  async waitForPromotion(expected) {
     return waitFor(async () => {
       const handoff = await readJson(path.join(this.updates, 'handoff.json'));
       if (!handoff) return false;
-      if (['error', 'cancelled', 'rolled-back', 'recovery-blocked'].includes(handoff.phase)) {
+      if (handoff.phase === expected) {
+        assert.equal(typeof handoff.token, 'string', 'Expected an attempt-bound handoff');
+        return handoff;
+      }
+      if (['complete', 'error', 'cancelled', 'rolled-back', 'recovery-blocked'].includes(handoff.phase)) {
         const {phase, code, message, stage, prePromotionOperation, win32Code, recoveryRequired} = handoff;
-        throw Object.assign(Error(`Healthy promotion ended in ${phase}: ${code ?? message ?? 'no detail'}`), {
+        throw Object.assign(Error(`Expected ${expected} but promotion ended in ${phase}: ${code ?? message ?? 'no detail'}`), {
           promotionFailure: {phase, code, message, stage, prePromotionOperation, win32Code, recoveryRequired},
         });
       }
-      return handoff.phase === 'complete' ? handoff : false;
-    }, 'native promotion and token-bound renderer health before CDP attachment', PROMOTION_OBSERVATION_BUDGET, {stopping});
+      return false;
+    }, 'native promotion ending in ' + expected + ' before CDP attachment', PROMOTION_OBSERVATION_BUDGET, {stopping});
   }
   async connectOwnedDebug(app, previousEndpoint) {
     const expectedImage = path.resolve(app.executable);
@@ -376,8 +398,14 @@ class Installation {
         if (await target.evaluate(() => window.__nozeliReady === true && window.__workspaceScope?.role === 'shell').catch(() => false)) {
           this.debugAttachment.stage = 'version-check';
           const status = await target.evaluate(() => window.nozeli.invoke('update.status', {})).catch(() => null);
-          if (status?.ok) this.debugAttachment.reportedVersion = status.value.currentVersion;
-          if (status?.ok && status.value.currentVersion === expectedVersion) { this.successor = {browser: connection, page: target}; return true; }
+          if (status?.ok) {
+            this.debugAttachment.reportedVersion = status.value.currentVersion;
+            this.debugAttachment.updaterPhase = status.value.phase;
+            if (status.value.currentVersion === expectedVersion && status.value.phase !== 'stopped') {
+              this.successor = {browser: connection, page: target};
+              return true;
+            }
+          }
         }
       }
       await connection.disconnect().catch(() => {});
@@ -443,11 +471,12 @@ try {
     await fs.writeFile(saveTarget, 'Original editable text.\n');
     const run = await installation.launch({NOZELI_TEST_PICK: project}, {dynamicDebug: true});
     const status = await statusOf(run.page);
-    assert.equal(status.supported, true, 'Installed app must recognize the owned installation; if this reports check-only/source, the installed loopback seam env was not preserved through Launch-Nozeli.ps1');
+    assert.equal(status.supported, true, 'Installed app must recognize the owned update protocol: ' + JSON.stringify(status));
     await openSettings(run.page);
     await invoke(run.page, 'update.preferences', {enabled: false});
     const checked = await invoke(run.page, 'update.check');
     assert.equal(checked.phase, 'ready', JSON.stringify(checked));
+    assert.equal(checked.availableVersion, target.version);
     assert.equal(installation.feed.counters.archive, 1);
     await run.page.click('#settings-close');
     {
@@ -459,13 +488,15 @@ try {
       await editor.keyboard.down('Control'); await editor.keyboard.press('s'); await editor.keyboard.up('Control');
       const saved = 'Original editable text.\nSaved before update.';
       await waitFor(async () => { try { return (await fs.readFile(saveTarget, 'utf8')) === saved; } catch { return false; } }, 'explicit Ctrl+S keyboard save reaches the source file', 30000, {stopping});
-      scenario.keyboardSave = 'real editor keyboard Ctrl+S save verified on disk before the version switch';
+      await editor.waitForFunction(() => document.querySelector('#save-status')?.dataset.state === 'saved');
+      assert.equal(await editor.$eval('#save-failure', node => node.hidden), true);
+      scenario.keyboardSave = 'real editor keyboard Ctrl+S save verified on disk and acknowledged by the renderer before the version switch';
     }
     await openSettings(run.page);
     await installViaUi(run.page);
     await installation.waitForCleanExit(run, {updating: true});
     await browser.disconnect().catch(() => {}); browser = null;
-    const completedHandoff = await installation.waitForHealthyPromotion();
+    const completedHandoff = await installation.waitForPromotion('complete');
     scenario.promotion = {token: completedHandoff.token, phase: completedHandoff.phase, installedAt: completedHandoff.installedAt};
     const successor = await installation.connectVersion(target.version, run.endpoint, {
       ...completedHandoff.childIdentity, executable: path.join(completedHandoff.active, 'Nozeli.exe'),
@@ -541,10 +572,12 @@ try {
     await invoke(run.page, 'update.preferences', {enabled: false});
     await invoke(run.page, 'update.check');
     await waitFor(async () => (await statusOf(run.page)).phase === 'ready', 'real target package staged', 300000, {stopping});
+    assert.equal((await statusOf(run.page)).availableVersion, target.version);
+    assert.equal(installation.feed.counters.archive, 1);
     await installViaUi(run.page);
     await installation.waitForCleanExit(run, {updating: true});
     await browser.disconnect().catch(() => {}); browser = null;
-    const {value: rollback} = await installation.waitPhase(['rolled-back'], PROMOTION_OBSERVATION_BUDGET);
+    const rollback = await installation.waitForPromotion('rolled-back');
     const successor = await installation.connectRollback(original.version, run, rollback);
     const status = await statusOf(successor.page);
     assert.equal(status.currentVersion, original.version, 'startup-health failure must restore the original active binary');
@@ -568,7 +601,7 @@ try {
 
   if (args.scenarios.includes('interrupted')) {
     const scenario = {name: 'interrupted', checks: []};
-    const installation = await new Installation('interrupted', successZip, target).create(original, {failChildHealth: true, healthTimeout: 180000});
+    const installation = await new Installation('interrupted', successZip, target).create(original, {failChildHealth: true});
     const run = await installation.launch({}, {dynamicDebug: true});
     await openSettings(run.page);
     await invoke(run.page, 'update.preferences', {enabled: false});
@@ -644,7 +677,7 @@ try {
     scenario.parentPin = {phase: ready.value.phase, testParentPinned: ready.value.testParentPinned, token: ready.value.token, stamp: ready.value.parent.stamp};
     await waitFor(() => run.child.exitCode !== null ? {} : null, 'launcher return after parent death', 180000, {stopping});
     await browser.disconnect().catch(() => {}); browser = null;
-    const completedHandoff = await installation.waitForHealthyPromotion().catch(error => {
+    const completedHandoff = await installation.waitForPromotion('complete').catch(error => {
       report.parentExitFailure = {...scenario, promotion: error.promotionFailure};
       throw error;
     });
@@ -682,7 +715,7 @@ try {
 
   if (args.scenarios.includes('foreign-dirty')) {
     const scenario = {name: 'foreign-dirty', checks: []};
-    const installation = await new Installation('foreign-dirty', successZip, target).create(original, {failChildHealth: true, healthTimeout: 180000});
+    const installation = await new Installation('foreign-dirty', successZip, target).create(original, {failChildHealth: true});
     const initial = await installation.activeReceipt();
     const project = path.join(output, 'foreign-dirty', 'project');
     await fs.mkdir(project, {recursive: true});

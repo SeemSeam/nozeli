@@ -19,24 +19,113 @@ import {prepareReading} from './reading-setup.fixture.mjs';
 
 const [requestedOutput,application,executable]=process.argv.slice(2);
 assert.equal(process.platform,'win32');assert(requestedOutput&&path.isAbsolute(requestedOutput),'fresh absolute evidence directory required');
-const root=path.resolve(application??path.join(import.meta.dirname,'..')),out=requestedOutput,packaged=Boolean(executable);await fs.mkdir(out);
+const root=path.resolve(application??path.join(import.meta.dirname,'..')),out=path.resolve(requestedOutput),packaged=Boolean(executable);await fs.mkdir(out);
 const diagnostic=process.env.NOZELI_READING_DIAGNOSTIC==='1';
 const {DesktopHost}=await import(pathToFileURL(path.join(root,'src/main/host.mjs')).href);
 const configRoot=path.join(out,'.Nozeli'),profile=path.join(configRoot,'desktop'),project=path.join(out,'project');
-await fs.mkdir(project);
 const original='# Reading lifecycle\n\nA physical selection 中文🧭é keeps this local note anchored.\n\nSecond paragraph stays readable.\n';
 const savedText='Original editable text.\nSaved current UI edit.',draftText=savedText+'Unsent local reading draft',externalText=savedText+'\nExternal winner line.\n';
-await fs.writeFile(path.join(project,'reading.md'),original);await fs.writeFile(path.join(project,'edit.txt'),'Original editable text.\n');
 // Independent digest oracle: the annotation material must be the exact SHA-256
 // CAS identity of the original bytes, computed without the application.
 const expectedMaterialDigest=createHash('sha256').update(Buffer.from(original,'utf8')).digest('hex');
 const checks=[],errors=[],runs=[];let child,browser,shell,page,exited,stage='',projectId,result,submitProbes=[],inspectorSend,inspectorSocket;
+const inputProbes=new Map(),fixture={};let canonicalProject;
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function mark(phase){runs.at(-1).phase=phase;await fs.writeFile(path.join(out,'progress.json'),JSON.stringify({phase,pid:child.pid},null,2)+'\n');}
-async function until(fn,label,ms=30000){const end=Date.now()+ms;while(Date.now()<end){const value=await fn();if(value)return value;if(child&&child.exitCode!==null)throw Error('Electron exited before '+label+': '+(runs.at(-1)?.log??'').slice(-4000));await pause(80);}throw Error('Timed out: '+label);}
-async function invoke(op,payload={},target=shell){const response=await target.evaluate(({op,payload})=>nozeli.invoke(op,payload),{op,payload});assert.equal(response.ok,true,op+': '+JSON.stringify(response));return response.value;}
+async function until(fn,label,ms=30000){const end=Date.now()+ms;while(Date.now()<end){const value=await fn();if(value)return value;if(child&&child.exitCode!==null)throw Error('Electron exited before '+label+': '+child.exitCode);await pause(80);}throw Error('Timed out: '+label);}
+async function invoke(op,payload={},target=shell){
+ const response=await target.evaluate(({op,payload})=>nozeli.invoke(op,payload),{op,payload});
+ assert.equal(response.ok,true,op+': '+response.error?.code+' '+response.error?.message);
+ return response.value;
+}
 async function content(kind,relPath){return until(async()=>{for(const target of await browser.pages())if(await target.evaluate(({kind,relPath})=>window.__nozeliReady&&window.__workspaceScope?.kind===kind&&(!relPath||window.__workspaceScope.relPath===relPath),{kind,relPath}).catch(()=>false))return target;},kind+' '+(relPath||''));}
+
+// fs.access(W_OK) does not check Windows ACLs. Exercise the same non-creating
+// directory opens as registration, releasing both handles before Electron runs.
+// These are observations, not a substitute for a successful UI registration.
+function projectAccess(method){
+ try{
+  const bridge=createRequire(import.meta.url)(path.join(root,'native/windows/build/Release/nozeli_windows_read.node'));
+  const lease=bridge[method](path.dirname(canonicalProject),path.basename(canonicalProject)+'/__project_scope__');
+  try{lease.verify();return {ok:true};}finally{lease.close();}
+ }catch(error){return {ok:false,code:error.code,win32Code:error.win32Code};}
+}
+
+// Observe only this journey's shell and known document surfaces. Keep the
+// probe in a remote handle, not application state. Never collect typed text,
+// arbitrary page/dialog contents, environment variables or unrelated roots.
+async function watchInput(target,selector){
+ const handle=await target.evaluateHandle(selector=>{
+  const byId=id=>document.getElementById(id),label=node=>node?.id||node?.tagName||null;
+  const text=id=>byId(id)?.textContent?.slice(0,512)??null;
+  const trace=[],statusErrors=[];
+  const status=byId('save-status');
+  // pickProject reports a rejected pick here even when the reader is hidden.
+  if(status)new MutationObserver(()=>{
+   if(status.dataset.state==='error'&&statusErrors.at(-1)!==text('save-status')){
+    if(statusErrors.length===4)statusErrors.shift();statusErrors.push(text('save-status'));
+   }
+  }).observe(status,{attributes:true,attributeFilter:['data-state'],childList:true,subtree:true,characterData:true});
+  const control=()=>selector?document.querySelector(selector):null;
+  const visible=button=>button?.checkVisibility({checkOpacity:true,checkVisibilityCSS:true})===true;
+  const input={keyDowns:0,edits:0};
+  document.addEventListener('input',event=>{
+   input.edits++;input.lastTarget=label(event.target);input.lastTrusted=event.isTrusted;
+   input.editor=!!event.target.closest?.('#text-host .cm-content');
+  },{capture:true,passive:true});
+  const keys=new Set(['Control','Shift','End','ArrowRight','Enter','Tab','Escape',' ']);
+  for(const type of ['pointerdown','pointerup','click','keydown','keyup'])document.addEventListener(type,event=>{
+   const entry={type,trusted:event.isTrusted,target:label(event.target),active:label(document.activeElement)};
+   if(type.startsWith('key')){
+    if(type==='keydown')input.keyDowns++;
+    if(!keys.has(event.key)&&!(event.ctrlKey&&event.code==='KeyS'))return;
+    entry.key=keys.has(event.key)?event.key:'Ctrl+S';
+   }else{
+    const {clientX:x,clientY:y,button}=event,hit=document.elementFromPoint(x,y),expected=control();
+    Object.assign(entry,{x,y,button,hit:label(hit)});
+    if(expected)entry.onButton=visible(expected)&&expected.contains(event.target)&&expected.contains(hit);
+   }
+   if(trace.length===24)trace.shift();trace.push(entry);
+  },{capture:true,passive:true});
+  return ()=>{
+   const button=control(),rect=button?.getBoundingClientRect(),blocked=button?.closest('[inert],[hidden],[aria-hidden="true"]');
+   const x=rect&&Math.floor(rect.left+rect.width/2),y=rect&&Math.floor(rect.top+rect.height/2);
+   const hit=rect&&document.elementFromPoint(x,y);
+   const shown=!!rect&&rect.width>0&&rect.height>0&&visible(button);
+   const disabled=button?.matches(':disabled,[aria-disabled="true"],[aria-busy="true"]');
+   return {focused:document.hasFocus(),visibility:document.visibilityState,active:label(document.activeElement),
+    appInert:byId('app')?.inert,blockedAncestor:label(blocked),openDialogs:[...document.querySelectorAll('dialog[open]')].map(label),
+    rect:rect?.toJSON(),x,y,hit:label(hit),visible:shown,disabled,trace,input,
+    ready:shown&&!disabled&&!blocked&&document.visibilityState==='visible'&&button.contains(hit),
+    saveStatus:status?.dataset.state,saveStatusText:text('save-status'),statusErrors,
+    saveFailureHidden:byId('save-failure')?.hidden,saveError:text('save-error'),
+    noteFormHidden:byId('note-form')?.hidden,addNoteDisabled:byId('add-note')?.disabled,addNoteHidden:byId('add-note')?.hidden,
+    textHostInert:byId('text-host')?.inert,noteAnchors:document.querySelectorAll('.note-anchor').length,localWindows:document.querySelectorAll('.local-window').length};
+  };
+ },selector);
+ const snapshot=()=>handle.evaluate(read=>read());
+ inputProbes.set(target,snapshot);return snapshot;
+}
+
+async function clickProjectButton(run){
+ const pick=run.projectPick={control:projectId?'recent':'pick-project'};
+ await shell.bringToFront();
+ const snapshot=await watchInput(shell,projectId?'#recent button[data-project-id="'+projectId+'"]':'#pick-project');
+ // Resizing may move the rail. Require the same hittable centre on consecutive
+ // samples, then use that exact CSS pixel for one (never replayed) CDP click.
+ await until(async()=>{
+  const previous=pick.before,current=pick.before=await snapshot();
+  return current.ready&&previous?.ready&&current.x===previous.x&&current.y===previous.y;
+ },'stable visible '+pick.control+' button under pointer');
+ await shell.mouse.click(pick.before.x,pick.before.y);
+ const delivery=pick.delivery=await snapshot();
+ if(!projectId)await fs.writeFile(path.join(out,'input-delivery.json'),JSON.stringify(delivery,null,2)+'\n');
+ assert(delivery.trace.some(event=>event.type==='click'&&event.trusted&&event.button===0&&event.onButton&&
+  (projectId||event.target==='pick-project')&&event.x===pick.before.x&&event.y===pick.before.y),
+  'project pick must be a trusted click on the visible native control');
+}
 async function launch(){
+ inputProbes.clear();page=null;shell=null;
  const port=await new Promise(resolve=>{const server=net.createServer();server.listen(0,'127.0.0.1',()=>{const port=server.address().port;server.close(()=>resolve(port));});});
  const env={...process.env};for(const key of Object.keys(env))if(/^(NOZELI_|CCB_|CODEX_|OMP_|PI_|GIT_)/i.test(key)||/AUTH|TOKEN|SECRET|PASSWORD|CREDENTIAL|API_?KEY|ASKPASS/i.test(key)||/^path$/i.test(key)||['NODE_OPTIONS','NODE_PATH','ELECTRON_RUN_AS_NODE'].includes(key))delete env[key];
  env.Path=path.join(env.SystemRoot??env.SYSTEMROOT,'System32');
@@ -95,17 +184,16 @@ async function launch(){
  }
  const windows=await invoke('workspace.windows.list');assert(windows.some(entry=>entry.visible));run.nativeWindows=windows;
  await mark('project-pick');
- if(projectId){await shell.waitForSelector('[data-project-id="'+projectId+'"]',{visible:true});await shell.click('[data-project-id="'+projectId+'"]');}
- else{
-  // Never act before the native control is enabled and the window is shown.
-  await shell.waitForFunction(()=>{const button=document.getElementById('pick-project');return button&&!button.disabled&&!button.hidden&&document.visibilityState==='visible';});
-  await shell.evaluate(()=>{window.__readingInputTrace=[];for(const type of ['click','keydown'])document.addEventListener(type,event=>window.__readingInputTrace.push({type,target:event.target?.id||event.target?.tagName,trusted:event.isTrusted}),true);});
-  await shell.click('#pick-project');
-  // rootDisplay is a display path; identity is normalized, not string-equal.
-  projectId=(await until(async()=>(await invoke('project.recent')).projects.find(row=>path.relative(row.rootDisplay,project)===''),'registered synthetic project via normalized root match')).id;
-  const delivery=await shell.evaluate(()=>{const button=document.getElementById('pick-project');return {focused:document.hasFocus(),visibility:document.visibilityState,active:document.activeElement?.id||document.activeElement?.tagName,appInert:document.getElementById('app')?.inert,blockedAncestor:button?.closest('[inert]')?.id||null,rect:button?.getBoundingClientRect().toJSON(),trace:window.__readingInputTrace};});
-  await fs.writeFile(path.join(out,'input-delivery.json'),JSON.stringify(delivery,null,2)+'\n');
-  assert(delivery.trace.some(entry=>entry.type==='click'&&entry.trusted===true&&entry.target==='pick-project'),'project pick must be a trusted click on the visible native control');
+ await clickProjectButton(run);
+ if(!projectId){
+  // ProjectStorage registers fs.realpath(input), not the caller's spelling.
+  // Report matches and counts only, never the contents of the recent list.
+  projectId=(await until(async()=>{
+   const {projects}=await invoke('project.recent');
+   const match=projects.find(row=>path.isAbsolute(row.rootDisplay)&&path.relative(row.rootDisplay,canonicalProject)==='');
+   run.projectPick.recent={count:projects.length,matched:!!match,available:match?.available};
+   return match;
+  },'registered synthetic project via normalized root match')).id;
  }
  await shell.waitForFunction(id=>document.querySelector('#recent button[aria-current="true"]')?.dataset.projectId===id,{},projectId);
  assert.equal((await invoke('config.status')).initialized,false);
@@ -129,8 +217,19 @@ async function close(){
  }
  assert.deepEqual(exit,{code:0,signal:null},'app still alive 15s after session.requestClose; exit='+JSON.stringify(exit));await browser.disconnect();browser=null;
  }finally{clearInterval(quitWatch);}}
-async function open(rel){await shell.click('#file-tree button[data-path="'+rel+'"]');page=await content('document',rel);await page.bringToFront();}
+async function open(rel){
+ await shell.click('#file-tree button[data-path="'+rel+'"]');page=await content('document',rel);await page.bringToFront();
+ if(!inputProbes.has(page))await watchInput(page,null);
+}
 try{
+ stage='prepare synthetic project';
+ await fs.mkdir(project);
+ canonicalProject=await fs.realpath(project);
+ fixture.drive=path.parse(canonicalProject).root;fixture.sameRoot=path.relative(project,canonicalProject)==='';
+ await fs.writeFile(path.join(project,'reading.md'),original);await fs.writeFile(path.join(project,'edit.txt'),'Original editable text.\n');
+ fixture.filesWritten=true;
+ fixture.identityOpen=projectAccess('openAnchoredDirectoryIdentity');
+ fixture.persistenceOpen=projectAccess('openAnchoredPersistenceParent');
  stage='visible project pick and native Markdown reading';await launch();await open('reading.md');
  await page.waitForSelector('#text-preview h1',{visible:true});assert.equal(await page.$eval('#text-preview h1',node=>node.textContent.trim()),'Reading lifecycle');
  await page.screenshot({path:path.join(out,'reading-markdown.png')});
@@ -205,7 +304,7 @@ try{
  checks.push('real native editor typing and explicit Ctrl+S write exact source bytes (independent file oracle), with the renderer save receipt settled before the next unsaved phase');
  stage='unsaved draft retained by normal close';
  await page.bringToFront();
- await page.evaluate(()=>window.__nozeliInput.focus());
+ await page.click('#text-host .cm-content');
  await page.waitForFunction(()=>document.hasFocus()&&document.activeElement?.closest('#text-host .cm-editor'));
  await page.keyboard.down('Control');await page.keyboard.press('End');await page.keyboard.up('Control');
  await page.keyboard.type('Unsent local reading draft');
@@ -245,11 +344,22 @@ try{
  assert.deepEqual(errors,[]);await close();
  assert.equal(await fs.readFile(path.join(project,'edit.txt'),'utf8'),externalText);
  checks.push('final normal close still retains the conflicted draft without overwriting the external winner');
- result={ok:true,packaged,application:root,projectId,checks,errors,runs,out,inputScope:'Visible real native Electron reading/editor surfaces driven by VM/CDP mouse and keyboard gestures; not physical keyboard/IME or multi-display device proof'};
+ result={ok:true,packaged,application:root,projectId,checks,errors,runs,out,fixture,inputScope:'Visible real native Electron reading/editor surfaces driven by VM/CDP mouse and keyboard gestures; not physical keyboard/IME or multi-display device proof'};
 }catch(error){
- const pages=[];for(const target of await browser?.pages()??[])pages.push(await target.evaluate(()=>({scope:window.__workspaceScope,text:document.body.innerText.slice(-12000),dialogs:[...document.querySelectorAll('dialog')].map(dialog=>({id:dialog.id,open:dialog.open,text:dialog.innerText})),reading:{noteFormHidden:document.getElementById('note-form')?.hidden??null,noteValue:document.getElementById('note-input')?.value??null,addNoteDisabled:document.getElementById('add-note')?.disabled??null,addNoteHidden:document.getElementById('add-note')?.hidden??null,activeElement:(document.activeElement?.id||document.activeElement?.tagName)??null,saveStatus:document.querySelector('#save-status')?.dataset.state??null,saveStatusText:document.querySelector('#save-status')?.textContent??null,saveFailureHidden:document.getElementById('save-failure')?.hidden??null,saveError:document.getElementById('save-error')?.textContent??null,toast:document.getElementById('toast')?.textContent??null,toastHidden:document.getElementById('toast')?.hidden??null,textHostInert:document.getElementById('text-host')?.inert??null,noteAnchors:document.querySelectorAll('.note-anchor').length,localWindows:document.querySelectorAll('.local-window').length,selection:String(getSelection())}})).catch(cause=>({error:cause.message})));
- await fs.writeFile(path.join(out,'failure-pages.json'),JSON.stringify(pages,null,2));
- await shell?.screenshot({path:path.join(out,'failure-shell.png')}).catch(()=>{});
+ // report.json travels with the screenshots; sidecar files alone may stay on
+ // the runner. Retain the pre-click and delivery samples even if CDP is gone.
+ const pages=await Promise.all([...inputProbes].map(async([target,snapshot])=>({
+  role:target===shell?'shell':'document',current:target===page,
+  reading:await Promise.race([snapshot().catch(()=>({state:'unavailable'})),pause(2000).then(()=>({state:'timeout'}))])
+ })));
+ if(fixture.filesWritten){
+  try{
+   const names=await fs.readdir(project);
+   fixture.metadata={staging:names.some(name=>name.startsWith('.nozeli-init-')),published:names.includes('.nozeli'),git:names.includes('.git')};
+  }catch(cause){fixture.listError=cause.code;}
+ }
+ await fs.writeFile(path.join(out,'failure-pages.json'),JSON.stringify(pages,null,2)).catch(()=>{});
+ await Promise.race([shell?.screenshot({path:path.join(out,'failure-shell.png')}).catch(()=>{}),pause(2000)]);
  await Promise.race([page?.screenshot({path:path.join(out,'failure.png')}).catch(()=>{}),pause(2000)]);
  // Diagnostic mode adds deep stall evidence: renderer CPU profile of the last
  // surface and a main-process responsiveness probe (in Electron the browser
@@ -260,10 +370,10 @@ try{
   try{const target=browser?.target?.();if(!target)throw Error('no browser target on connected browser');const session=await target.createCDPSession();const main=await Promise.race([session.send('Runtime.evaluate',{expression:'({electron:process.versions.electron,node:process.versions.node,activeResources:process.getActiveResourcesInfo().slice(0,40)})',returnByValue:true}).then(response=>response?.result?.result?.value??response??{state:'unreadable'}),new Promise(resolve=>setTimeout(()=>resolve({state:'main-thread-timeout'}),5000))]);await fs.writeFile(path.join(out,'failure-main-probe.json'),JSON.stringify(main,null,2));await session.detach();}catch(cause){await fs.writeFile(path.join(out,'failure-main-probe.json'),JSON.stringify({error:String(cause?.message??cause)})).catch(()=>{});}
  }
  if(submitProbes.length)await fs.writeFile(path.join(out,'failure-submit-probes.json'),JSON.stringify(submitProbes,null,2)).catch(()=>{});
- result={ok:false,stage,error:error.stack,checks,errors,runs,projectId,expectedProject:project,packaged,application:root,diagnostic};process.exitCode=1;
+ result={ok:false,stage,error:error.stack,checks,errors,runs,projectId,expectedProject:project,fixture,pages,packaged,application:root,diagnostic};process.exitCode=1;
 }finally{
  inspectorSocket?.close();
- await browser?.disconnect();
+ await browser?.disconnect().catch(()=>{});
  if(child?.exitCode===null){child.kill('SIGTERM');await Promise.race([exited,pause(3000)]);if(child.exitCode===null)child.kill('SIGKILL');}
  for(let index=0;index<runs.length;index++){await fs.writeFile(path.join(out,'main-'+(index+1)+'.log'),runs[index].log??'');delete runs[index].log;}
  await fs.writeFile(path.join(out,'report.json'),JSON.stringify(result,null,2)+'\n');

@@ -50,7 +50,8 @@ jobs:
         run: npm run build:pi
       - name: Package fresh draft and smoke extracted native runtimes
         run: node tools/package-windows-release.mjs "$env:RUNNER_TEMP/nozeli-windows-release"
-      - name: Verify native recovery and the extracted reading lifecycle
+      - name: Verify native recovery and extract the complete candidate
+        id: candidate
         run: |
           node --test --test-concurrency=1 tests/auto-update-windows-recovery.test.mjs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -59,28 +60,36 @@ jobs:
           $extract = Join-Path $env:RUNNER_TEMP 'wx'
           New-Item -ItemType Directory -Path $extract | Out-Null
           [IO.Compression.ZipFile]::ExtractToDirectory("$out/$stem.zip", $extract, [Text.Encoding]::UTF8)
+      - name: Exercise extracted reading on a dedicated system-volume project
+        run: |
+          $stem = 'Nozeli-' + (node -p 'require("./package.json").version') + '-windows-x64'
+          $extract = Join-Path $env:RUNNER_TEMP 'wx'
           $pkg = Join-Path $extract $stem
           $app = Join-Path $pkg 'resources/app'
-          & "$app/runtime/node/node.exe" tests/windows-desktop-reading.mjs "$env:RUNNER_TEMP/wr" $app "$pkg/Nozeli.exe"
+          & "$app/runtime/node/node.exe" tests/windows-desktop-reading.mjs "C:\nzr-$env:GITHUB_RUN_ID" $app "$pkg/Nozeli.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: windows-reading-${{ inputs.ref || github.sha }}
           path: |
-            ${{ runner.temp }}/wr/report.json
-            ${{ runner.temp }}/wr/*.png
+            C:/nzr-${{ github.run_id }}/report.json
+            C:/nzr-${{ github.run_id }}/*.png
           if-no-files-found: warn
           retention-days: 7
       # The public beta.10 ZIP was manual-only. Build its exact source with
       # the native protocol solely as a test input, outside the release output.
       - name: Build unpublished protocol baseline from beta.10 source
+        id: baseline
+        if: ${{ !cancelled() && steps.candidate.outcome == 'success' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: 2e85d6035166a556fd5ac529746e82668c8a6aa7
           path: base10
           persist-credentials: false
       - name: Package isolated updater test input
+        id: packaged
+        if: ${{ !cancelled() && steps.baseline.outcome == 'success' }}
         working-directory: base10/apps/desktop
         run: |
           npm ci --no-audit --no-fund
@@ -91,6 +100,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node tools/package-windows-release.mjs "$env:RUNNER_TEMP/b10"
       - name: Verify installed ZIP activation and startup failure rollback
+        if: ${{ !cancelled() && steps.packaged.outcome == 'success' }}
         run: |
           $old = 'Nozeli-0.1.0-beta.10-windows-x64'
           $new = 'Nozeli-' + (node -p 'require("./package.json").version') + '-windows-x64'
