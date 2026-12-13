@@ -58,8 +58,7 @@ jobs:
           $out = Join-Path $env:RUNNER_TEMP 'nozeli-windows-release'
           $extract = Join-Path $env:RUNNER_TEMP 'wx'
           New-Item -ItemType Directory -Path $extract | Out-Null
-          tar.exe -xf "$out/$stem.zip" -C $extract
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [IO.Compression.ZipFile]::ExtractToDirectory("$out/$stem.zip", $extract, [Text.Encoding]::UTF8)
           $pkg = Join-Path $extract $stem
           $app = Join-Path $pkg 'resources/app'
           & "$app/runtime/node/node.exe" tests/windows-desktop-reading.mjs "$env:RUNNER_TEMP/wr" $app "$pkg/Nozeli.exe"
@@ -97,8 +96,7 @@ jobs:
           $new = 'Nozeli-' + (node -p 'require("./package.json").version') + '-windows-x64'
           $sourceZip = "$env:RUNNER_TEMP/b10/$old.zip"
           $targetZip = "$env:RUNNER_TEMP/nozeli-windows-release/$new.zip"
-          tar.exe -xf $sourceZip -C "$env:RUNNER_TEMP/wx"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          [IO.Compression.ZipFile]::ExtractToDirectory($sourceZip, "$env:RUNNER_TEMP/wx", [Text.Encoding]::UTF8)
           node tests/desktop-auto-update-windows-live.mjs --output "C:\nzu-$env:GITHUB_RUN_ID" --original "$env:RUNNER_TEMP/wx/$old" --target "$env:RUNNER_TEMP/wx/$new" --original-zip $sourceZip --target-zip $targetZip --scenarios success,startup-failure
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()

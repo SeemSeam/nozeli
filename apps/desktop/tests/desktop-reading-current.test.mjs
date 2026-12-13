@@ -97,9 +97,29 @@ try{
  stage='choose project and native Markdown content';await launch();await open('reading.md');
  await page.waitForSelector('#text-preview h1',{visible:true});assert.equal(await page.$eval('#text-preview h1',node=>node.textContent.trim()),'Reading lifecycle');checks.push('native Markdown reading without initializing any provider');
  stage='physical Unicode selection and local annotation';
- const points=await page.evaluate(()=>{const p=[...document.querySelectorAll('#text-preview p')].find(node=>node.textContent.startsWith('A physical'));p.scrollIntoView({block:'center'});const walker=document.createTreeWalker(p,NodeFilter.SHOW_TEXT);let node;while((node=walker.nextNode())&&!node.textContent.includes('physical selection')){}if(!node)throw Error('Selection text not rendered');const start=node.textContent.indexOf('physical selection'),range=document.createRange();range.setStart(node,start);range.setEnd(node,start+'physical selection'.length);const box=range.getBoundingClientRect();return{x:box.left+.2,y:box.top+box.height/2,end:box.right-.2};});
- await page.mouse.move(points.x,points.y);await page.mouse.down();await page.mouse.move(points.end,points.y,{steps:12});await page.mouse.up();await page.waitForSelector('#selection-menu:not([hidden])',{visible:true});
- const quote='physical selection 中文🧭é',initial=await page.evaluate(()=>getSelection().toString());assert(initial.length>0&&quote.startsWith(initial));
+ const points=await page.evaluate(async()=>{
+   const p=[...document.querySelectorAll('#text-preview p')].find(node=>node.textContent.startsWith('A physical'));
+   await document.fonts.ready;
+   p.scrollIntoView({block:'center',behavior:'instant'});
+   await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+   const walker=document.createTreeWalker(p,NodeFilter.SHOW_TEXT);
+   let node;while((node=walker.nextNode())&&!node.textContent.includes('physical selection')){}
+   if(!node)throw Error('Selection text not rendered');
+   const start=node.textContent.indexOf('physical selection');
+   // Hit-test integer CSS pixels instead of rounding fractional glyph edges.
+   function point(offset){
+     const range=document.createRange();range.setStart(node,offset);range.collapse(true);
+     const box=range.getBoundingClientRect(),y=Math.round(box.top+box.height/2);
+     for(const delta of [0,1,-1,2,-2]){
+       const x=Math.round(box.left)+delta,hit=document.caretPositionFromPoint(x,y);
+       if(hit?.offsetNode===node&&hit.offset===offset)return {x,y};
+     }
+     throw Error(`No rendered caret at ${offset} (${box.left},${y})`);
+   }
+   return {from:point(start),to:point(start+'physical selection'.length)};
+ });
+ await page.mouse.move(points.from.x,points.from.y);await page.mouse.down();await page.mouse.move(points.to.x,points.to.y,{steps:12});await page.mouse.up();await page.waitForSelector('#selection-menu:not([hidden])',{visible:true});
+ const quote='physical selection 中文🧭é',initial=await page.evaluate(()=>getSelection().toString());assert(initial.length>0&&quote.startsWith(initial),JSON.stringify({initial,points}));
  await page.keyboard.down('Shift');for(let count=0;count<quote.length&&await page.evaluate(()=>getSelection().toString())!==quote;count++){await page.keyboard.press('ArrowRight');assert(quote.startsWith(await page.evaluate(()=>getSelection().toString())));}await page.keyboard.up('Shift');assert.equal(await page.evaluate(()=>getSelection().toString()),quote);
  await page.click('#selection-note');await page.waitForSelector('#note-form:not([hidden])',{visible:true});await page.type('#note-input','Current anchored local note');await page.click('#add-note');await page.waitForFunction(()=>[...document.querySelectorAll('.tag-note-body')].some(node=>node.checkVisibility()&&node.textContent==='Current anchored local note'));
  const annotations=(await invoke('annotation.list',{projectId,relPath:'reading.md'},page)).annotations,note=annotations.find(row=>row.note==='Current anchored local note');assert(note);

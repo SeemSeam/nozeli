@@ -117,6 +117,9 @@ jobs:
           path: |
             apps/desktop/.test-output/ci/*.log
             apps/desktop/.test-output/ci/*.json
+            apps/desktop/.test-output/ci/nozeli-reading-native-*/report.json
+            apps/desktop/.test-output/ci/nozeli-reading-native-*/*.png
+            apps/desktop/.test-output/ci/nozeli-reading-native-*/main.log
             apps/desktop/.test-output/ci/smoke-*/*.png
             apps/desktop/.test-output/ci/smoke-*/report.json
             apps/desktop/.test-output/ci/smoke-*/main.log
