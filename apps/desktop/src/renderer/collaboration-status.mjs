@@ -15,7 +15,10 @@ export function mountCollaborationStatus({root,after,call,current,onSelect,toast
  let disposed=false,inViewport=true,heartbeat=null,ticker=null,staleTimer=null,readError=null;
  const list=make('dialog',null,'collaboration-dialog collaboration-agent-dialog'),listTitle=make('h2','Agent 状态'),listRows=make('div'),listClose=make('button','关闭'),heading=make('div',null,'collaboration-heading');heading.append(summary,fault,freshness,refreshButton);listClose.type='button';list.setAttribute('aria-label','Agent 状态');const explanation=make('p','本轮经过是 Job 的墙钟时间，不代表模型思考或 CPU 用时；等待、审核与暂停不继续计时。'),help=disclosure({key:'status-help',label:'状态说明',content:explanation}),agentSearch=make('input'),filterCount=make('p');agentSearch.type='search';agentSearch.placeholder='查找任务或助手';agentSearch.setAttribute('aria-label','查找任务或助手');agentSearch.hidden=true;filterCount.hidden=true;list.append(listTitle,heading,note,agentSearch,filterCount,listRows,help,listClose);document.body.append(list);
  const dialog=make('dialog',null,'collaboration-dialog collaboration-model-dialog'),dialogTitle=make('h2'),scopeNote=make('p'),facts=make('dl'),search=make('input'),options=make('div'),result=make('p'),footer=make('div',null,'collaboration-model-actions'),modelBody=make('div',null,'collaboration-dialog-body');search.type='search';search.placeholder='搜索模型或来源';search.setAttribute('aria-label','查找可用模型');result.setAttribute('role','status');dialog.setAttribute('aria-label','Agent 模型选择');modelBody.append(dialogTitle,scopeNote,facts,search,options);dialog.append(modelBody,result,footer);document.body.append(dialog);
- const confirm=make('button','保存选择'),cancelPending=make('button','撤销待切换'),inherit=make('button','恢复角色默认'),close=make('button','取消');for(const button of [confirm,cancelPending,inherit,close])button.type='button';footer.append(cancelPending,inherit,close,confirm);
+ const confirm=make('button','保存选择','ui-action'),cancelPending=make('button','撤销待切换'),inherit=make('button','恢复角色默认'),close=make('button','关闭');
+ for(const button of [confirm,cancelPending,inherit,close])button.type='button';
+ close.title='关闭窗口，不撤销已保存的选择';
+ footer.append(cancelPending,inherit,close,confirm);
  const modelConnection=make('button','管理连接');modelConnection.type='button';modelConnection.hidden=true;modelConnection.onclick=()=>{dialog.close();if(list.open)list.close();window.dispatchEvent(new CustomEvent('nozeli-open-settings',{detail:'settings-provider'}));};footer.prepend(modelConnection);
  if(workTarget)modelConnection.remove();
  let project=null,generation=0,flight=null,pending=false,frame=null,rows=new Map(),menu=null,choice=null,submitting=false,menuSerial=0,requestKey=null;
@@ -183,6 +186,8 @@ export function mountCollaborationStatus({root,after,call,current,onSelect,toast
   menuFlight=(async()=>{try{const info=await call('model.options',{target:captured.row.target},captured.id);if(!still(captured.id,captured.gen)||ticket!==menuSerial||!dialog.open)return;captured.stale=!!captured.stale||info.ownerId!==captured.row.ownerId||info.ownerGeneration!==captured.row.ownerGeneration||info.workRevision!==captured.row.workRevision;captured.info={...info,available:info.available&&!captured.stale};if(!menuDirty)choice=info.desired?.model??info.override?.model??info.effective?.model??info.recorded?.model??null;paintMenu();if(captured.stale)scopeNote.textContent='会话归属或工作版本已变化；此菜单只读，请关闭重开后修改。';}catch(error){if(ticket===menuSerial){captured.info.available=false;paintMenu();result.textContent='模型事实读取未确认：'+error.message+'；原选择与草稿保留。';}}finally{menuFlight=null;if(menuAgain){menuAgain=false;if(menu?.info&&dialog.open)void refreshMenu(true);}}})();return menuFlight;
  }
  async function openModel(row){
+  cancelPending.hidden=inherit.hidden=modelConnection.hidden=true;
+  delete confirm.dataset.uiAction;
   const id=project,gen=generation,ticket=++menuSerial;menu={id,gen,row,info:null,signature:modelSignature(row),stale:false};menuDirty=false;choice=null;requestKey=null;submitting=false;dialogTitle.textContent=(row.workName||row.displayName)+' · 后续回合模型';scopeNote.textContent='正在读取原 Agent 设置；此操作不会唤醒会话。';result.textContent='';options.replaceChildren();modelNodes.clear();modelGroups.clear();modelQuery='';initialModelProvider=null;facts.replaceChildren();search.value='';confirm.disabled=cancelPending.disabled=inherit.disabled=true;dialog.showModal();
   try{const info=await call('model.options',{target:row.target},id);if(!still(id,gen)||ticket!==menuSerial||!dialog.open)return;menu.row={...row,ownerId:info.ownerId,ownerGeneration:info.ownerGeneration,workRevision:info.workRevision};menu.info=info;choice=info.desired?.model??info.override?.model??info.effective?.model??info.recorded?.model??null;paintMenu();}catch(error){if(ticket===menuSerial)result.textContent='读取失败：'+error.message+'；原模型保持不变。';}
  }
@@ -213,12 +218,18 @@ export function mountCollaborationStatus({root,after,call,current,onSelect,toast
   };
   const entryFor=(id,provider)=>{
    let entry=modelNodes.get(id);if(entry)return entry;
-   const label=make('label',null,'collaboration-model-option'),radio=make('input'),caption=make('span'),source=make('small');radio.type='radio';radio.name='collaboration-model';radio.value=id;radio.onchange=()=>{choice=id;menuDirty=true;requestKey=null;paintOptions();};label.append(radio,caption,source);entry={label,radio,caption,source,provider};modelNodes.set(id,entry);groupFor(provider).body.append(label);return entry;
+   const label=make('label',null,'collaboration-model-option'),radio=make('input'),caption=make('span'),source=make('small');radio.type='radio';radio.name='collaboration-model';radio.value=id;
+   radio.onchange=()=>{
+    choice=id;menuDirty=true;requestKey=null;paintOptions();
+    result.textContent=confirm.disabled?'':'尚未保存。直接关闭将保留原选择。';
+   };
+   label.append(radio,caption,source);entry={label,radio,caption,source,provider};modelNodes.set(id,entry);groupFor(provider).body.append(label);return entry;
   };
   for(const model of info.models??[]){
    const id=typeof model==='string'?model:model.selector??(model.provider&&model.id?model.provider+'/'+model.id:model.id),name=typeof model==='string'?model:model.name??model.id??id;if(!id)continue;wanted.add(id);
    const provider=typeof model==='string'?providerOf(id):model.provider||providerOf(id),entry=entryFor(id,provider);
-   entry.caption.textContent=name;entry.source.textContent=id;entry.label.hidden=choice!==id&&!entry.label.contains(focused)&&!(name+' '+id+' '+entry.provider).toLocaleLowerCase().includes(query);entry.radio.checked=choice===id;entry.radio.disabled=submitting||!info.available||model.available===false;if(choice===id&&!entry.radio.disabled)selectedAvailable=true;
+   const origin={configured:'手动',discovered:'发现',native:'内置'}[model.catalogSource];
+   entry.caption.textContent=name;entry.source.textContent=[model.pinned?'置顶':null,origin,id].filter(Boolean).join(' · ');entry.label.hidden=choice!==id&&!entry.label.contains(focused)&&!(name+' '+id+' '+entry.provider).toLocaleLowerCase().includes(query);entry.radio.checked=choice===id;entry.radio.disabled=submitting||!info.available||model.available===false;if(choice===id&&!entry.radio.disabled)selectedAvailable=true;
   }
   const currentId=info.effective?.model??info.recorded?.model;
   for(const id of [choice,currentId])if(id&&!wanted.has(id))entryFor(id,providerOf(id));
@@ -235,13 +246,17 @@ export function mountCollaborationStatus({root,after,call,current,onSelect,toast
   }
   modelQuery=query;
   confirm.disabled=submitting||!info.available||!selectedAvailable||choice===(info.desired?.model??info.override?.model??info.effective?.model);
+  if(confirm.disabled)delete confirm.dataset.uiAction;else confirm.dataset.uiAction='primary';
  }
  async function change(action){
-  if(submitting||!menu?.info||!still(menu.id,menu.gen))return;const captured=menu,info=captured.info,ticket=menuSerial;submitting=true;if(requestAction!==action)requestKey=null;requestAction=action;requestKey??=crypto.randomUUID();paintMenu();result.textContent='正在保存原 Agent 选择…';
+  if(submitting||!menu?.info||!still(menu.id,menu.gen))return;const captured=menu,info=captured.info,ticket=menuSerial;submitting=true;if(requestAction!==action)requestKey=null;requestAction=action;requestKey??=crypto.randomUUID();paintMenu();result.textContent='正在提交，关闭窗口不会中止操作。';
   try{const value=await call('model.set',{target:captured.row.target,expectedRevision:info.revision??info.configurationRevision??0,requestKey,action,...(action==='set'?{model:choice}:{}),...(captured.row.workRevision!=null?{workRevision:captured.row.workRevision}:{}),...(captured.row.ownerId?{ownerId:captured.row.ownerId}:{})},captured.id);if(!still(captured.id,captured.gen)||ticket!==menuSerial)return;requestKey=null;menuDirty=false;result.textContent=value.state==='applied'?'模型已确认生效；历史与草稿未变。':value.state==='unknown'?'变更结果待核实；未重发任务，请刷新核对。':value.state==='cancelled'?'尚未生效的选择已撤销。':value.state==='failed'?'选择已保留，但原生应用未完成；请核对连接。':'选择已保存，等待安全边界或下次明确启动；未发送草稿。';captured.info=await call('model.options',{target:captured.row.target},captured.id);if(ticket!==menuSerial||!still(captured.id,captured.gen))return;choice=captured.info.desired?.model??captured.info.override?.model??captured.info.effective?.model??null;paintMenu();await refresh();}catch(error){if(ticket===menuSerial)result.textContent='操作未确认：'+error.message+'；原输入和草稿保持，不自动重试。';}finally{if(ticket===menuSerial){submitting=false;paintMenu();void refreshMenu(true);}}
  }
  function clearRepairs(){clearTimeout(repairTimer);repairFrame=null;repairValues=new Map();repairPages=1;repairFlight=null;repairAgain=false;repairMorePending=false;repairStale=false;repairError=null;repairNodes.clear();repairRows.replaceChildren();repairs.open=false;repairAlert.textContent='';repairAlert.hidden=true;repairNote.textContent='';repairSummary.textContent='项目修复 · 正在读取';repairMore.hidden=true;}
  function clear(){stopTimers();generation++;menuSerial++;project=null;frame=null;flight=null;readError=null;rows.clear();chipNodes.clear();workerLabels.clear();listNodes.clear();chips.replaceChildren();listRows.replaceChildren();agentSearch.value='';filterCount.hidden=true;help.open=false;pending=false;menuForce=false;menuAgain=false;menuDirty=false;clearRepairs();section.hidden=true;for(const popup of [dialog,list])if(popup.open)popup.close();menu=null;}
  all.onclick=()=>{paint();list.showModal();schedule();};listClose.onclick=()=>list.close();list.addEventListener('close',schedule);refreshButton.onclick=()=>void refresh();search.oninput=paintOptions;close.onclick=()=>dialog.close();dialog.addEventListener('close',()=>{menuSerial++;menu=null;schedule();});confirm.onclick=()=>void change('set');cancelPending.onclick=()=>void change('cancel');inherit.onclick=()=>void change('inherit');
- return {refresh,clear,update({model=false}={}){if(disposed)return;menuForce||=model;const ctx=current();if(!ctx?.projectId){clear();return;}if(project!==ctx.projectId){clear();project=ctx.projectId;}void refresh();},dispose(){disposed=true;observer?.disconnect();document.removeEventListener('visibilitychange',visibilityChanged);clear();section.remove();dialog.remove();list.remove();}};
+ const unsubscribeCatalog=globalThis.window?.nozeli?.subscribe?.('workspace.control',event=>{
+  if(event.type==='provider-catalog-changed'&&dialog.open)void refreshMenu(true);
+ });
+ return {refresh,clear,update({model=false}={}){if(disposed)return;menuForce||=model;const ctx=current();if(!ctx?.projectId){clear();return;}if(project!==ctx.projectId){clear();project=ctx.projectId;}void refresh();},dispose(){disposed=true;unsubscribeCatalog?.();observer?.disconnect();document.removeEventListener('visibilitychange',visibilityChanged);clear();section.remove();dialog.remove();list.remove();}};
 }

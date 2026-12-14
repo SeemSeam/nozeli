@@ -112,9 +112,8 @@ function validateInput(input: CustomProviderInput): void {
     );
   }
   if (input.api && !['openai-completions','openai-responses','anthropic-messages'].includes(input.api)) throw new Error('Unsupported custom provider API');
-  if (input.models.length === 0) {
-    throw new Error("At least one model is required.");
-  }
+  // A managed discovery-only endpoint persists an empty manual list. The
+  // explicit piGuiCustomEndpoint marker below retains ownership on reload.
   for (const model of input.models) {
     if (!model.id || typeof model.id !== "string") {
       throw new Error("Model id is required.");

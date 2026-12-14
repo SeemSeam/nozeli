@@ -236,6 +236,27 @@ test('legacy real added file alone permits an absent baseline; version identity 
  assert.equal(mismatch.mounts.length,0);
 });
 
+test('skipping PDF preview ignores the result without promising to stop compilation', async () => {
+  const { document } = fixture();
+  const overlay = document.createElement('section'), body = document.createElement('div');
+  const header = document.createElement('header'), navigation = document.createElement('nav');
+  overlay.append(header, body); header.append(navigation);
+  const {promise, resolve} = Promise.withResolvers();
+  const preview = mountTexPdfComparison({overlay, body, navigation, header, labels:['左侧','右侧'],
+    isCurrent:()=>true, loadComparison:()=>promise, mountPdf:()=>assert.fail('skipped result rendered')});
+  const [compile] = header.children[0].children;
+  const waiting = compile.click();
+  assert.equal(compile.textContent, '跳过本次预览');
+  await compile.click();
+  assert.equal(compile.disabled, true);
+  assert.match(overlay.children[1].children[0].textContent, /等待后台处理结束/);
+  resolve({ok:true, value:{before:{pdf:'left'},after:{pdf:'right'}}});
+  await waiting;
+  assert.equal(compile.disabled, false);
+  assert.equal(overlay.children[1].children[0].textContent, '已跳过本次预览。');
+  preview.destroy();
+});
+
 test('a PDF render failure preserves the previously rendered side and its page navigation', async () => {
   const { document } = fixture();
   const overlay = document.createElement('section'), body = document.createElement('div');

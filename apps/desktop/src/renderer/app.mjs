@@ -2430,14 +2430,17 @@ if (workspaceScope.role === 'shell') {
 window.__nozeliUpdateState=async()=>{
   const queued=actions;await queued;
   const admin=adminAgent?.getState();
-  const materials=window.__composerMaterials?.snapshotPersist?.();
-  const unsent=Boolean($('composer')?.value?.length||!$('note-form')?.hidden&&$('note-input')?.value?.length||materials?.pending?.length||materials?.quote);
+  const note=!$('note-form')?.hidden&&$('note-input')?.value?.length;
   const pendingSettings=$('settings-dialog').dirtySection?.()||$('local-resource-store')?.dirtyProject?.();
-  return {
-    ready:window.__nozeliReady===true,
-    dirty:Boolean(pendingSettings||unsent||admin?.dirty||ui.dirty||ui.wordDirty||textSaves.pending()||projectComposing()||managedReviewComposing()||regionDrawing.active()||projectSwitches.pending()),
-    blocked:Boolean(admin?.blocked||ui.conflict||ui.file?.sourceChanged||ui.viewBlocked||ui.sourceMissing||ui.documentHolds.size||[...document.querySelectorAll('dialog[open],[aria-modal="true"]')].some(node=>node.getClientRects().length>0)),
-  };
+  const dirtyReason=pendingSettings?'settings':projectComposing()||managedReviewComposing()?'composition':
+    admin?.dirty?'admin':note?'note':$('composer')?.value?.length||composerMaterials?.hasUnsent()?'composer':
+    ui.dirty||ui.wordDirty||textSaves.pending()?'editor':regionDrawing.active()?'drawing':projectSwitches.pending()?'switching':'';
+  const blockReason=ui.conflict||ui.file?.sourceChanged?'conflict':ui.sourceMissing?'missing':
+    ui.viewBlocked||ui.documentHolds.size?'holding':admin?.blocked?'admin':
+    [...document.querySelectorAll('dialog[open],[aria-modal="true"]')].some(node=>node.getClientRects().length>0)?'modal':'';
+  // A conflicting original must be resolved before suggesting a save.
+  const reasonCode=blockReason==='modal'?dirtyReason||blockReason:blockReason||dirtyReason;
+  return {ready:window.__nozeliReady===true,dirty:Boolean(dirtyReason),blocked:Boolean(blockReason),reasonCode};
 };
 $('pdf-prev').addEventListener('click', () => enqueue(async () => { await ui.pdf?.go((ui.pdf.current() || 1) - 1); }));
 $('pdf-next').addEventListener('click', () => enqueue(async () => { await ui.pdf?.go((ui.pdf.current() || 1) + 1); }));

@@ -10,6 +10,22 @@ function fixture(idle=120){
  return {state,holds,jobs,workspace,lifecycle,get quit(){return quit;},get flush(){return flush;}};
 }
 
+test('manual restart requires confirmed surface state and a settled terminal host',async()=>{
+ const f=fixture(0),mode={manual:true};let state;
+ f.workspace.senders.set(2,{kind:'task-process',role:'surface',ready:true,wc:{executeJavaScript:async()=>state}});
+ const check=()=>f.lifecycle.canInstall(mode);
+ for(state of [undefined,{ready:true},{ready:true,dirty:0,blocked:false}])assert.match((await check()).reason,/任务过程.*无法确认/);
+ state={ready:true,dirty:true,blocked:false,reasonCode:'composition'};
+ assert.match((await check()).reason,/任务过程.*输入法/);
+ state.reasonCode='private text';const refused=await check();assert.equal(refused.ready,false);assert.doesNotMatch(refused.reason,/private text/);
+ state={ready:true,dirty:false,blocked:true,reasonCode:'modal'};
+ assert.match((await check()).reason,/任务过程.*对话框/);
+ state={ready:true,dirty:false,blocked:false};
+ f.workspace.projectTerminals={blocksUpdate:()=>true};assert.match((await check()).reason,/项目终端/);
+ f.workspace.projectTerminals.blocksUpdate=()=>false;
+ assert.equal(await f.lifecycle.prepareShutdown(mode),true);assert.equal(f.flush,1);await f.lifecycle.quit(mode);assert.equal(f.quit,1);
+});
+
 test('an operation-specific file recovery hold blocks update without depending on the generic preview flag',async()=>{
  const f=fixture(),record=[...f.workspace.senders.values()][0];
  record.treeRecoveryHolds=new Map([['original-operation',{status:'pending'}]]);
@@ -22,7 +38,9 @@ test('unsaved editors and queued work never reach update shutdown',async()=>{
  f.state.dirty=false;f.jobs.push({status:'queued'});assert.equal((await f.lifecycle.canInstall()).ready,false);assert.equal(await f.lifecycle.prepareShutdown(),false);assert.equal(f.quit,0);
 });
 test('new dirty input during retention cancels restart and releases the update hold',async()=>{
- const f=fixture();f.workspace.flush=async()=>{f.state.dirty=true;};assert.equal(await f.lifecycle.prepareShutdown(),false);assert.deepEqual(f.holds,[true,false]);assert.equal(f.quit,0);
+ const f=fixture();let reason;f.workspace.flush=async()=>{f.state.dirty=true;f.state.reasonCode='note';};
+ assert.equal(await f.lifecycle.prepareShutdown({},value=>{reason=value;}),false);assert.match(reason,/未保存的批注/);
+ assert.deepEqual(f.holds,[true,false]);assert.equal(f.quit,0);
 });
 test('a retained idle scene is the only state allowed to quit for update',async()=>{
  const f=fixture();await assert.rejects(f.lifecycle.quit(),/新活动/);assert.equal(await f.lifecycle.prepareShutdown(),true);assert.deepEqual(f.holds,[true]);assert.equal(f.flush,1);await f.lifecycle.quit();assert.equal(f.quit,1);

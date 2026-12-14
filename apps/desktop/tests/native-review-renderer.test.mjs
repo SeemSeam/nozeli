@@ -28,8 +28,10 @@ browserTest('Worker platform shortcuts send once and preserve Tab, Esc and IME',
  assert.ok(input.matches(':placeholder-shown'));
  assert.equal(input.placeholder,`${enter} 发送 · Shift + ${enter} 换行 · ↑↓ 历史 · Tab 排队 · Esc 后按 Tab 移焦`);
  fill('Original Worker question');
+ assert.equal(f.surface.updateState().dirty,true);
  assert.equal(press('Enter',{shiftKey:true}),true);assert.equal(press('Enter',{ctrlKey:true}),true);assert.equal(press('Enter',{metaKey:true}),true);assert.equal(press('Enter',{altKey:true}),true);
  input.dispatchEvent(new CompositionEvent('compositionstart',{bubbles:true}));
+ assert.equal(f.surface.updateState().reasonCode,'composition');
  assert.equal(press('Enter'),true);input.dispatchEvent(new CompositionEvent('compositionend',{bubbles:true}));
  assert.equal(press('Enter',{keyCode:229}),true);assert.equal(press('Enter',{repeat:true}),false);
  assert.equal(press('Tab',{shiftKey:true}),true);assert.equal(press('Escape'),false);assert.equal(press('Tab'),true);
@@ -37,6 +39,7 @@ browserTest('Worker platform shortcuts send once and preserve Tab, Esc and IME',
  assert.equal(press('Enter'),false);
  for(let i=0;i<30&&input.value;i++)await paintReview();
  assert.equal(sends().length,1);assert.equal(sends()[0]?.[1].text,'Original Worker question');assert.equal(sends()[0]?.[1].lane,'next');assert.ok(input.matches(':placeholder-shown'));
+ assert.equal(f.surface.updateState().dirty,false);
  fill('Ordinary queue draft');const send=f.root.querySelector('[data-review-action=send]');
  for(let i=0;i<30&&send.disabled;i++)await paintReview();
  assert.equal(press('Tab'),false);
@@ -244,6 +247,50 @@ test('the report owns no opinion store and cold refresh never opens a child',asy
  assert.equal(f.calls.some(([op])=>op==='workspace.reviewDiscussion.flush'),true);
 });
 
+test('failed initial review read retries only the bound reads and resumes observation',async t=>{
+ let attempts=0,release;
+ const value=structuredClone(review);
+ value.files[0].draft={revision:3,textDigest:'human',text:'Keep the human draft'};
+ const f=report(t,{value,handle:async op=>{
+  if(op!=='managed.review.read')return;
+  if(++attempts===1)throw Error('工作区正由另一个宿主使用');
+  if(attempts===2)return {ok:false,error:{code:'WORKSPACE_HOST_BUSY',message:'工作区仍被占用'}};
+  if(attempts===3)await new Promise(resolve=>{release=resolve;});
+ }});
+ const action=key=>all(f.root).find(node=>node.dataset.reviewAction===key);
+ const status=by(f.root)('reviewStatus'),warning=by(f.root)('reviewWarning'),retry=action('retry-review');
+ await f.surface.ready;f.surface.updateAvailability();
+ assert.match(status.textContent,/审核版本读取失败/);assert.doesNotMatch(status.textContent,/正在读取/);
+ assert.match(warning.textContent,/工作区正由另一个宿主使用.*原报告和未发送意见保留/);
+ assert.equal(retry.hidden,false);assert.equal(action('accept').disabled,true);assert.equal(action('discard').disabled,true);
+ assert.equal(f.surface.updateState().ready,false);
+ await retry.onclick();assert.match(warning.textContent,/仍被占用/);assert.equal(retry.disabled,false);
+ const recovering=retry.onclick();await tick();assert.equal(retry.disabled,true);
+ await retry.onclick();release();await recovering;
+ assert.equal(retry.hidden,true);assert.equal(warning.textContent,'');assert.equal(status.textContent,'');
+ assert.equal(f.surface.updateState().ready,true);assert.equal(action('accept').disabled,false);
+ assert.match(by(f.root)('reviewReportOutdated').textContent,/人工稿/);
+ value.workRevision=2;await f.surface.observe();
+ assert.equal(status.textContent,'历史只读');assert.equal(action('accept').disabled,true);
+ assert.deepEqual(f.calls.map(([op])=>op),['managed.review.read','managed.review.read','managed.review.read','managed.review.discussion.read','managed.review.read','managed.review.discussion.read']);
+ for(const [,payload]of f.calls)assert.deepEqual([payload.projectId,payload.workId,payload.objectId],['p','work-a','publication-a']);
+});
+
+test('observation recovers a failed initial read and a late rejection cannot restore the warning',async t=>{
+ let rejectRead,attempts=0;
+ const f=report(t,{handle:async op=>{
+  if(op!=='managed.review.read')return;
+  if(++attempts===1)throw Error('initial failure');
+  if(attempts===2)await new Promise((_,reject)=>{rejectRead=reject;});
+ }});
+ await f.surface.ready;
+ const retry=all(f.root).find(node=>node.dataset.reviewAction==='retry-review');
+ const pending=retry.onclick();await tick();await f.surface.observe();
+ rejectRead(Error('late failure'));await pending;
+ assert.equal(f.surface.updateState().ready,true);assert.equal(retry.hidden,true);
+ assert.equal(by(f.root)('reviewWarning').textContent,'');assert.equal(by(f.root)('reviewStatus').textContent,'');
+});
+
 for(const [code,cause] of [['HOST_MAINTENANCE','系统故障'],['CHAT_EFFECT_UNKNOWN','执行效果待核对']]){
  test(`current paused report explains ${code} without inventing a manual pause`,async t=>{
   const value={...review,status:'paused',capabilities:{canAccept:false}};
@@ -420,6 +467,21 @@ browserTest('only the trusted discussion body holds durable unsent opinions and 
  assert.equal((await flushManagedReviews()).ok,false);assert.equal(f.surface.destroy(),false);
  input.dispatchEvent(new CompositionEvent('compositionend'));await f.surface.save();assert.equal(f.opinions.text,input.value);
  assert.equal(f.calls.some(([op])=>op==='workspace.reviewDiscussion.flush'||op==='managed.review.discussion.send'),false);
+});
+
+browserTest('retrying the fixed review in an open discussion keeps the same unsent draft',async t=>{
+ let unavailable=true;
+ const f=report(t,{options:{discussionHost:true,earlyDiscussion:true},handle:async op=>{
+  if(op==='managed.review.read'&&unavailable)throw Error('工作区暂不可用');
+  if(op==='managed.review.instruction.read')return {ok:true,value:{text:'Keep my unsent opinion',revision:0}};
+ }});
+ await f.surface.ready;await f.surface.show();await paintReview();
+ const root=f.surface.localWindow.node,input=by(root)('reviewInstruction'),retry=root.querySelector('[data-review-action=retry-review]');
+ assert.match(root.innerText,/工作区暂不可用/);assert.ok(retry.getClientRects().length);
+ unavailable=false;await retry.onclick();
+ assert.equal(root.innerText.includes('工作区暂不可用'),false);assert.equal(retry.hidden,true);
+ assert.equal(by(root)('reviewInstruction'),input);assert.equal(input.value,'Keep my unsent opinion');assert.equal(input.readOnly,false);
+ assert.deepEqual(f.calls.filter(([op])=>op.startsWith('managed.review.')).map(([op])=>op),['managed.review.instruction.read','managed.review.discussion.read','managed.review.read','managed.review.read']);
 });
 
 browserTest('the child replays the same pending send envelope across publication rebinding',async t=>{

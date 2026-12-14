@@ -18,7 +18,7 @@ async function storageHost(contentRoot,ids,extra={}){
 // These IPC-only fixtures never open business state; storage is only the
 // manager's unavailability callback sink.
 const ipcHost=()=>({storage:{},requireProject:async()=>({}),requireRegisteredProject:async()=>({})});
-test('project connection is explicit, single flight, external and rejects renderer command overrides',async t=>{const root=await fs.mkdtemp(path.join(os.tmpdir(),'managed-project-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));const content=path.join(root,'content');await fs.mkdir(content);let opened=0,stopped=0;class Fake extends EventEmitter{constructor(){super();this.started=false;this.running=new Map();this.closures=new Map();}async start(){this.started=true;}snapshot(){return {works:[]};}async stop(){stopped++;}}
+test('project connection is explicit, single flight, external and rejects renderer command overrides',async t=>{const root=await fs.mkdtemp(path.join(os.tmpdir(),'managed-project-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));const content=path.join(root,'content');await fs.mkdir(content);let opened=0,stopped=0;class Fake extends EventEmitter{constructor(){super();this.started=false;this.running=new Map();this.closures=new Map();}async start(){this.started=true;}snapshot(){return {works:[]};}async stop(){stopped++;return {confirmationComplete:true};}}
 const m=new ManagedProjects({userDataDir:path.join(root,'profile'),host:await storageHost(content,['a']),legacy:{projects:new Map()},openController:async args=>{opened++;assert.ok(!args.runtimeRoot.startsWith(content+path.sep));await new Promise(r=>setTimeout(r,10));return new Fake();}});assert.equal((await m.connect('a')).enabled,false);assert.equal(opened,0);await Promise.all([m.connect('a',{enable:true}),m.connect('a',{enable:true})]);assert.equal(opened,1);await assert.rejects(m.invoke('managed.send',{projectId:'a',text:'hi',command:'evil'}),/payload/);await assert.rejects(m.invoke('managed.status',{projectId:'b'}),/unknown/);await m.stop();assert.equal(stopped,1);});
 
 test('Provider-only IPC rejects old model authorities',async t=>{
@@ -29,7 +29,7 @@ test('Provider-only IPC rejects old model authorities',async t=>{
     async start(){this.started=true;}
     snapshot(){return structuredClone(this.store.state);}
     async setBinding(role,value){assert.deepEqual(Object.keys(value),['provider']);this.store.state.bindings[role]={...value};return {saved:true};}
-    async stop(){}
+    async stop(){return {confirmationComplete:true};}
   }
   const m=new ManagedProjects({userDataDir:root,host:await storageHost(content,['a']),legacy:{projects:new Map()},openController:async()=>new Fake()});
   const result=await m.connect('a',{enable:true});assert.equal(result.ready,true);
@@ -192,7 +192,7 @@ test('controller acceptance ignores saved scratch history but protects every act
  const root=await fs.mkdtemp(path.join(os.tmpdir(),'managed-accept-draft-'));t.after(()=>fs.rm(root,{recursive:true,force:true}));const content=path.join(root,'project');await fs.mkdir(content);
  let options,draft=null,file={text:'current disk',digest:'disk-version',draft:null},syncError=null;
  const syncs=[];
- class Fake extends EventEmitter{constructor(){super();this.started=false;this.running=new Map();this.closures=new Map();}async start(){this.started=true;}snapshot(){return {works:[]};}async stop(){}}
+ class Fake extends EventEmitter{constructor(){super();this.started=false;this.running=new Map();this.closures=new Map();}async start(){this.started=true;}snapshot(){return {works:[]};}async stop(){return {confirmationComplete:true};}}
  const m=new ManagedProjects({userDataDir:root,host:await storageHost(content,['project-1'],{readDraftRecord:async()=>draft,readFile:async()=>file}),legacy:{projects:new Map()},beforeDocumentOperation:async request=>{syncs.push(request);if(syncError)throw syncError;return ()=>{};},openController:async args=>{options=args;return new Fake();}});t.after(()=>m.stop());await m.connect('project-1',{enable:true});
  const work={execution:{candidate:{files:['paper.md']}}};
  await options.beforeAccept(work);draft={status:'saved',text:'obsolete scratch'};await options.beforeAccept(work);
@@ -291,7 +291,7 @@ test('later project startup reads the current source defaults without connecting
  class Startup extends EventEmitter{
   constructor(options){super();this.options=options;this.store={state:{works:[]}};this.sessions=new Map();}
   async start(){this.model=await this.options.piSource.modelFor('frontdesk');this.started=true;}
-  snapshot(){return {model:this.model};}async stop(){}
+  snapshot(){return {model:this.model};}async stop(){return {confirmationComplete:true};}
  }
  const manager=new ManagedProjects({userDataDir:root,piSource:source,host:await storageHost(path.join(root,'project'),['sleeping']),legacy:{projects:new Map()},openController:async options=>{opened++;return new Startup(options);}});
  value='latest/model';assert.deepEqual(await manager.applyModelDefaults(schema2({frontdesk:value})),{applied:0,pending:0,failed:[],sessions:[]});assert.equal(opened,0);
@@ -304,7 +304,7 @@ test('activating an enabled sleeping project leaves controller and provider star
   constructor(){super();this.sessions=new Map();this.store={state:{works:[]}};}
   async start(){starts++;this.started=true;}
   snapshot(){return {works:[],agents:[],providers:{}};}
-  async stop(){}
+  async stop(){return {confirmationComplete:true};}
  }
  const manager=new ManagedProjects({userDataDir:root,host:await storageHost(path.join(root,'project'),['sleeping']),legacy:{projects:new Map()},openController:async()=>{opened++;return new Resident();}});
  t.after(async()=>{await manager.stop();await fs.rm(root,{recursive:true,force:true});});
@@ -328,7 +328,7 @@ test('review instruction read/save route through ManagedProjects.invoke to the i
    constructor(){super();this.started=false;}
    async start(){this.started=true;}
    snapshot(){return {works:[]};}
-   async stop(){}
+   async stop(){return {confirmationComplete:true};}
    async reviewInstructionRead(p){calls.push(['instruction.read',p]);return {workId:p.workId,objectId:p.objectId,revision:0,text:'',savedAt:null};}
    async reviewInstructionSave(p){calls.push(['instruction.save',p]);return {accepted:true,workId:p.workId,objectId:p.objectId,revision:1,savedAt:'2026-10-28T00:00:00.000Z'};}
    async reviewAccept(){calls.push(['accept']);throw Object.assign(Error('instruction action must never fall through to reviewAccept'),{code:'ROUTE_BUG'});}

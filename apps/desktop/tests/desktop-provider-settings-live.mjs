@@ -1,4 +1,6 @@
-// Actual production Electron and host; isolated synthetic credentials, no model or discovery requests.
+// Actual production Electron and host; synthetic credentials, loopback listing only.
+import http from 'node:http';
+import {once} from 'node:events';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
@@ -10,7 +12,7 @@ import puppeteer from 'puppeteer-core';
 import {observeResponses} from './response-observer.fixture.mjs';
 const root=path.resolve(import.meta.dirname,'..'),out=await fs.mkdtemp(path.join(os.tmpdir(),'nozeli-provider-ui-'));
 const config=path.join(out,'.Nozeli'),profile=path.join(config,'desktop');
-const report={out,scope:'Actual Electron production renderer/host, isolated synthetic configuration; no model/discovery requests',checks:[],screenshots:[],errors:[]};
+const report={out,scope:'Actual Electron production renderer/host, isolated configuration and local listing; no inference',checks:[],screenshots:[],errors:[]};
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const port=async()=>new Promise(resolve=>{const server=net.createServer();server.listen(0,'127.0.0.1',()=>{const value=server.address().port;server.close(()=>resolve(value));});});
 const debugPort=await port(),inspectPort=await port();
@@ -36,7 +38,7 @@ try{
  for(const name of [provider,otherProvider])await call('settings.providers.save',{operation:'create',provider:name,baseUrl:'https://settings-ui.invalid/v1',api:'openai-completions',credential:{action:'replace',value:'synthetic-not-a-real-key'},models:name===provider?fixtureModels:[{id:'other-model'}]});
  await shell.waitForFunction(()=>!document.querySelector('[data-provider-refresh]').disabled);await shell.click('[data-provider-refresh]');await shell.waitForSelector('[data-provider-row="'+provider+'"]');await shot('provider-simple-list');
  const panel='[data-provider-model-panel="'+provider+'"]';await shell.click(panel+' summary');await shell.waitForSelector(panel+' [data-provider-model-list] li');assert.equal(await shell.$$eval(panel+' li',rows=>rows.length),80);await shot('provider-models-expanded');
- await shell.type(panel+' input[type="search"]','model-080');assert.equal(await shell.$$eval(panel+' li',rows=>rows.length),1);assert.equal(await shell.$eval(panel+' li',row=>row.textContent),'model-080');await shot('provider-models-filtered');report.checks.push('80 configured models and local search');
+ await shell.type(panel+' input[type="search"]','model-080');assert.equal(await shell.$$eval(panel+' li',rows=>rows.length),1);assert.equal(await shell.$eval(panel+' li [data-provider-model-id]',row=>row.textContent),'model-080');await shot('provider-models-filtered');report.checks.push('80 configured models and local search');
  await shell.click('[data-provider-edit="'+provider+'"]');await shell.waitForFunction(provider=>{const field=document.querySelector('[data-provider-api-form] [name="provider"]');return field?.value===provider&&field.readOnly;},{},provider);assert.equal(await shell.$eval('[data-provider-api-form] [name="key"]',node=>node.value),'');await shell.click('[data-provider-cancel-edit]');assert((await call('settings.providers.status')).sources.some(source=>source.provider===provider));report.checks.push('Edit icon opens the exact source without exposing credentials; cancel preserves the source');
  await call('settings.models.save',{frontdesk:{model:{mode:'explicit',selector:provider+'/model-001'},thinking:{mode:'native-default'}},orchestrator:{model:{mode:'native-default'},thinking:{mode:'native-default'}},worker:{model:{mode:'native-default'},thinking:{mode:'native-default'}}});
  const remove='[data-provider-remove="'+provider+'"]',confirm='[data-provider-confirm-remove="'+provider+'"]';
@@ -51,6 +53,62 @@ try{
  await call('settings.models.save',Object.fromEntries(['frontdesk','orchestrator','worker'].map(role=>[role,{model:{mode:'native-default'},thinking:{mode:'native-default'}}])));
  await shell.click(remove);await observer.hold('settings.providers.remove');await shell.click(confirm);await until(()=>observer.held('settings.providers.remove'),'held successful removal');await shell.$eval(remove,node=>node.click());assert.equal(await shell.$$eval('[data-provider-removal]',rows=>rows.length),1);assert(await shell.$eval(confirm,node=>node.disabled));await observer.release('settings.providers.remove');await shell.waitForFunction(provider=>!document.querySelector('[data-provider-row="'+provider+'"]'),{},provider);assert.equal(await shell.$$eval('[data-provider-removal]',rows=>rows.length),0);
  await call('settings.providers.remove',{provider:otherProvider,confirm:otherProvider});report.checks.push('Successful removal after clearing role references');
+ const requests=[];
+ const local=http.createServer((req,res)=>{
+  requests.push([req.method,req.url,req.headers.authorization==='Bearer synthetic-ui-only']);
+  res.setHeader('content-type','application/json');res.end(JSON.stringify({data:[{id:'new-model',context_length:64000,reasoning:true},{id:'embedding-only',type:'embedding'}]}));
+ });
+ local.listen(0,'127.0.0.1');await once(local,'listening');
+ try{
+  await shell.waitForFunction(()=>!document.querySelector('[data-provider-refresh]').disabled);
+  if(!await shell.$eval('[data-provider-api-section]',el=>el.open))await shell.click('[data-provider-api-section] > summary');
+  const form='[data-provider-api-form] ';
+  await shell.type(form+'[name="baseUrl"]',`http://127.0.0.1:${local.address().port}/v1`);
+  await shell.type(form+'[name="key"]','synthetic-ui-only');
+  await shell.click(form+'button[type="submit"]');
+  await shell.waitForFunction(()=>[...document.querySelectorAll('[data-provider-discovery]')].some(el=>el.textContent.includes('已更新'))&&!document.querySelector('[data-provider-refresh]').disabled);
+  const status=await call('settings.providers.status'),auto=status.sources.find(s=>s.provider.startsWith('custom-'));
+  assert.deepEqual(auto.models,[]);assert.deepEqual(status.models.filter(m=>m.provider===auto.provider).map(m=>m.id),['new-model']);
+  const autoPanel='[data-provider-model-panel="'+auto.provider+'"]';
+  await shell.click(autoPanel+' summary');await shell.waitForSelector(autoPanel+' [data-provider-pin="new-model"]');
+  const center=()=>shell.$eval(autoPanel,el=>el.scrollIntoView({block:'center'}));
+  assert.doesNotMatch(await shell.$eval(autoPanel,el=>el.textContent),/手动保留|手动与发现/);
+  await center();await shot('provider-auto-discovered');
+  await shell.click(autoPanel+' [data-provider-pin="new-model"]');
+  await shell.waitForFunction(()=>document.querySelector('[data-provider-pin="new-model"]')?.textContent==='取消置顶');
+  await tab('settings-models');await shell.waitForSelector('[data-default-role="frontdesk"] option[value="'+auto.provider+'/new-model"]');
+  assert.equal((await call('settings.providers.status')).models.find(m=>m.provider===auto.provider).pinned,true);
+  assert.deepEqual(requests,[['GET','/v1/models?limit=100',true]]);
+  report.checks.push('Address and key only: live discovery, non-chat filtering, pin, role picker, no duplicate listing');
+  const openPanel=async()=>{
+   await tab('settings-provider');await shell.waitForSelector(autoPanel);
+   await shell.waitForFunction(()=>!document.querySelector('[data-provider-refresh]').disabled);
+   if(!await shell.$eval(autoPanel,el=>el.open))await shell.click(autoPanel+' > summary');
+  };
+  const block=autoPanel+' [data-provider-model-list] [data-provider-hide="new-model"]';
+  const blocked=autoPanel+' [data-provider-blocked]',option='[data-default-role="frontdesk"] option[value="'+auto.provider+'/new-model"]';
+  await openPanel();await shell.waitForSelector(block);await shell.click(block);await shell.waitForSelector(blocked);
+  assert.equal(await shell.$(block),null);
+  await tab('settings-models');assert.equal(await shell.$(option),null);
+  await openPanel();await shell.click('[data-provider-refresh-source="'+auto.provider+'"]');
+  await until(()=>requests.length>=2,'explicit source refresh');
+  await shell.waitForFunction(()=>!document.querySelector('[data-provider-refresh]').disabled);
+  const refreshed=await call('settings.providers.status');
+  assert.deepEqual(refreshed.sources.find(s=>s.provider===auto.provider).hidden,['new-model']);
+  assert.equal(refreshed.models.some(m=>m.provider===auto.provider),false);
+  assert.equal(await shell.$(block),null);await shell.click(blocked+' summary');
+  const restore=blocked+' [data-provider-hide="new-model"]';await shell.waitForSelector(restore,{visible:true});
+  assert.equal(await shell.$eval(restore,el=>el.textContent),'解除屏蔽');
+  await center();await shot('provider-blocked');
+  assert(await shell.$eval('#settings-provider',node=>node.scrollWidth<=node.clientWidth+1));
+  await shell.click(restore);await shell.waitForSelector(block);assert.equal(await shell.$(blocked),null);
+  await tab('settings-models');await shell.waitForSelector(option);
+  const restored=await call('settings.providers.status');
+  assert.deepEqual(restored.sources.find(s=>s.provider===auto.provider).models,[]);
+  assert.equal(restored.models.find(m=>m.provider===auto.provider&&m.id==='new-model').pinned,true);
+  assert.deepEqual(requests,Array(2).fill(['GET','/v1/models?limit=100',true]));
+  report.checks.push('Block removes the model from browsing and role choices across refresh; restore preserves the pin');
+ }finally{local.closeAllConnections();local.close();}
  assert.deepEqual(report.errors,[]);observer.close();observer=null;await call('session.requestClose');const closed=await Promise.race([exit,pause(15000).then(()=>null)]);assert.equal(closed?.code,0);report.checks.push('Normal production exit0');report.pass=true;
 }catch(error){report.failure=error.stack;process.exitCode=1;await shell?.screenshot({path:path.join(out,'failure.png')}).catch(()=>{});}
 finally{observer?.close();await browser?.disconnect();if(child.exitCode===null&&!child.signalCode){child.kill('SIGTERM');await Promise.race([exit,pause(5000)]);if(child.exitCode===null&&!child.signalCode){child.kill('SIGKILL');await exit;}}await fs.writeFile(path.join(out,'report.json'),JSON.stringify(report,null,2));await fs.writeFile(path.join(out,'electron.log'),log);console.log(JSON.stringify(report,null,2));}

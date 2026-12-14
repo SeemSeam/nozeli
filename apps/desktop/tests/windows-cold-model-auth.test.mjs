@@ -15,6 +15,7 @@ const {createOwnerSettingsIO}=await import(pathToFileURL(path.join(integration,'
 const native={skip:process.platform!=='win32'||process.arch!=='x64'};
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const models=id=>JSON.stringify({providers:{synthetic:{api:'openai-completions',baseUrl:'http://127.0.0.1:1/v1',apiKey:'synthetic-only',models:[{id,name:id,contextWindow:4096,maxTokens:1024}]}}});
+const discovery=JSON.stringify({schema:2,sources:{}});
 // Same UInt32BE framing as the native journal writer.
 function* journalFrames(bytes){
  for(let offset=0,sequence=0,previous=null;offset<bytes.length;){
@@ -38,6 +39,7 @@ async function fixture(t){
  settings.createSettingsManager(cwd);
  await fs.writeFile(path.join(agentDir,'models.json'),models('before'));
  const runtime=await io.createModelRuntime({refreshOnCreate:false});snapshot('start');
+ await fs.writeFile(path.join(agentDir,'nozeli-source-discovery.json'),discovery);
  await fs.writeFile(path.join(agentDir,'models.json'),models('after'));await runtime.refresh({allowNetwork:false});
  const auth=io.createCredentials();await auth.read('synthetic');
  await fs.writeFile(path.join(agentDir,'auth.json'),'{"synthetic":{"type":"api_key","key":"synthetic-cold-only"}}');await auth.read('synthetic');
@@ -58,7 +60,7 @@ const latestOf=f=>f.transcript.at(-1).result.modelAuthReads,firstOf=f=>f.transcr
 test('native cold model auth retains refreshed and absent reads without requiring current config bytes',native,async t=>{
  const f=await fixture(t);assert.ok(f.runtime.getModel('synthetic','after'));assert.equal(f.runtime.getModel('synthetic','before'),undefined);
  const confirmed=f.io.snapshot();
- for(const name of ['models.json','auth.json'])await fs.unlink(path.join(f.agentDir,name));
+ for(const name of ['models.json','auth.json','nozeli-source-discovery.json'])await fs.unlink(path.join(f.agentDir,name));
  f.close();const result=await f.inspect();
  assert.equal(result.schema,2);assert.equal(result.state,'complete-observed-set');assert.equal(result.confirmedReads,confirmed.reads);noAuthority(result);
  const rows=[...journalFrames(await fs.readFile(path.join(f.directory,confirmed.streamId+'.journal')))].map(frame=>frame.row);
@@ -66,6 +68,9 @@ test('native cold model auth retains refreshed and absent reads without requirin
  assert.ok(rows.some(r=>r.name==='auth.json'&&!r.present));
  assert.ok(rows.some(r=>r.name==='models.json'&&r.sha256===sha(models('before'))));
  assert.ok(rows.some(r=>r.name==='models.json'&&r.sha256===sha(models('after'))));
+ const catalog=rows.filter(row=>row.name==='nozeli-source-discovery.json');
+ assert.ok(catalog.some(row=>!row.present));
+ assert.ok(catalog.some(row=>row.present&&row.sha256===sha(discovery)));
  assert.ok(rows.every(r=>!('blob' in r)&&!('blobIdentity' in r)&&!('previousFileIdentity' in r)));
  assert.equal(JSON.stringify(result).includes('synthetic-cold-only'),false);
 });

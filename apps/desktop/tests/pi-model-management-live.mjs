@@ -36,6 +36,11 @@ async function until(fn,label,timeout=45000){const end=Date.now()+timeout;while(
 async function call(page,op,payload={}){const response=await page.evaluate(({op,payload})=>nozeli.invoke(op,payload),{op,payload});assert.equal(response.ok,true,op+': '+JSON.stringify(response));return response.value;}
 async function surface(kind){return until(async()=>{for(const page of await browser.pages())if(await page.evaluate(kind=>window.__nozeliReady&&window.__workspaceScope?.kind===kind,kind).catch(()=>false))return page;},kind+' content surface');}
 const chatRequests=()=>provider.requests.filter(request=>!request.listing);
+const frontdeskRequests=()=>chatRequests().filter(request=>request.model==='scripted');
+function latestUserText(request){
+ const content=request.messages.findLast(message=>message.role==='user')?.content;
+ return typeof content==='string'?content:content.map(part=>part.text).join('');
+}
 const listRequests=()=>provider.requests.filter(request=>request.listing);
 try{
  launch();
@@ -73,7 +78,7 @@ try{
  const conversation=await surface('conversation');conversation.on('pageerror',error=>errors.push(error.message));
  const options=await call(conversation,'managed.model.options',{projectId:project.id,target:'frontdesk'});
  assert.ok(Array.isArray(options.thinkingLevels)||options.thinkingLevels===null,'native thinking levels or unknown, never fabricated elsewhere');
- assert.ok(options.models.some(model=>model.selector==='mgmt-local/scripted'&&model.catalogSource==='configured'&&model.entitlement==='unknown'));
+ assert.ok(options.models.some(model=>model.selector==='mgmt-local/scripted'&&model.catalogSource==='discovered'&&model.entitlement==='unknown'));
  result.checks.push('model.options returns provenance-tagged catalog and native thinking levels (null until dist rebuild)');
  // 5. thinking feedback: request high on a non-reasoning model must report the native clamp
  const agents=(await call(conversation,'managed.status',{projectId:project.id})).state.agents;
@@ -82,18 +87,29 @@ try{
  assert.equal(set.accepted,true);assert.equal(set.persisted,true);assert.equal(set.preference.effort,'high');assert.equal(typeof set.recorded?.model,'string');if(set.clamped){assert.equal(set.clamped.requested,'high');assert.equal(set.clamped.effective,set.recorded.effort);}else assert.equal(set.recorded.effort,'high');
  result.checks.push('durable target model selection retains requested effort and confirmed native clamp: '+JSON.stringify(set.preference)+' → '+JSON.stringify(set.recorded));
  const beforeIdentity={ownerId:frontdesk.ownerId,threadId:frontdesk.threadId};
+ const visibility=(expectedRevision,hidden)=>call(shell,'settings.providers.save',{operation:'preferences',provider:'mgmt-local',expectedRevision,hidden});
+ const offered=async()=>{
+  const live=await call(conversation,'managed.model.options',{projectId:project.id,target:'frontdesk'});
+  const admin=await call(shell,'admin.status');
+  return [live,admin].map(value=>value.models.some(m=>m.selector==='mgmt-local/scripted'));
+ };
+ assert.deepEqual(await offered(),[true,true]);
+ await visibility(2,['scripted']);assert.deepEqual(await offered(),[false,false]);
+ assert.equal((await call(shell,'settings.providers.status')).defaults.frontdesk.model.selector,'mgmt-local/scripted');
  await conversation.type('#composer','Before rotation');await conversation.click('#send-message');
  await until(async()=>{const state=(await call(conversation,'managed.status',{projectId:project.id})).state;const job=state.jobs.find(row=>row.text==='Before rotation');if(job?.status==='failed')throw Error(JSON.stringify(job));return job?.status==='completed';},'pre-rotation Pi response');
- assert.equal(chatRequests().at(-1)?.authorization,'Bearer '+expectedKey);
+ assert.equal(frontdeskRequests().at(-1)?.authorization,'Bearer '+expectedKey);
+ await visibility(3,[]);assert.deepEqual(await offered(),[true,true]);
+ result.checks.push('Blocking filters live and admin options without replacing the default or interrupting the active session; undo restores both');
  // 6. key rotation reaches the existing session without a new session or replay
  expectedKey='local-nonsecret-v2';
- await call(shell,'settings.providers.save',{operation:'update',provider:'mgmt-local',expectedRevision:2,baseUrl:provider.url,api:'openai-completions',models:[{id:'scripted'},{id:'scripted-reasoner',reasoning:true}],credential:{action:'replace',value:expectedKey}});
+ await call(shell,'settings.providers.save',{operation:'update',provider:'mgmt-local',expectedRevision:4,baseUrl:provider.url,api:'openai-completions',models:[{id:'scripted'},{id:'scripted-reasoner',reasoning:true}],credential:{action:'replace',value:expectedKey}});
  const rotated=await call(shell,'settings.providers.status');
  const rotationRows=(rotated.modelSync?.sessions??[]).filter(row=>row.target==='frontdesk');
  result.checks.push('rotation applied rows: '+JSON.stringify(rotationRows.map(row=>({state:row.state,model:row.effective?.model}))));
  await conversation.click('#composer');await conversation.type('#composer','After rotation');await conversation.click('#send-message');
  await until(async()=>{const state=(await call(conversation,'managed.status',{projectId:project.id})).state;const job=state.jobs.find(row=>row.text==='After rotation');if(job?.status==='failed')throw Error(JSON.stringify(job));return job?.status==='completed';},'post-rotation Pi response');
- const lastChat=chatRequests().at(-1);
+ const lastChat=frontdeskRequests().at(-1);
  assert.equal(lastChat?.authorization,'Bearer '+expectedKey,'rotated key must reach the existing session without a new session (requires regenerated Pi dist: cd integrations/pi && npm run build)');
  const afterAgent=(await call(conversation,'managed.status',{projectId:project.id})).state.agents.find(row=>row.target==='frontdesk');assert.deepEqual({ownerId:afterAgent.ownerId,threadId:afterAgent.threadId},beforeIdentity);
  await shell.click('#open-settings');await shell.click('[data-settings-section="settings-provider"]');await shell.click('[data-settings-section="settings-models"]');
@@ -102,9 +118,13 @@ try{
  assert.deepEqual(visibleDefaults,{frontdesk:'mgmt-local/scripted',orchestrator:'mgmt-local/scripted-reasoner',worker:'mgmt-local/scripted'});
  result.checks.push('loaded settings UI shows both catalog models and the exact three saved role selectors');
  await shell.screenshot({path:path.join(out,'model-management.png')});
- result.checks.push('post-rotation request used the rotated key on the same live session; zero replay of the earlier turn');
- assert.equal(chatRequests().length,2,'one request per explicit input, no replay');
- assert.equal(listRequests().every(request=>request.authorization!=='Bearer local-nonsecret-v2'),true,'listing used the pre-rotation key as saved at that revision');
+ assert.deepEqual(frontdeskRequests().map(latestUserText),['Before rotation','After rotation'],'one request per explicit input, no replay');
+ const other=chatRequests().filter(request=>request.model!=='scripted');
+ assert.deepEqual(other.map(request=>request.model),['scripted-reasoner'],'only the orchestrator initializes the project');
+ const initialization=JSON.parse(latestUserText(other[0]));
+ assert.equal(initialization.event,'project-initialization');assert.equal(initialization.projectId,project.id);
+ assert.equal(listRequests().length,1,'rotation must not relist a manual source');
+ result.checks.push('one project initialization; exactly one request per input with the corresponding key on the same live session');
  assert.deepEqual(provider.errors,[]);assert.deepEqual(errors,[]);
  await call(shell,'session.requestClose');await until(async()=>child.exitCode!==null||await shell.$eval('#quit-choice',node=>node.open).catch(()=>false),'native close or explicit cancellation confirmation');if(child.exitCode===null)await shell.click('#quit-cancel');result.exit=await Promise.race([exited,pause(15000).then(()=>null)]);assert.deepEqual(result.exit,{code:0,signal:null});result.ok=true;
 }catch(error){result.error=error.stack;process.exitCode=1;if(browser)for(const page of await browser.pages())await Promise.race([page.screenshot({path:path.join(out,'failure-'+page.target()._targetId+'.png')}).catch(()=>{}),pause(2000)]);}

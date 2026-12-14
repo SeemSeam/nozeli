@@ -52,9 +52,12 @@ export class Workspace {
     const project=await storage.requireRegistered(projectId);
     if(inside(path.resolve(runtimeRoot),project.root)||inside(project.root,path.resolve(runtimeRoot)))throw new Error('runtime and content roots overlap');
     const custody=await workspaceIO.acquire({project,storage,projectId,runtimeRoot,recoverStale});
-    const {runtime,content,lock,owner}=custody;
-    const store=new Workspace(runtime,content,lock,owner,{workspaceIO,filesystem:filesystem??workspaceIO.filesystem});Object.assign(store,{custody,hostLease:custody.hostLease,checkpoint,storage,projectId,projectInstanceId:project.instanceId,offline,operationId:randomUUID(),objectRoot:path.join(project.metadataRoot,'objects','sha256')});
+    let store;
     try{
+      const {runtime,content,lock,owner}=custody;
+      store=new Workspace(runtime,content,lock,owner,{workspaceIO,filesystem:filesystem??workspaceIO.filesystem});
+      store.custody=custody;
+      Object.assign(store,{hostLease:custody.hostLease,checkpoint,storage,projectId,projectInstanceId:project.instanceId,offline,operationId:randomUUID(),objectRoot:path.join(project.metadataRoot,'objects','sha256')});
       await custody.check?.();
       store.hasColdCommitPending=await hasUnconfirmedManagedCommit(storage,projectId);
       store.state=decodeReportState(await readManagedState(storage,projectId,{offline,onCollections:collections=>{store.committedCollections=collections;}}));
@@ -63,7 +66,11 @@ export class Workspace {
       if(!offline){await storage.requireOnline(projectId);await workspaceIO.ensurePlan(store.plan,Buffer.from('# Plan Tree\n\nProject semantic memory.\n'));}
       await custody.check?.();
       return store;
-    }catch(error){try{await store.close();}catch(cleanupError){error.cleanupError=cleanupError;error.retainedWorkspace=store;}throw error;}
+    }catch(error){
+      const retained=store??{async close(){this.hostRelease=await custody.release();return this.hostRelease;}};
+      try{await retained.close();}catch(cleanupError){error.cleanupError=cleanupError;error.retainedWorkspace=retained;}
+      throw error;
+    }
   }
   constructor(root,content,lock,owner,{filesystem,workspaceIO=legacyWorkspaceIO}={}){Object.assign(this,{root,content,lock,owner,filesystem,io:workspaceIO});this.files=createFileStream({filesystem});this.serial=Promise.resolve();this.draftSerial=Promise.resolve();this.draftVersions=new Map();}
   retainFirstStorageFault(error){

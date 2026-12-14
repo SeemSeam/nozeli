@@ -202,9 +202,12 @@ test('status and save expose the exact defaults revision; two editors cannot ove
 test('removal keeps reference protection and cleans revision/discovery records',async t=>{
   const {worker,settings}=await fixture(t);
   await settings.saveApi(createPayload);
+  await settings.saveDefaults({frontdesk:{model:{mode:'explicit',selector:'unit-source/model-real'},thinking:{mode:'native-default'}},orchestrator:{model:{mode:'native-default'},thinking:{mode:'native-default'}},worker:{model:{mode:'native-default'},thinking:{mode:'native-default'}}});
   worker.discovery={status:'succeeded',protocol:'openai-completions',fetchedAt:'2026-10-31T00:00:00.000Z',models:[{id:'svc-one'}],entitlement:'unknown'};
   await settings.discover({provider:'unit-source',expectedRevision:1});
-  await settings.saveDefaults({frontdesk:{model:{mode:'explicit',selector:'unit-source/model-real'},thinking:{mode:'native-default'}},orchestrator:{model:{mode:'native-default'},thinking:{mode:'native-default'}},worker:{model:{mode:'native-default'},thinking:{mode:'native-default'}}});
+  const status=await settings.status();
+  assert.equal(status.defaults.frontdesk.model.selector,'unit-source/model-real');
+  assert.equal(status.models.some(m=>m.selector==='unit-source/model-real'),false);
   await assert.rejects(settings.remove({provider:'unit-source',confirm:'unit-source'}),/引用/);
   await settings.saveDefaults({frontdesk:{model:{mode:'native-default'},thinking:{mode:'native-default'}},orchestrator:{model:{mode:'native-default'},thinking:{mode:'native-default'}},worker:{model:{mode:'native-default'},thinking:{mode:'native-default'}}});
   await settings.remove({provider:'unit-source',confirm:'unit-source'});
@@ -329,4 +332,127 @@ test('Windows concurrent settings read cannot advance an in-flight save CAS base
  const winner=Buffer.from('{"schema":1,"sources":{"external":{"revision":12}}}');await io.write(settings.revisionsFile,winner,{expectedSha256:null});
  await settings.readRevisions();release();await rejected;
  assert((await io.read(settings.revisionsFile)).bytes.equals(winner));
+});
+
+const listing=(...ids)=>({status:'succeeded',complete:true,protocol:createPayload.api,models:ids.map(id=>({id}))});
+const listCalls=worker=>worker.requests.filter(r=>r.method==='providerDiscover');
+function delayListing(worker,provider){
+ const started=Promise.withResolvers(),result=Promise.withResolvers(),request=worker.request;
+ worker.request=async(method,params)=>{
+  if(method==='providerDiscover'&&params.provider===provider){
+   started.resolve();worker.requests.push({method,params});return result.promise;
+  }
+  return request(method,params);
+ };
+ return {started:started.promise,finish:result.resolve};
+}
+
+test('automatic source save, fresh TTL and named native/custom refresh stay isolated',async t=>{
+ const {settings,worker}=await fixture(t);
+ await settings.saveApi(createPayload);
+ const gate=delayListing(worker,'auto.source');
+ const saved=await settings.saveApi({...createPayload,provider:'auto.source',models:[],discoveryMode:'auto'});
+ assert.equal(saved.source.models.length,0);await gate.started;
+ const joined=settings.discover({provider:'auto.source',expectedRevision:1});
+ await settings.queue;gate.finish(listing('one'));
+ assert.equal((await joined).status,'succeeded');
+ await settings.status();await settings.catalog.background();await settings.refreshCatalog({strategy:'online-if-uncached'});
+ assert.equal(listCalls(worker).length,1);
+ worker.credentials.set('official',{provider:'official',hasAuth:true});
+ worker.credentials.set('unconfigured',{provider:'unconfigured',hasAuth:false});
+ worker.credentials.set('unit-source',{provider:'unit-source',hasAuth:true});
+ const request=worker.request,native=[];
+ worker.request=(method,params)=>{
+  if(method!=='nativeCatalogRefresh')return request(method,params);
+  native.push(params.providers);return Promise.resolve({providers:[{provider:'official',status:'failed'}]});
+ };
+ assert.match((await settings.refreshCatalog({scope:'native'})).nativeRefreshError,/失败/);
+ assert.deepEqual(native,[['official']]);assert.equal(listCalls(worker).length,1);
+ worker.discovery=listing('from-manual-refresh');
+ await settings.refreshCatalog({scope:'source',provider:'unit-source',strategy:'online-if-uncached'});
+ assert.deepEqual(listCalls(worker).map(c=>c.params.provider),['auto.source','unit-source']);
+ const cache=await settings.readDiscovery();cache.sources['auto.source'].lastSucceededAt=new Date(Date.now()-7200001).toISOString();
+ await settings.writeDiscovery(cache);await settings.refreshCatalog({strategy:'online-if-uncached'});
+ assert.deepEqual(listCalls(worker).map(c=>c.params.provider),['auto.source','unit-source','auto.source']);
+ assert.equal(native.length,1);
+});
+
+test('a slow listing is single-flight, never holds source writes, and cannot publish after recreation',async t=>{
+ const {settings,worker}=await fixture(t),provider='unit-source';
+ await settings.saveApi(createPayload);
+ const gate=delayListing(worker,provider);
+ const begin=()=>settings.discover({provider,expectedRevision:1});
+ const first=begin();await gate.started;const joined=begin();
+ assert.equal((await settings.status()).sources.find(s=>s.provider===provider).discovery.refreshing,true);
+ await settings.saveApi({...createPayload,provider:'other'});worker.discovery=listing('other-choice');
+ assert.equal((await settings.discover({provider:'other',expectedRevision:1})).models[0].id,'other-choice');
+ assert.equal(listCalls(worker).filter(c=>c.params.provider===provider).length,1);
+ await settings.remove({provider,confirm:provider});await settings.saveApi(createPayload);
+ gate.finish(listing('stale'));
+ await Promise.all([first,joined].map(job=>assert.rejects(job,/丢弃/)));
+ assert.equal((await settings.readDiscovery()).sources[provider],undefined);
+});
+
+test('pre-revision sources adopt an identity; equal counts, reorder, partial and double-empty results differ',async t=>{
+ const {settings,worker}=await fixture(t),provider='old.dotted';
+ worker.providers.set(provider,{...createPayload,provider,hasApiKey:true});
+ const discover=async result=>{worker.discovery=result;await settings.discover({provider,expectedRevision:1});return (await settings.readDiscovery()).sources[provider];};
+ const choices=async()=>(await settings.models()).filter(m=>m.provider===provider).map(m=>m.id);
+ await discover({...listing('incomplete'),complete:false});
+ assert.deepEqual(await choices(),['model-real','model-thinker']);
+ const initial=await discover(listing('a','b'));
+ assert.equal((await discover(listing('b','a'))).catalogRevision,initial.catalogRevision);
+ const changed=await discover(listing('a','c'));
+ assert.deepEqual(changed.added,['c']);assert.deepEqual(changed.removed,['b']);
+ assert.equal(changed.catalogRevision,initial.catalogRevision+1);
+ const partial=await discover({...listing('d'),complete:false});
+ assert.deepEqual(partial.models,changed.models);assert.equal(partial.complete,true);
+ await discover(listing('model-real'));
+ assert.deepEqual(await choices(),['model-real']);
+ assert.equal((await discover(listing())).error.code,'DISCOVERY_EMPTY');
+ assert.deepEqual(await choices(),['model-real']);
+ assert.deepEqual((await discover(listing())).models,[]);
+ const status=await settings.status();
+ assert.deepEqual(status.models.filter(m=>m.provider===provider),[]);
+ assert.deepEqual(status.sources.find(s=>s.provider===provider).models.map(m=>m.id),['model-real','model-thinker']);
+});
+
+test('preferences neither rewrite source definitions nor reapply sessions; rotation rejects old results',async t=>{
+ const {settings,worker}=await fixture(t),provider='unit-source',applied=[];
+ settings.onSourceSaved=async(id,info)=>{applied.push(info);};
+ await settings.saveApi(createPayload);worker.discovery=listing('dynamic','model-real','model-thinker');
+ await settings.discover({provider,expectedRevision:1});
+ await settings.saveApi({...updatePayload(1),models:createPayload.models,pinned:['model-thinker'],hidden:['model-real'],displayName:'My gateway'});
+ const status=await settings.status();assert.equal(status.models[0].id,'model-thinker');
+ assert.equal(status.models.some(m=>m.id==='model-real'),false);assert.equal(status.sources[0].displayName,'My gateway');
+ worker.discovery=listing('dynamic');await settings.discover({provider,expectedRevision:2});
+ assert.equal((await settings.models()).some(m=>m.provider===provider),false,'a pin cannot restore a delisted model');
+ worker.discovery=listing('dynamic','model-real','model-thinker');await settings.discover({provider,expectedRevision:2});
+ assert.deepEqual((await settings.models()).filter(m=>m.provider===provider).map(m=>m.id),['model-thinker']);
+ assert.equal(worker.requests.filter(r=>r.method==='providerUpsert').length,1);assert.equal(applied.length,1);
+ const request=worker.request,gate=delayListing(worker,provider);
+ const old=settings.discover({provider,expectedRevision:2});await gate.started;
+ await settings.saveApi({...updatePayload(2),models:createPayload.models,credential:{action:'replace',value:'ROTATED_FIXTURE'}});
+ gate.finish(listing('old'));await assert.rejects(old,/丢弃/);
+ assert.equal((await settings.status()).sources[0].discovery.status,'none');
+ assert.deepEqual([...applied[1].awaitCatalog],['dynamic']);
+ worker.request=request;await settings.discover({provider,expectedRevision:3});
+ assert.deepEqual([...applied[2].resumeCatalog],['dynamic']);
+ await settings.discover({provider,expectedRevision:3});assert.equal(applied.length,3);
+});
+
+test('blocking is local to one source and cannot replace legacy definitions or a selected default',async t=>{
+ const {settings,worker}=await fixture(t),provider='legacy';
+ const models=Array.from({length:101},(_,i)=>({id:`model-${i}`}));
+ for(const id of [provider,'other'])worker.providers.set(id,{...createPayload,provider:id,models,hasApiKey:true});
+ const defaults=await settings.defaults();defaults.frontdesk.model={mode:'explicit',selector:'legacy/model-0'};
+ await settings.saveDefaults(defaults);
+ const block={operation:'preferences',provider,expectedRevision:1,hidden:['model-0']};
+ assert.throws(()=>settings.saveApi({...block,models:[]}),/偏好/);
+ await settings.saveApi(block);
+ await assert.rejects(settings.saveApi(block),/已被其他修改/);
+ const status=await settings.status();
+ assert.deepEqual(status.models.filter(m=>m.id==='model-0').map(m=>m.provider),['other']);
+ assert.deepEqual(status.defaults.frontdesk,defaults.frontdesk);
+ assert.equal(worker.requests.some(r=>r.method==='providerUpsert'),false);
 });

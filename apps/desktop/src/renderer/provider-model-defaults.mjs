@@ -7,15 +7,18 @@ const writeSelection=({model,effort})=>({model:model?{mode:'explicit',selector:m
 const equal=(a,b)=>a.model===b.model&&a.effort===b.effort;
 const describe=value=>[value?.model||'原生默认',value?.effort].filter(Boolean).join(' · ');
 
+const origins={configured:'手动配置',discovered:'服务发现',native:'内置目录'};
+
 export function mountModelDefaults({models,node,call,refreshCatalog}){
  const status=attr=>node('p','',{role:'status',[attr]:''});
  const button=(text,attr,submit=false)=>node('button',text,{[attr]:'',type:submit?'submit':'button',...(submit?{class:'ui-action','data-ui-action':'primary'}:{})});
  const actions=(...buttons)=>{const bar=node('div',null,{class:'settings-actions'});bar.append(...buttons);return bar;};
  const refreshButton=button('刷新模型目录','data-model-refresh'),configure=button('管理连接','data-model-configure-source');
  configure.onclick=()=>window.dispatchEvent(new CustomEvent('nozeli-open-settings',{detail:'settings-provider'}));
- refreshButton.onclick=()=>Promise.all([refreshCatalog(true),refreshAdmin()]);
+ refreshButton.onclick=()=>refreshCatalog({scope:'all'});
+ const nativeWarning=node('p','',{role:'alert','data-model-native-warning':''});
  const catalogMessage=status('data-model-catalog-status');catalogMessage.textContent='正在读取目录模型…';
- models.append(node('h2','默认模型'),actions(refreshButton,configure),catalogMessage,
+ models.append(node('h2','默认模型'),actions(refreshButton,configure),catalogMessage,nativeWarning,
   node('p','所有项目 · 三个角色一起保存。运行中的回合不变。'),
   disclosure({key:'model-defaults-effect',label:'何时生效',content:node('p','在线会话在空闲时切换，休眠会话恢复时应用。清除模型和档位后，新会话使用原生默认；已有会话只取消排队的切换，不强制改回。不覆盖会话内的选择。')}));
  const form=node('form',null,{'data-role-model-form':''}),save=button('保存三角色默认模型','data-default-save',true),discard=button('放弃三角色修改','data-default-discard');
@@ -25,7 +28,9 @@ export function mountModelDefaults({models,node,call,refreshCatalog}){
  const adminForm=node('form',null,{'data-admin-default-form':''}),adminSave=button('保存全局助手模型','data-admin-default-save',true),adminDiscard=button('放弃助手修改','data-admin-default-discard');
  const adminMessage=status('data-admin-default-status');adminMessage.textContent='正在读取全局助手配置…';
  let catalog=[],providers=[],saved=null,version,refreshing=null,saving=false,conflicted=false;
- let providerBusy=false,needsRefresh=false,onSaved,lastSync;
+ let providerBusy=false,needsRefresh=false,lastSync,sourceNames=new Map();
+ const saveWaiters=[];
+ function notifySaved(){if(!saving&&!adminSaving)for(const resolve of saveWaiters.splice(0))resolve();}
  let admin=null,adminFlight=null,adminSaving=false;
 
  function fill(select,items,value){
@@ -65,7 +70,7 @@ export function mountModelDefaults({models,node,call,refreshCatalog}){
    if(!browse){pending=false;base=current();options=available();}
    const value=draft??base,provider=browsing||value.model.split('/')[0]||providers[0]||'';
    if(source&&!browse){
-    const choices=providers.map(id=>[id,id]);
+    const choices=providers.map(id=>[id,sourceNames.get(id)||id]);
     if(provider&&!providers.includes(provider))choices.push([provider,provider+'（目录不可见）',true]);
     if(!choices.length)choices.push(['','暂无源']);
     fill(source,choices,provider);
@@ -75,8 +80,9 @@ export function mountModelDefaults({models,node,call,refreshCatalog}){
    for(const m of options){
     if(source&&m.provider!==provider)continue;
     const name=m.name||m.id||m.selector;
-    const origin=role?(m.catalogSource==='configured'?'手动配置':'内置目录'):'';
-    const text=[name,m.provider||m.selector.split('/')[0],origin,m.images&&'图片',m.thinking?.supported&&'思考'].filter(Boolean).join(' · ');
+    const origin=origins[m.catalogSource];
+    const id=m.provider||m.selector.split('/')[0];
+    const text=[m.pinned&&'置顶',name,sourceNames.get(id)||id,origin,m.images&&'图片',m.thinking?.supported&&'思考'].filter(Boolean).join(' · ');
     choices.push([m.selector,text]);if(m.selector===value.model)included=true;
    }
    if(choices.length===1)choices.push(['','暂无目录模型',true]);
@@ -118,11 +124,11 @@ export function mountModelDefaults({models,node,call,refreshCatalog}){
   if(!dirty())conflicted=false;
   const anySelection=all.some(row=>row.value?.model||row.value?.effort);
   save.disabled=providerBusy||saving||conflicted||needsRefresh||(!catalog.length&&!anySelection&&!dirty());
-  refreshButton.disabled=providerBusy||saving||!!refreshing;
+  refreshButton.disabled=providerBusy||saving||adminSaving||!!refreshing;
   discard.hidden=!dirty();discard.disabled=saving;review.hidden=!conflicted||needsRefresh;review.disabled=!!refreshing||saving;
   conflict.textContent=conflicted?'三角色默认已在别处修改。请重新核对后再保存。最新设置：'+Object.entries(roles).map(([role,label])=>label+' '+describe(saved[role])).join('；'):'';
   adminDiscard.hidden=!assistant.draft;adminDiscard.disabled=adminSaving;
-  adminSave.disabled=!!(adminSaving||adminFlight||admin?.busy||!assistant.value?.model);
+  adminSave.disabled=!!(providerBusy||refreshing||adminSaving||adminFlight||admin?.busy||!assistant.value?.model);
  }
  syncButtons();
  function renderSync(value,{persisted=false}={}){
@@ -150,6 +156,7 @@ export function mountModelDefaults({models,node,call,refreshCatalog}){
  }
  function acceptCatalog(value){
   catalog=value.models??[];providers=[...new Set([...catalog.map(model=>model.provider),...(value.sources??[]).map(row=>row.provider)])];
+  sourceNames=new Map((value.sources??[]).filter(row=>row.displayName).map(row=>[row.provider,`${row.displayName} · ${row.provider}`]));
   const next=entries(role=>selection(value.defaults?.[role]));
   if(dirty()&&(needsRefresh||version!==value.defaultsVersion||Object.keys(rows).some(role=>!equal(saved[role],next[role]))))conflicted=true;
   needsRefresh=false;
@@ -184,7 +191,7 @@ export function mountModelDefaults({models,node,call,refreshCatalog}){
    receipt.textContent='三角色设置未保存，请刷新并重新核对。'+error.message;
   }finally{
    saving=false;for(const row of all)row.render();syncButtons();
-   onSaved?.();onSaved=null;
+   notifySaved();
   }
  });
  function showAdminStatus(){
@@ -217,10 +224,11 @@ export function mountModelDefaults({models,node,call,refreshCatalog}){
     note='最新设置：'+describe(admin)+'。请重新核对后再保存。';
    }catch(readError){note+=' '+readError.message;}
    adminMessage.textContent='全局助手模型未保存；选择保留。'+error.message+' '+note;
-  }finally{adminSaving=false;assistant.render();syncButtons();}
+  }finally{adminSaving=false;assistant.render();syncButtons();notifySaved();}
  });
- return {acceptCatalog,setRefresh,catalogFailure,refreshAdmin,get saving(){return saving;},
+ return {acceptCatalog,setRefresh,catalogFailure,refreshAdmin,get saving(){return saving||adminSaving;},
+  setNativeWarning(text){nativeWarning.textContent=text;},
   setProviderBusy(value){providerBusy=value;syncButtons();},
-  waitForSave(){if(saving)return new Promise(resolve=>{onSaved=resolve;});},
+  waitForSave(){if(saving||adminSaving)return new Promise(resolve=>saveWaiters.push(resolve));},
   dirty:()=>!!(saving||adminSaving||dirty()||assistant.draft)};
 }

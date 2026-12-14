@@ -113,6 +113,23 @@ test('closing Pi does not turn an unacknowledged model submission into an editab
  assert.equal(result.state,'submitted');assert.equal(result.desired.model,'p/first');
 });
 
+test('catalog reads leave a live session untouched; an effort edit resolves its explicit choice, not a restored fallback',async t=>{
+ const f=await fixture(t),c=controller(),target='frontdesk',projectId=f.id;
+ const s=new PiSession({role:target,home:f.root,cwd:f.root,model:'native/fallback'});
+ s.threadId='same-thread';s.phase='idle';s.acceptActivity({ownerId:s.viewOwnerId,ownerGeneration:s.epoch,sessionId:s.threadId,activityRevision:1,known:true,busy:false});
+ c.sessions.set(target,s);f.manager.controllers.set(projectId,c);
+ const intents=f.manager.modelIntents,model='fresh/discovered',wire=[];
+ const saved=await intents.request(projectId,target,{expectedRevision:0,requestKey:'saved-discovered',model},{selection:{model}});
+ await intents.mark(projectId,target,saved,'applied',{ownerId:'previous'});
+ f.manager.modelCatalog=async()=>[{selector:model},{selector:'native/fallback'}];
+ s.request=async(method,params)=>{wire.push([method,params]);return {effective:{model:params.selector,effort:params.effort}};};
+ const options=await f.manager.invoke('managed.model.options',{projectId,target});
+ assert.equal(options.effective.model,'native/fallback');assert.deepEqual(wire,[]);
+ const result=await f.manager.invoke('managed.model.set',{projectId,target,ownerId:s.viewOwnerId,expectedRevision:options.revision,requestKey:'effort-on-choice',effort:'high'});
+ assert.equal(result.state,'applied');assert.equal(s.threadId,'same-thread');
+ assert.deepEqual(wire,[['model',{selector:model,effort:'high',refreshProvider:true}]]);
+});
+
 test('an active Pi owner losing activity confirmation during catalog lookup cannot save an intent',async t=>{
  const f=await fixture(t),c=controller(),target='frontdesk',projectId=f.id;
  let known=true;

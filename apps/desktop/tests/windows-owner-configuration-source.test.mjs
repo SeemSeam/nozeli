@@ -35,3 +35,29 @@ test('first initialization never adopts an existing private credential file',nat
  await assert.rejects(service.synchronize(),{code:'PI_CONFIGURATION_CONFLICT'});
  assert((await io.read(target)).bytes.equals(bytes));
 });
+
+test('legacy projection requires an absent catalog, then rotates and removes only its own published bytes',native,async t=>{
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'owner-discovery-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ const sourceDirectory=path.join(root,'source'),home=path.join(root,'owner'),agentDir=path.join(home,'config');
+ await ensureExperimentalPrivateDirectory(root,sourceDirectory);await ensureExperimentalPrivateDirectory(root,agentDir);
+ const io=createWindowsDesktopProfileIO(root),name='nozeli-source-discovery.json';
+ const source=path.join(sourceDirectory,name),target=path.join(agentDir,name),manifest=path.join(home,'configuration-source.json');
+ const open=()=>createOwnerConfigurationSource({sourceRoot:root,sourceDirectory,targetRoot:root,home,agentDir});
+ const write=async(file,value)=>io.write(file,Buffer.from(JSON.stringify(value)),{expectedSha256:(await io.read(file)).sha256});
+ const catalog=id=>({schema:2,sources:{fixture:{complete:true,models:[{id}]}}});
+ const files=Object.fromEntries(['models.json','auth.json','models-store.json','settings.json'].map(key=>[key,{sha256:null}]));
+ await write(manifest,{schema:1,sourceDirectory,files});
+ await write(source,catalog('one'));await write(target,catalog('one'));
+ await assert.rejects(open().synchronize(),{code:'PI_CONFIGURATION_CONFLICT'});
+ await fs.unlink(target);await open().synchronize();
+ const first=await io.read(source),record=JSON.parse((await io.read(manifest)).bytes);
+ assert.equal((await io.read(target)).sha256,first.sha256);
+ assert.equal(record.files[name].sha256,first.sha256);assert.ok(record.files[name].sourceIdentity);
+ await write(source,catalog('two'));await open().synchronize();
+ assert.deepEqual(JSON.parse((await io.read(target)).bytes),catalog('two'));
+ await fs.unlink(source);await open().synchronize();assert.equal((await io.read(target)).bytes,null);
+ await write(target,catalog('independent'));await write(source,catalog('three'));
+ await assert.rejects(open().synchronize(),{code:'PI_CONFIGURATION_CONFLICT'});
+ assert.deepEqual(JSON.parse((await io.read(target)).bytes),catalog('independent'));
+});

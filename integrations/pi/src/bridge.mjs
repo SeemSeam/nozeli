@@ -39,6 +39,7 @@ import { createNativeQuestionBridge } from './questions.mjs';
 import {withFlushedJournal,prepareJournalDirectory,parseConfirmedJournal,hasRecoveryIntent,publishRecoveryIntent} from './journal-io.mjs';
 import {createOwnerSettingsIO} from './settings-io.mjs';
 import {createOwnerModelAuthIO} from './model-auth-io.mjs';
+import {createCatalogRuntime, echoesCredential, refreshNativeCatalog, sourceBinding} from './model-catalog.mjs';
 import {createOwnerRoleSkillIO} from './role-skill-io.mjs';
 import {createOwnerJournalStorage} from './journal-storage.mjs';
 import {
@@ -94,11 +95,13 @@ async function loadVendor() {
   }
   const driverModule = await import(pathToFileURL(VENDOR_DRIVER_ENTRY).href);
   const pi = await import("@earendil-works/pi-coding-agent");
+  const {getBranchSelection} = await import('../node_modules/@earendil-works/pi-coding-agent/dist/core/virtual-models.js');
   vendorCache = {
     createPiSdkDriver: driverModule.createPiSdkDriver,
     createAgentSessionRuntimeWithNpmFallback:
       driverModule.createAgentSessionRuntimeWithNpmFallback,
     SessionManager: pi.SessionManager,
+    getBranchSelection,
   };
   return vendorCache;
 }
@@ -337,18 +340,33 @@ function discoveryFailure(code, origin, fetchedAt, protocol) {
   };
 }
 
-// Paginated service model listing. Completion is tracked separately from the
-// cursor: a final page that reports has_more:false is a SUCCESS even when an
-// earlier page set a cursor; DISCOVERY_PAGINATION is reported only when the
-// page bound is hit while more pages remain. fetchPage(url, headers) returns
-// {status, ok, text} and throws on network/redirect/timeout/oversize.
+// Only project explicit, bounded model facts. No transport, credentials or
+// protocol changes can be supplied by an untrusted listing.
+function listedCapabilities(row) {
+  const facts = {};
+  const context = row.context_window ?? row.context_length ?? row.max_model_len;
+  const output = row.max_output_tokens;
+  if (Number.isInteger(context) && context >= 1024 && context <= 10_000_000) facts.contextWindow = context;
+  if (Number.isInteger(output) && output > 0 && output <= (facts.contextWindow ?? 10_000_000)) facts.maxTokens = output;
+  if (typeof row.reasoning === 'boolean') facts.reasoning = row.reasoning;
+  const modalities = value => Array.isArray(value) && value.length && value.every(m => typeof m === 'string' && m.length);
+  if (modalities(row.input_modalities)) facts.images = row.input_modalities.includes('image');
+  if ((modalities(row.output_modalities) && !row.output_modalities.includes('text')) ||
+      ['embedding','rerank','image-generation'].includes(row.type)) facts.nonChat = true;
+  return facts;
+}
+
+// A partial listing is never evidence that omitted models disappeared.
 export async function collectServiceModels({ listUrl, headers, fetchPage }) {
   const models = [];
   const seen = new Set();
+  const cursors = new Set();
+  let remaining = DISCOVERY_MAX_BYTES;
   let after = null;
   let exhausted = false;
   const failure = code => ({
     status: "failed",
+    complete: false,
     models: [],
     error: { code, message: "model listing request failed at the configured endpoint" },
   });
@@ -376,9 +394,12 @@ export async function collectServiceModels({ listUrl, headers, fetchPage }) {
     if (response.status === 401 || response.status === 403) {
       return failure("DISCOVERY_UNAUTHORIZED");
     }
+    if (response.status === 429) return failure('DISCOVERY_RATE_LIMITED');
     if (!response.ok) {
       return failure("DISCOVERY_ENDPOINT");
     }
+    remaining -= Buffer.byteLength(response.text);
+    if (remaining < 0) return failure('DISCOVERY_TOO_LARGE');
     let payload;
     try {
       payload = JSON.parse(response.text);
@@ -397,33 +418,33 @@ export async function collectServiceModels({ listUrl, headers, fetchPage }) {
     }
     for (const row of rows) {
       const id = typeof row === "string" ? row : typeof row?.id === "string" ? row.id : null;
-      if (!id || !id.trim() || id.length > 200 || /[\x00-\x1f\x7f]/.test(id)) continue;
+      if (!id || !id.trim() || id.trim().startsWith('!') || id.length > 200 || /[\x00-\x1f\x7f]/.test(id)) return failure('DISCOVERY_MALFORMED');
       const modelId = id.trim();
       if (seen.has(modelId)) continue;
       seen.add(modelId);
       const name =
-        typeof row?.name === "string" && row.name.trim() && row.name.length <= 200
+        typeof row?.name === 'string' && row.name.trim() && row.name.length <= 200 && !/[\x00-\x1f\x7f]/.test(row.name)
           ? row.name.trim()
           : undefined;
-      models.push({ id: modelId, ...(name ? { name } : {}) });
-      if (models.length >= DISCOVERY_MAX_MODELS) break;
+      if (models.length === DISCOVERY_MAX_MODELS) return failure('DISCOVERY_TRUNCATED');
+      models.push({ id: modelId, ...(name ? { name } : {}), ...listedCapabilities(row) });
     }
-    if (models.length >= DISCOVERY_MAX_MODELS) {
-      exhausted = true;
-      break;
-    }
+    if ((payload.has_more !== undefined && typeof payload.has_more !== 'boolean') || payload.next_page_token || payload.next || payload.next_cursor) return failure('DISCOVERY_PAGINATION');
     const more = payload?.has_more === true;
     const lastId =
       typeof payload?.last_id === "string" && payload.last_id ? payload.last_id : null;
-    if (!more || !lastId) {
+    if (!more) {
       exhausted = true;
       break;
     }
+    if (models.length === DISCOVERY_MAX_MODELS) return failure('DISCOVERY_TRUNCATED');
+    if (!lastId || lastId.length > 512 || cursors.has(lastId)) return failure('DISCOVERY_PAGINATION');
+    cursors.add(lastId);
     // Cursor pagination stays on the originally authorized origin: the URL is
     // derived from listUrl, only the opaque cursor changes.
     after = lastId;
   }
-  return exhausted ? { status: "succeeded", models } : failure("DISCOVERY_PAGINATION");
+  return exhausted ? { status: 'succeeded', complete: true, models } : failure('DISCOVERY_PAGINATION');
 }
 
 async function sha256File(filePath) {
@@ -634,6 +655,9 @@ export class OwnerRuntime {
     if (!this.driver) {
       this.settingsIO = await createOwnerSettingsIO({agentDir:this.agentDir});
       this.modelAuthIO = await createOwnerModelAuthIO({agentDir:this.agentDir,beforeProviderRequest:()=>this.flushReadEvidence()});
+      this.createModelRuntime = options => this.modelAuthIO
+        ? this.modelAuthIO.createModelRuntime(options)
+        : createCatalogRuntime(this.agentDir, options);
       this.roleSkillIO = await createOwnerRoleSkillIO({agentDir:this.agentDir});
       this.journalStorage=await createOwnerJournalStorage({agentDir:this.agentDir});
       const runtimeImpl = async (options) => {
@@ -643,7 +667,24 @@ export class OwnerRuntime {
         // the shared credential/settings directory. Preserve the SDK manager
         // on resume; only replace the driver's new-session default manager.
         if(this.creatingAdminSession)merged.sessionManager=vendor.SessionManager.create(this.cwd,this.adminSessionDir,undefined,this.journalStorage);
-        if(this.modelAuthIO&&!options.modelRuntime)merged.modelRuntime=await this.modelAuthIO.createModelRuntime({refreshOnCreate:true,signal:options.modelRuntimeSignal});
+        merged.modelRuntime ??= await this.createModelRuntime({refreshOnCreate:true, signal:options.modelRuntimeSignal});
+        // Pi normally falls back to another authenticated provider when the
+        // journal's model disappears. In particular a rotated credential can
+        // invalidate the only discovered ID; never resume on a different ID.
+        if (!merged.resolveInitialModel && !merged.model && merged.sessionManager) {
+          const branch = merged.sessionManager.getBranch();
+          if (branch.length) merged.resolveInitialModel = runtime => {
+            // Use Pi's distinction between a virtual selection and the
+            // physical provider recorded on its assistant response.
+            const saved = vendor.getBranchSelection(branch, (provider, id) => runtime.getModel(provider, id));
+            if (!saved) return undefined;
+            const model = runtime.getModel(saved.provider, saved.modelId);
+            if (!model || !runtime.hasConfiguredAuth(saved.provider)) {
+              throw Object.assign(Error('Saved model is no longer available; refresh the source or select a model'), {code:'PI_NO_MODEL'});
+            }
+            return model;
+          };
+        }
         const settings=options.settingsManager??this.settingsIO?.createSettingsManager(options.cwd??this.cwd);
         if(config.resources)merged.settingsManager=roleResourceSettings(settings,options.cwd??this.cwd,this.agentDir);
         else if(settings)merged.settingsManager=settings;
@@ -732,8 +773,8 @@ export class OwnerRuntime {
           if(request.kind==='fork')return SessionManager.forkFrom(request.sessionFile,request.cwd,request.sessionDir,undefined,this.journalStorage);
           return SessionManager.create(request.cwd,request.sessionDir,undefined,this.journalStorage);
         }}:{}),
-        ...(this.modelAuthIO?{createModelRuntime:options=>this.modelAuthIO.createModelRuntime(options),
-          modelConfigStorage:{read:()=>this.modelAuthIO.readModels(),update:fn=>this.modelAuthIO.updateModels(fn)}}:{}),
+        createModelRuntime: this.createModelRuntime,
+        ...(this.modelAuthIO?{modelConfigStorage:{read:()=>this.modelAuthIO.readModels(),update:fn=>this.modelAuthIO.updateModels(fn)}}:{}),
         catalogStorage: this.storage,
         createAgentSessionRuntimeImpl: runtimeImpl,
         // The ZCode browser sign-in rides the same builtin-extension path for
@@ -1808,6 +1849,17 @@ export class OwnerRuntime {
     return this.driver.runtimeSupervisor;
   }
 
+  async nativeCatalogRefresh(params) {
+    await this.ensureInitialized(params);
+    try {
+      return await refreshNativeCatalog(params?.providers, this.createModelRuntime, () => this.flushReadEvidence());
+    } catch (error) {
+      if (error?.code === 'PI_INVALID_PARAMS' || error?.code === 'PI_MODEL_AUTH_UNCONFIRMED') throw error;
+      // Unexpected SDK failures may contain URLs or server response bodies.
+      throw Object.assign(Error('Native catalog refresh failed'), {code:'PI_CATALOG_REFRESH_FAILED'});
+    }
+  }
+
   async modelsList(params) {
     await this.ensureInitialized(params);
     const workspace = workspaceRefFor(path.resolve(params?.cwd ?? this.cwd ?? process.cwd()));
@@ -1834,6 +1886,7 @@ export class OwnerRuntime {
     return {
       providers: providers.map((entry) => ({
         provider: entry.providerId,
+        binding: sourceBinding(entry.providerId, entry),
         baseUrl: entry.baseUrl,
         hasApiKey: entry.apiKey !== undefined,
         ...(entry.api ? { api: entry.api } : {}),
@@ -1854,8 +1907,7 @@ export class OwnerRuntime {
       typeof params?.provider !== "string" ||
       !params.provider ||
       typeof params.baseUrl !== "string" ||
-      !Array.isArray(params.models) ||
-      params.models.length === 0
+      !Array.isArray(params.models)
     ) {
       throw Object.assign(
         new Error("providerUpsert requires provider, baseUrl, models[{id}]"),
@@ -1972,6 +2024,9 @@ export class OwnerRuntime {
           code: "PI_SOURCE_NOT_FOUND",
         });
       }
+      if (params.binding !== sourceBinding(entry.providerId, entry)) {
+        throw Object.assign(new Error('Saved source changed before discovery'), {code:'PI_SOURCE_BINDING_MISMATCH'});
+      }
       baseUrl = entry.baseUrl;
       api = entry.api ?? "openai-completions";
       apiKey = entry.apiKey;
@@ -2013,6 +2068,7 @@ export class OwnerRuntime {
     const fetchedAt = new Date().toISOString();
     const origin = safeOrigin(listUrl);
     this.flushReadEvidence();
+    const deadline = AbortSignal.timeout(30_000);
     const collected = await collectServiceModels({
       listUrl,
       headers,
@@ -2021,7 +2077,7 @@ export class OwnerRuntime {
           method: "GET",
           headers: requestHeaders,
           redirect: "error",
-          signal: AbortSignal.timeout(DISCOVERY_TIMEOUT_MS),
+          signal: AbortSignal.any([deadline, AbortSignal.timeout(DISCOVERY_TIMEOUT_MS)]),
         });
         return {
           status: response.status,
@@ -2031,8 +2087,14 @@ export class OwnerRuntime {
       },
     });
     if (collected.status === "succeeded") {
+      // Never turn a reflected key into a label or selector. Treat this as
+      // incomplete rather than deleting previously known-good models.
+      if (collected.models.some(model => echoesCredential(model, apiKey))) {
+        return discoveryFailure('DISCOVERY_MALFORMED', origin, fetchedAt, api);
+      }
       return {
         status: "succeeded",
+        complete: true,
         protocol: api,
         fetchedAt,
         models: collected.models,

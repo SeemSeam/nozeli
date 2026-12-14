@@ -86,6 +86,13 @@ export async function mountTaskWorkspace({root,scope,invoke,subscribe}){
   else if(event.type==='settings')applyFont(event.workspace?.conversationFontSize);
  })];
  host.addEventListener('compositionstart',()=>{composing=true;});host.addEventListener('compositionend',()=>{composing=false;});
+ // page.dirty requests a timeline refresh. session.flush still saves reading position.
+ win.__nozeliUpdateState=()=>{
+  const modal=[...doc.querySelectorAll('dialog[open],[aria-modal="true"]')].some(node=>node.getClientRects().length>0);
+  const loading=[...pages.values()].some(page=>page.loading);
+  return {ready:win.__nozeliReady===true&&!disposed&&scope.readOnly===true,dirty:composing,blocked:modal||loading,
+    reasonCode:composing?'composition':modal?'modal':loading?'reading':''};
+ };
  win.addEventListener('beforeunload',()=>{disposed=true;clearTimeout(saveTimer);for(const unsubscribe of unsubscribers)unsubscribe?.();for(const page of pages.values())page.ui?.destroy();},{once:true});
  try{
   const ready=await invoke('workspace.ready',{});if(!ready.ok)throw Error(ready.error?.message||'任务工作面未就绪');

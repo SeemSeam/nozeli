@@ -501,6 +501,7 @@ const SUITES = {
       'online-browser.test.mjs',
       'package-node-runtime.test.mjs',
       'pi-process-ownership.test.mjs',
+      'pi-dynamic-catalog.test.mjs',
       'pi-provider-runtime.test.mjs',
       'pi-questions.test.mjs',
       'provider-history.test.mjs',

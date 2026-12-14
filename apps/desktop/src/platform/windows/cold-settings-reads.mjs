@@ -22,6 +22,7 @@ const uuid=value=>typeof value==='string'&&/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f
 const fail=message=>Object.assign(Error(message),{code:'HOST_SETTINGS_CHANGED',automaticReplay:false});
 const journalFields=['absentParent','byteLength','cwd','fileIdentity','parentIdentity','path','present','previousSha256','projectIdentity','schema','scope','sequence','sha256','streamId'];
 const journalModelFields=['byteLength','fileIdentity','name','parentIdentity','path','present','previousSha256','schema','sequence','sha256','streamId'];
+const journalModelNames=['models.json','auth.json','models-store.json','nozeli-source-discovery.json'];
 const receiptFields=['absentParent','blob','blobIdentity','byteLength','cwd','fileIdentity','parentIdentity','path','present','previousFileIdentity','previousSha256','projectIdentity','schema','scope','sequence','sha256','streamId'];
 const receiptModelFields=['blob','blobIdentity','byteLength','fileIdentity','name','parentIdentity','path','present','previousFileIdentity','previousSha256','schema','sequence','sha256','streamId'];
 const frameSnapshot=row=>row.method==='stop'?row.result?.finalJournal:row.method==='flush'?row.result:row.result?.journalSnapshot;
@@ -188,7 +189,7 @@ export async function inspectColdSettingsReads({launch,requests,transcript,manif
     const frame=decodeJournalFrame(bytes,offset,byteLimit,sequence,head);
     const row=frame.row;
     if(!same(Object.keys(row).sort(),modelAuth?journalModelFields:journalFields)||row.schema!==schema||!uuid(row.streamId)||row.streamId!==latest.streamId||
-       (modelAuth?(!['models.json','auth.json','models-store.json'].includes(row.name)||row.path!==path.join(launch.agentDir,row.name)||!id(row.parentIdentity)):
+       (modelAuth?(!journalModelNames.includes(row.name)||row.path!==path.join(launch.agentDir,row.name)||!id(row.parentIdentity)):
         (!['global','project'].includes(row.scope)||typeof row.cwd!=='string'||!path.isAbsolute(row.cwd)||row.cwd!==launch.cwd||
          row.path!==(row.scope==='global'?path.join(launch.agentDir,'settings.json'):path.join(row.cwd,'.pi','settings.json'))||
          typeof row.absentParent!=='boolean'||(row.scope==='global'?(row.projectIdentity!==null||row.absentParent):!id(row.projectIdentity))||

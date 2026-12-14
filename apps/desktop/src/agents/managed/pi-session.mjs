@@ -124,7 +124,8 @@ export class PiSession extends EventEmitter {
   });
  }
  write(value){
-  if(this.startError)throw this.startError;
+  // A failed start still leaves the spawned bridge waiting for its shutdown RPC.
+  if(this.startError&&!(this.stopping&&!this.launchAttempt&&value.method==='stop'&&this.pending.get(value.id)?.method==='stop'))throw this.startError;
   if(this.protocolError)throw this.protocolError;
   if(this.launchAttempt&&(!this.launchResumeAttempted||this.launchError||this.stopping))throw fail('PI_LAUNCH_UNCONFIRMED','Owner launch has not admitted input; no replay');
   if(this.transportError)throw this.transportError;
@@ -301,6 +302,7 @@ export class PiSession extends EventEmitter {
    this.model??=roleSeed.selector??null;
    this.effort=roleSeed.effort??this.spec.effort??null;
   }else this.model??=await runtime.modelFor?.(this.role)??null;
+  this.seedModel=this.model;
   this.phase='starting';
   const {env:baseEnv}=scrubProviderEnv(process.env);
   const env=registered?registered.environment(this.viewOwnerId):{...baseEnv,...runtime.env,ELECTRON_RUN_AS_NODE:'1',NOZELI_PI_OWNER_HOME:this.home,NOZELI_PI_OWNER_ID:this.viewOwnerId,PI_CODING_AGENT_DIR:runtime.agentDir??this.spec.piSystemSource?.agentDir??path.join(this.home,'config')};
@@ -337,7 +339,8 @@ export class PiSession extends EventEmitter {
   this.threadId=result.sessionId;this.sessionFile=result.sessionFile;
   if(registered)registered.assertSessionFile(this.sessionFile);
   if(!this.threadId||resumeId&&this.threadId!==resumeId)throw fail('PI_SESSION_IDENTITY','Pi owner did not confirm exact original session identity');
-  this.model=modelSelector(result.model)??this.model;this.effort=result.effort??this.effort;this.effective=result.effective;this.thinkingLevels=result.thinkingLevels??this.thinkingLevels;this.hasPrompted=result.hasPrompted===true;
+  // The seed is a request, never evidence of what Pi actually restored.
+  this.model=result.effective?.model??modelSelector(result.model);this.effort=result.effective?.effort??result.effort??null;this.effective=result.effective;this.thinkingLevels=result.thinkingLevels??this.thinkingLevels;this.hasPrompted=result.hasPrompted===true;
   this.contextDelivery=result.contextDelivery??null;this.contextEpoch=result.contextDelivery?.contextEpoch??null;await this.saveMetadata();
   if(metadataEvidence){const head=registered.metadataEvidence();const ack=await this.request('flush',{metadataEvidence:head});if(JSON.stringify(ack.metadataEvidence)!==JSON.stringify(head))throw fail('PI_METADATA_UNCONFIRMED','Metadata replacement acknowledgement is unknown');registered.verifyMetadata();}
   this.phase='idle';this.configurationStatus=this.model?'configured':'unconfigured';await this.refreshActivity();
@@ -428,6 +431,7 @@ export class PiSession extends EventEmitter {
   try{
    await gate.previous;
    if(this.busy||this.stopping)throw fail('PI_INPUT_ADMISSION','Pi prompt requires an idle owner and durable host job');
+   if(this.awaitingCatalog)throw fail('PI_NO_MODEL','源认证已更新，请刷新目录或重新选择可用模型。');
    const current={requestId:randomUUID(),job,contentDigest:digest({text,images,materials,...(importedSkill?{importedSkill:{id:importedSkill.id,version:importedSkill.version,digest:importedSkill.digest}}:{})}),cancelled:false,hostControl:false,ownerId:this.viewOwnerId,sessionId:this.threadId,ownerGeneration:this.nativeActivity?.ownerGeneration};
    this.current=current;this.busy=true;this.phase='prompt-inflight';
    this.activityChanged();
@@ -511,7 +515,7 @@ export class PiSession extends EventEmitter {
   const pending=this.pendingModel;
   if(pending==null)return;
   try{await this.applyDefaultModel(pending);}
-  catch(error){this.modelError=error;this.emit('model-error',error);this.activityChanged();}
+  catch(error){if(this.modelError!==error){this.modelError=error;this.emit('model-error',error);this.activityChanged();}}
  }
  cancelModelIntent({intentRevision,operationId}={}){
   const matches=value=>value&&value.intentRevision===intentRevision&&value.operationId===operationId;
@@ -529,7 +533,7 @@ export class PiSession extends EventEmitter {
    // Bumping the desired generation synchronously invalidates every
    // queued-but-not-yet-submitted change; an already submitted native
    // mutation keeps its own accurate report.
-   this.pendingModel=null;this.desiredModel=null;
+   this.pendingModel=null;this.queuedModelIntent=null;this.desiredModel=null;
    this.desiredGeneration=(this.desiredGeneration??0)+1;
    this.activityChanged();
    return {state:'unchanged',cleared:true};
@@ -542,6 +546,7 @@ export class PiSession extends EventEmitter {
   const generation=this.desiredGeneration=(this.desiredGeneration??0)+1;
   this.queuedModelIntent=desired;
   if(this.busy||['new','starting'].includes(this.phase)){this.pendingModel=desired;this.activityChanged();return {state:'pending',desired};}
+  this.pendingModel=null;
   const gate=this.beginAdmission();
   try{
    // Configuration runs under the same admission boundary as prompts, so a
@@ -553,10 +558,22 @@ export class PiSession extends EventEmitter {
    if(generation!==this.desiredGeneration)return {state:'cancelled',superseded:true,desired};
    if(!this.activitySnapshot().known)throw fail('PI_ACTIVITY_UNKNOWN','Pi activity requires reconciliation before model mutation');
    const identity={intentRevision:desired.intentRevision,operationId:desired.operationId};
-   this.modelSubmission={...identity,state:'submitted'};this.activityChanged();
+   const submission=this.modelSubmission={...identity,desired,state:'submitted'};this.activityChanged();
    await desired.beforeSubmit?.(identity);
-   const result=await this.request('model',{selector,...(desired.effort?{effort:desired.effort}:{}),...(desired.refreshProvider?{refreshProvider:true}:{})});
-   this.model=modelSelector(result.model)??selector;this.effort=result.effort??this.effort;this.effective=result.effective??this.effective;this.thinkingLevels=result.thinkingLevels??this.thinkingLevels;
+   // A catalog read is passive. Only an actual selection reaches this point;
+   // always resolve it from fresh configuration (including registered copies).
+   // A source save racing the RPC invalidates that read. Coalesce saves at
+   // this idle boundary while this exact selection still owns the generation.
+   const params={selector,...(desired.effort?{effort:desired.effort}:{}),refreshProvider:true};
+   let result;
+   do{
+    submission.refreshAgain=false;
+    result=await this.request('model',params);
+    this.model=result.effective?.model??modelSelector(result.model);this.effort=result.effective?.effort??result.effort??null;this.effective=result.effective;this.thinkingLevels=result.thinkingLevels??this.thinkingLevels;
+    if(this.model!==selector||result.effective&&result.effective.model!==selector)throw fail('PI_MODEL_CHANGE_FAILED','Pi did not confirm the requested model');
+   }while(submission.refreshAgain&&generation===this.desiredGeneration&&!this.stopping);
+   this.awaitingCatalog=false;
+   this.modelSubmission=null;
    this.lastModelIntent={...identity,state:'applied'};
    if(generation===this.desiredGeneration){this.pendingModel=null;this.queuedModelIntent=null;}
    this.modelError=null;this.emit('model-changed',{...result,...identity});this.activityChanged();
@@ -569,12 +586,26 @@ export class PiSession extends EventEmitter {
   }
   finally{this.modelSubmission=null;this.activityChanged();gate.end();}
  }
- // Credential/source rotation: re-resolve the current selector so the session
- // picks up the rotated key at its safe idle boundary without a new session.
- // A concurrently queued desired model is preserved, only gaining the refresh.
- async refreshProviderSource(provider){
-  if(!this.model||!this.model.startsWith(provider+'/'))return {state:'unchanged'};
-  if(this.pendingModel){this.pendingModel={...this.pendingModel,refreshProvider:true};return {state:'pending',desired:this.pendingModel};}
+ // Rotation must not become a newer selection of the *old* current model.
+ // Prefer the newest queued choice even across providers. Once submitted,
+ // only a save affecting that selector requires a second configuration read.
+ async refreshProviderSource(provider,{awaitCatalog,resumeCatalog}={}){
+  const matches=selector=>selector?.startsWith(provider+'/');
+  const submission=this.modelSubmission;
+  const desired=this.queuedModelIntent??this.pendingModel??submission?.desired;
+  if(!matches(this.model)&&!matches(desired?.selector))return {state:'unchanged'};
+  if(resumeCatalog&&(!this.awaitingCatalog||desired||!matches(this.model)||!resumeCatalog.has(this.model.slice(provider.length+1))))return {state:'unchanged'};
+  // The old credential has been invalidated. A dynamic selector cannot be
+  // re-resolved before the replacement account has listed that exact ID.
+  if(matches(this.model)&&awaitCatalog?.has(this.model.slice(provider.length+1))){
+   this.awaitingCatalog=true;
+   if(!desired){this.activityChanged();return {state:'pending',desired:{selector:this.model}};}
+  }
+  if(desired){
+   desired.refreshProvider=true;
+   if(submission?.desired===desired&&matches(desired.selector))submission.refreshAgain=true;
+   return {state:'pending',desired};
+  }
   return this.applyDefaultModel({selector:this.model,...(this.effort?{effort:this.effort}:{}),refreshProvider:true});
  }
  async sessionCommand(method){

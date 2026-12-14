@@ -14,7 +14,8 @@ export function mountAutoUpdate({root,invoke,subscribe}){
   cancel.hidden=install.hidden=back.hidden=draft.hidden=true;
   actions.append(check,install,cancel,back);
   root.append(heading,version,label,state,detail,progress,policy,draft,actions);
-  let busy=false,lastValue,revision=0;
+  let busy=false,lastValue,revision=0,declined;
+  const installable=value=>value?.supported&&['ready','waiting-idle'].includes(value.phase);
   function guard(){
     const section=dialog.dirtySection?.();
     const storeProject=document.getElementById('local-resource-store')?.dirtyProject?.();
@@ -29,7 +30,7 @@ export function mountAutoUpdate({root,invoke,subscribe}){
     }
     if(storeProject)warning+='资源商店有未保存的更改，请回到对应项目的资源商店保存或放弃更改。';
     draft.textContent=blocked?warning+'更新不会代为保存或放弃更改。':'';
-    install.disabled=busy||blocked||!dialog.dirtySection||!lastValue?.supported||!['ready','waiting-idle'].includes(lastValue.phase);
+    install.disabled=busy||blocked||!dialog.dirtySection||!installable(lastValue);
     return blocked;
   }
   function render(value){
@@ -46,12 +47,18 @@ export function mountAutoUpdate({root,invoke,subscribe}){
     const current=value.message==='No newer applicable release';
     state.textContent=cancelled?'已取消本次下载':unavailable?'此平台暂不支持应用更新':value.phase==='current'&&!current?'等待检查更新':phases[value.phase]||'自动更新待检查';
     detail.textContent=cancelled||current?'':value.message||'';
+    // Automatic idle checks do not describe the outcome of a manual request.
+    if(declined&&(!installable(value)||declined.version!==value.availableVersion||declined.visit!==dialog.settingsVisit))declined=null;
+    if(declined){
+      state.textContent='本次未重启，更新已保留';
+      detail.textContent=declined.message+' 处理后可再次点击“安装并重启”。';
+    }
     const downloading=value.phase==='downloading';progress.hidden=cancel.hidden=!downloading;
     if(downloading){const bytes=value.progress?.received||0,total=value.progress?.total||0;if(total>0){progress.max=total;progress.value=bytes;}else progress.removeAttribute('value');}
     check.disabled=unavailable||busy||['checking','downloading','staging','installing'].includes(value.phase);
     check.textContent=value.phase==='error'?'重试检查更新':'立即检查更新';
     enabled.disabled=unavailable||busy||value.phase==='installing';
-    install.hidden=unavailable||!value.supported||!['ready','waiting-idle'].includes(value.phase);
+    install.hidden=unavailable||!installable(value);
     guard();
   }
   // A subscribed status may overtake the initial read or another IPC reply.
@@ -65,13 +72,18 @@ export function mountAutoUpdate({root,invoke,subscribe}){
   async function run(op,payload){
     if(busy)return;
     busy=true;check.disabled=enabled.disabled=true;
+    declined=null;
     if(lastValue)render(lastValue);
-    let failure;
-    try{await request(op,payload);}catch(error){failure=error.message;}
+    const visit=dialog.settingsVisit,version=lastValue?.availableVersion;
+    let failure,result;
+    try{result=await request(op,payload);}catch(error){failure=error.message;}
     finally{
       busy=false;
+      if(op==='update.install'&&visit===dialog.settingsVisit&&(failure||installable(result)&&result.availableVersion===version)){
+        declined={visit,version,message:failure||result.message||'请确认所有窗口均已保存。'};
+      }
       if(lastValue)render(lastValue);else check.disabled=false;
-      if(failure)state.textContent=failure;
+      if(failure&&op!=='update.install')state.textContent=failure;
     }
   }
   check.onclick=()=>run(lastValue?'update.check':'update.status');
@@ -92,10 +104,11 @@ export function mountAutoUpdate({root,invoke,subscribe}){
     dialog.showModal();content.scrollTop=scroll;
     (install.hidden||install.disabled?check:install).focus({preventScroll:true});
   };
-  root.addEventListener('settings-selected',guard);
+  function selected(){if(lastValue)render(lastValue);else guard();}
+  root.addEventListener('settings-selected',selected);
   dialog.addEventListener('settings-dirty-change',guard);
   const unsubscribe=subscribe('update',value=>{revision++;render(value);});
   const refresh=()=>request('update.status');
   void refresh().catch(error=>{if(!lastValue){state.textContent=error.message;check.textContent='重试读取状态';}});
-  return {refresh,destroy(){unsubscribe();root.removeEventListener('settings-selected',guard);dialog.removeEventListener('settings-dirty-change',guard);root.replaceChildren();}};
+  return {refresh,destroy(){unsubscribe();root.removeEventListener('settings-selected',selected);dialog.removeEventListener('settings-dirty-change',guard);root.replaceChildren();}};
 }

@@ -113,6 +113,12 @@ export async function mountProjectTerminal({root,scope,invoke,subscribe}) {
   });
   viewport.addEventListener('keydown',event=>event.stopPropagation());
   viewport.addEventListener('compositionstart',()=>{composing=true;});viewport.addEventListener('compositionend',()=>{composing=false;});
+  win.__nozeliUpdateState=()=>{
+    const dirty=Boolean(composing||inputBytes||inputError);
+    const modal=doc.querySelector('dialog[open],[aria-modal="true"]');
+    const blocked=Boolean(modal||connecting||held||state!=='not-started'&&state!=='exited');
+    return {ready:win.__nozeliReady===true&&!disposed,dirty,blocked,reasonCode:composing?'composition':modal?'modal':dirty||blocked?'terminal':''};
+  };
   reconnect.onclick=()=>{if(!held&&!connecting&&state!=='running')void attach(state==='not-started'||state==='exited');};
   const unsubscribers=[subscribe('session.flush',async()=>{
     if(composing)return {ok:false,composing:true,error:{code:'COMPOSING',message:'终端输入法组合尚未结束。'}};

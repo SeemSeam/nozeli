@@ -35,6 +35,8 @@ export async function mountNativeReviewDiscussion({root,scope,invoke,subscribe})
   await surface.ready;
   const ready=await invoke('workspace.ready',{contentReady:true});
   if(!ready.ok)throw Object.assign(Error(ready.error?.message||'讨论窗口未就绪'),{code:ready.error?.code});
+  // Hiding the discussion keeps its renderer and draft alive.
+  window.__nozeliUpdateState=async()=>{await commands;return surface.updateState();};
   window.__nozeliReady=true;return surface;
  }catch(error){
   await invoke('workspace.ready',{contentFailed:true,error:errorPayload(error,'REVIEW_INIT_FAILED')}).catch(()=>{});

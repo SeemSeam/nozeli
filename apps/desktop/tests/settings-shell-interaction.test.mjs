@@ -23,6 +23,7 @@ async function exercise({mountSettingsPanel,mountConfiguration,mountAutoUpdate})
   let project='A',busy=false,initialized=false,failRead=true,failSetup=true,admin=0,teaching=false;
   const calls=[],count=op=>calls.filter(row=>row.op===op).length;
   let status={currentVersion:'1.0.0',enabled:true,supported:false,phase:'unsupported'};
+  let allowRestart=false;
   const ok=value=>({ok:true,value});
   const invoke=async(op,args)=>{
     calls.push({op,args});
@@ -32,7 +33,12 @@ async function exercise({mountSettingsPanel,mountConfiguration,mountAutoUpdate})
         if(failSetup)return {ok:false,error:{message:'setup failed'}};
         initialized=true;return ok({initialized});
       case 'update.status':return ok(status);
-      case 'update.install':return ok({...status,phase:'waiting-idle',message:'task still active'});
+      case 'update.install':{
+        if(allowRestart)return ok({...status,phase:'installing'});
+        const declined={...status,phase:'waiting-idle',message:'task still active'};
+        publish({phase:'waiting-idle',message:'等待系统空闲至少一分钟'});
+        return ok(declined);
+      }
       case 'update.cancel':return ok({...status,phase:'current',message:'Update cancelled'});
       case 'settings.providers.nativeKeyProviders':case 'settings.login.providers':return ok([]);
       case 'settings.providers.status':return ok({sources:[],models:catalog,defaults:{},modelSync:{applied:0,pending:0,failed:[]},login:null});
@@ -88,6 +94,11 @@ async function exercise({mountSettingsPanel,mountConfiguration,mountAutoUpdate})
   expect(dialog.open&&!count('update.install')&&store.dirtyProject()==='B'&&install.disabled,'manual check missed a late store edit');
   storeProject=null;await open('update');install.focus();install.click();await settle();
   expect(count('update.install')===1&&dialog.open&&document.activeElement===install&&root.innerText.includes('task still active'),'declined restart did not restore update view');
+  publish({message:'主窗口：请先处理打开的对话框。'});
+  expect(root.innerText.includes('本次未重启')&&root.innerText.includes('task still active')&&!root.innerText.includes('打开的对话框'),'automatic poll replaced the explicit refusal');
+  allowRestart=true;install.click();await settle();
+  expect(count('update.install')===2&&!dialog.open&&!root.textContent.includes('task still active'),'accepted retry reopened settings or retained stale failure');
+  publish({phase:'waiting-idle',message:'',availableVersion:'1.0.2'});
   await open('agents');$('[data-agent-skills-link]').click();await settle();
   expect($('[data-project-role="frontdesk"]').open,'quota link did not open frontdesk');
   const choice=name=>$(`input[value="${name}"]`),batch=()=>$('[data-frontdesk-skills-enable]'),save=()=>$('[data-project-role-save="frontdesk"]');

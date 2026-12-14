@@ -92,7 +92,7 @@ try{
   const before=await footer();
   check('the tag footer matches the Worker footer: model entry leads, task and send sit together on the right',before.actions.join('+')==='model+task+send'&&before.modelHidden===false&&before.model.width>0&&Math.abs(before.model.left-before.row.left)<=2&&Math.abs(before.send.right-before.row.right)<=2&&before.task.left>before.model.right&&before.task.right<=before.send.left,{actions:before.actions,model:before.model,task:before.task,send:before.send,row:before.row,modelHidden:before.modelHidden});
   check('the tag footer shares the Worker input hint and status size',before.placeholder==='Enter 发送 · Shift + Enter 换行 · ↑↓ 历史'&&before.statusFontSize==='12px',{placeholder:before.placeholder,statusFontSize:before.statusFontSize});
-  check('the entry names the frontdesk and its effective model',/^模型/.test(before.chipText||'')&&/前台/.test(before.chipTitle||'')&&/实际模型：model-a/.test(before.chipTitle||''),{chipText:before.chipText,chipTitle:before.chipTitle});
+  check('the entry names the frontdesk and its effective model',/^模型/.test(before.chipText||'')&&/前台/.test(before.chipTitle||'')&&/当前模型：model-a/.test(before.chipTitle||''),{chipText:before.chipText,chipTitle:before.chipTitle});
   check('the tag footer does not overflow its window',before.horizontalOverflow===false,{horizontalOverflow:before.horizontalOverflow});
   await page.screenshot({path:path.join(out,'tag-footer.png')});report.shots.push('tag-footer.png');
   // The entry follows the tag window: collapsing removes it, expanding restores it.
@@ -133,19 +133,20 @@ try{
   const optionValues=await page.$$eval('.collaboration-model-dialog[open] input[type=radio][name=collaboration-model]',nodes=>nodes.map(node=>node.value));
   check('the tag model dialog lists the two real source models grouped by provider',optionValues.includes('tag-footer-local/model-a')&&optionValues.includes('tag-footer-local/model-b'),optionValues);
   check('the tag dialog is the shared frontdesk dialog, scoped to later turns',/前台 · 后续回合模型/.test(await page.$eval('.collaboration-model-dialog[open]',node=>node.textContent)),null);
-  await page.evaluate(()=>{const radio=document.querySelector('.collaboration-model-dialog[open] input[type=radio][name=collaboration-model][value="tag-footer-local/model-b"]');if(!radio)throw Error('model-b option missing');radio.click();});
-  // Every mount owns its dialog on document.body (the main conversation has
-  // another). Track the tag's dialog itself, never "first in the page".
-  await page.evaluate(()=>{window.__tagDialog=document.querySelector('.collaboration-model-dialog[open]');if(!window.__tagDialog)throw Error('tag dialog not open');const confirm=[...window.__tagDialog.querySelectorAll('button')].find(node=>node.textContent.trim()==='保存选择');if(!confirm)throw Error('confirm missing');confirm.click();});
-  await stage('model-saved',()=>page.waitForFunction(()=>/模型已确认生效/.test(window.__tagDialog?.textContent||''),{timeout:30000}));
-  check('the tag dialog confirms the switch took effect without touching history',await page.evaluate(()=>/模型已确认生效；历史与草稿未变。/.test(window.__tagDialog.textContent)&&/model-b/.test(window.__tagDialog.textContent)),null);
+  await page.click('.collaboration-model-dialog[open] input[value="tag-footer-local/model-b"]');
+  const activeDialog='.collaboration-model-dialog[open]';
+  const saveButton=activeDialog+' button::-p-text(保存选择)';
+  await page.screenshot({path:path.join(out,'tag-model-unsaved.png')});report.shots.push('tag-model-unsaved.png');
+  await page.locator(saveButton).click();
+  await stage('model-saved',()=>page.waitForFunction(selector=>/模型已确认生效/.test(document.querySelector(selector)?.textContent||''),{timeout:30000},activeDialog));
+  check('the tag dialog confirms the switch took effect without touching history',await page.$eval(activeDialog,node=>/模型已确认生效；历史与草稿未变。/.test(node.textContent)&&node.querySelector('input:checked')?.value==='tag-footer-local/model-b'),null);
   await page.screenshot({path:path.join(out,'tag-model-saved.png')});report.shots.push('tag-model-saved.png');
   // The shared dialog stays open to show the result; its close button dismisses it.
-  await page.evaluate(()=>{const close=[...window.__tagDialog.querySelectorAll('button')].find(node=>node.textContent.trim()==='取消');if(!close)throw Error('close missing');close.click();});
+  await page.locator('.collaboration-model-dialog[open] button::-p-text(关闭)').click();
   await stage('model-dialog-closed',()=>page.waitForFunction(()=>!document.querySelector('.collaboration-model-dialog[open]'),{timeout:20000}));
-  await page.waitForFunction(()=>/实际模型：model-b/.test(document.querySelector('.tag-chat-window .collaboration-single-agent .collaboration-chip')?.title||''),{timeout:30000});
+  await stage('model-entry-updated',()=>page.waitForFunction(()=>/当前模型：model-b/.test(document.querySelector('.tag-chat-window .collaboration-single-agent .collaboration-chip')?.title||''),{timeout:30000}));
   const after=await footer();
-  check('the tag entry reports the switched frontdesk model',/实际模型：model-b/.test(after.chipTitle||''),{chipTitle:after.chipTitle});
+  check('the tag entry reports the switched frontdesk model',/当前模型：model-b/.test(after.chipTitle||''),{chipTitle:after.chipTitle});
   // Put the question in the editor and prove keyboard focus before Enter.
   await page.evaluate(()=>{const editor=document.querySelector('.tag-chat-window .tag-editor');editor.value='Which model answers this tag?';editor.dispatchEvent(new Event('input',{bubbles:true}));editor.focus();});
   await page.waitForFunction(()=>document.activeElement===document.querySelector('.tag-chat-window .tag-editor'),{timeout:10000});
@@ -166,14 +167,14 @@ try{
   await stage('detached-window',()=>page.waitForFunction(home=>window.__workspaceScope.windowId&&window.__workspaceScope.windowId!==home,{timeout:20000},home));
   const floatingWindow=(await scope()).windowId;
   check('the document view now floats in its own window while the tag keeps its model entry',await page.evaluate(()=>{const entry=document.querySelector('.tag-chat-window .collaboration-single-agent');return Boolean(entry&&!entry.hidden);}),null);
-  await page.evaluate(()=>document.querySelector('.tag-chat-window .collaboration-single-agent .collaboration-chip').click());
-  await page.waitForSelector('.collaboration-model-dialog[open] input[type=radio][name=collaboration-model]',{timeout:20000});
-  await page.evaluate(()=>{window.__tagDialog=document.querySelector('.collaboration-model-dialog[open]');const radio=window.__tagDialog.querySelector('input[type=radio][name=collaboration-model][value="tag-footer-local/model-a"]');if(!radio)throw Error('model-a option missing');radio.click();const confirm=[...window.__tagDialog.querySelectorAll('button')].find(node=>node.textContent.trim()==='保存选择');confirm.click();});
-  await stage('detached-model-saved',()=>page.waitForFunction(()=>{const text=window.__tagDialog?.textContent||'';return /模型已确认生效/.test(text)||/失败|未完成|拒绝|归属|需要/.test(text);},{timeout:30000}));
-  const floatingDialog=await page.evaluate(()=>window.__tagDialog.textContent);
+  await page.click('.tag-chat-window .collaboration-single-agent .collaboration-chip');
+  await page.locator(activeDialog+' input[value="tag-footer-local/model-a"]').click();
+  await page.locator(saveButton).click();
+  await stage('detached-model-saved',()=>page.waitForFunction(selector=>{const text=document.querySelector(selector)?.textContent||'';return /模型已确认生效/.test(text)||/失败|未完成|拒绝|归属|需要/.test(text);},{timeout:30000},activeDialog));
+  const floatingDialog=await page.$eval(activeDialog,node=>node.textContent);
   check('a tag inside a floating document window still switches the frontdesk model',/模型已确认生效/.test(floatingDialog),floatingDialog.replace(/\s+/g,' ').slice(-140));
   await page.screenshot({path:path.join(out,'tag-floating-model-saved.png')});report.shots.push('tag-floating-model-saved.png');
-  await page.evaluate(()=>{const close=[...window.__tagDialog.querySelectorAll('button')].find(node=>node.textContent.trim()==='取消');if(!close)throw Error('close missing');close.click();});
+  await page.locator('.collaboration-model-dialog[open] button::-p-text(关闭)').click();
   await page.waitForFunction(()=>!document.querySelector('.collaboration-model-dialog[open]'),{timeout:20000});
   await page.evaluate(()=>{const editor=document.querySelector('.tag-chat-window .tag-editor');editor.value='And from the floating window?';editor.dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('.tag-chat-window .tag-send').click();});
   await page.waitForFunction(()=>(document.querySelector('.tag-chat-window .tag-transcript')?.textContent||'').includes('REPLY_FROM_model-a'),{timeout:90000});

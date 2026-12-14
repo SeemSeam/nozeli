@@ -683,13 +683,13 @@ let coldRecoveryContext=null;
  $('conversation').addEventListener('scroll',schedulePresentedReplies,{passive:true});
  window.addEventListener('focus',schedulePresentedReplies);document.addEventListener('visibilitychange',schedulePresentedReplies);
  const exportDialog=document.createElement('dialog');exportDialog.id='managed-report-export';
- exportDialog.innerHTML='<form><h2>另存到项目目录</h2><p data-export-description></p><label>文件名 <input name="filename" required maxlength="200" aria-label="报告副本文件名"></label><p role="status" class="managed-export-status"></p><button type="submit">另存副本</button><button type="button" data-export-cancel>取消</button></form>';document.body.append(exportDialog);
+ exportDialog.innerHTML='<form><h2>另存到项目目录</h2><p data-export-description></p><label>文件名 <input name="filename" required maxlength="200" aria-label="报告副本文件名"></label><p role="status" class="managed-export-status"></p><button type="submit">另存副本</button><button type="button" data-export-cancel>关闭</button></form>';document.body.append(exportDialog);
  let exportSource=null,exportPending=false;
  const exportInput=exportDialog.querySelector('input'),exportStatus=exportDialog.querySelector('[role=status]'),exportSubmit=exportDialog.querySelector('[type=submit]');
  exportDialog.querySelector('[data-export-cancel]').onclick=()=>exportDialog.close();
  exportDialog.querySelector('form').onsubmit=async event=>{
   event.preventDefault();if(exportPending||!exportSource)return;
-  const source=exportSource,relPath=exportInput.value;exportPending=true;exportSubmit.disabled=true;exportInput.disabled=true;exportStatus.textContent='正在另存…';
+  const source=exportSource,relPath=exportInput.value;exportPending=true;exportSubmit.disabled=true;exportInput.disabled=true;exportStatus.textContent='正在另存，关闭窗口不会中止保存。';
   try{
    const result=await invoke('report.export',{projectId:source.projectId,objectId:source.objectId,relPath});
    if(!result.ok)throw new Error(result.error?.message||'报告另存失败');

@@ -27,7 +27,7 @@ async function setup(t,{html=false}={}) {
   let opens=0,connects=0,starts=0,stops=0;
   const sourceRoot=path.join(root,'private-pi'),piSource={private:true,root:sourceRoot,agentDir:path.join(sourceRoot,'agent')};
   const managed=new ManagedProjects({userDataDir:profile,host,legacy:{projects:new Map()},piSource,openController:async options=>{
-    opens++;return {on(){},start:async()=>{starts++;throw Error('Pi native startup failed');},stop:async()=>{stops++;}};
+    opens++;return {on(){},start:async()=>{starts++;throw Error('Pi native startup failed');},stop:async()=>{stops++;return {confirmationComplete:true};}};
   }});
   const connect=managed.connect.bind(managed);managed.connect=(...args)=>{connects++;return connect(...args);};
   const runtime=await managedRuntime(host.storage,projectId);

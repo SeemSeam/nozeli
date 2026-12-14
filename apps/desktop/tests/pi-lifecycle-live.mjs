@@ -37,6 +37,22 @@ for(const outcome of ['finish','exit'])test('real native admitted prompt survive
  assert.equal(provider.requests.length,1,'one native dispatch, no replay');
  t.diagnostic('Real private native '+outcome+': admitted; pending beyond 1000ms; '+(outcome==='finish'?'settled after release':'rejected PI_RUNTIME_EXITED with empty pending map'));
 });
+test('Pi failed startup permits acknowledged shutdown only and no model replay',{timeout:45000},async t=>{
+ const provider=await serve(()=>({text:'unexpected input'}));
+ t.after(()=>provider.close());
+ const dirs=await prepare(provider.url);
+ const session=new PiSession({...dirs,role:'frontdesk',piRuntime:{agentDir:dirs.agentDir},model:'local-fixture/scripted',tools:[]});
+ t.after(()=>session.stop());
+ await assert.rejects(session.start('synthetic-missing-thread'),{code:'PI_SESSION_FILE_NOT_FOUND'});
+ assert.ok(session.pid);
+ await assert.rejects(session.request('activity'),{code:'PI_SESSION_FILE_NOT_FOUND'});
+ const receipt=await session.stop();
+ assert.equal(receipt.confirmationComplete,true);
+ assert.equal(session.ownerStopAck?.confirmationComplete,true);
+ assert.equal(receipt.persistenceDiscarded,undefined);
+ assert.equal(provider.requests.filter(row=>!row.listing).length,0);
+});
+
 const png='data:image/png;base64,'+(await fs.readFile(new URL('../assets/brand/nozeli-small-icon.png',import.meta.url))).toString('base64');
 
 test('Pi image transport and exact session resume retain original journal without model replay',{timeout:90000},async t=>{

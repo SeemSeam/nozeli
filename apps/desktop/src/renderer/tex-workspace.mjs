@@ -7,7 +7,7 @@ import {offsetToPosition} from './editor-adapter.mjs';
 export function mountTexWorkspace({ getContext, beside, closeBeside }) {
   const $ = id => document.getElementById(id);
   const toolbar = document.createElement('div'); toolbar.id = 'tex-toolbar'; toolbar.className = 'tex-toolbar'; toolbar.hidden = true;
-  toolbar.innerHTML = '<div hidden><select id="tex-root" aria-label="TeX 主文档"></select><select id="tex-engine" aria-label="TeX 编译引擎"></select><button id="tex-cancel" type="button" hidden>取消</button><button id="tex-sync" type="button" aria-pressed="true">联动</button></div><button id="tex-build" type="button">编译</button><button id="tex-preview" type="button" aria-pressed="false" title="打开或刷新 PDF 预览">预览</button><span id="tex-status" role="status"></span>';
+  toolbar.innerHTML = '<div hidden><select id="tex-root" aria-label="TeX 主文档"></select><select id="tex-engine" aria-label="TeX 编译引擎"></select><button id="tex-cancel" type="button" hidden>取消编译</button><button id="tex-sync" type="button" aria-pressed="true">联动</button></div><button id="tex-build" type="button">编译</button><button id="tex-preview" type="button" aria-pressed="false" title="打开或刷新 PDF 预览">预览</button><span id="tex-status" role="status"></span>';
   const details = document.createElement('details'); details.id = 'tex-diagnostics'; details.hidden = true;
   const summary = document.createElement('summary'); summary.textContent = '编译诊断与日志';
   const errors = document.createElement('div'), log = document.createElement('pre'); details.append(summary, errors, log);

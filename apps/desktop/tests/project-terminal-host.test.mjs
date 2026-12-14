@@ -100,12 +100,14 @@ test('cold surface attach without explicit intent never spawns a shell', async (
   const result = await terminal.attach(surface({ viewId }), { projectId: 'demo', viewId });
   assert.deepEqual(result, { instanceId: null, status: 'not-started', reason: 'EXPLICIT_START_REQUIRED' });
   assert.equal(pty.sessions.length, 0);
+  assert.equal(terminal.blocksUpdate(), false);
 });
 
 test('rail open records host-memory intent and broadcasts the reveal; attach spawns login shell at project root', async () => {
   const { terminal, shell, surface, attachView, pty, broadcasts } = makeTerminal();
   const opened = await terminal.open(shell(), { projectId: 'demo' });
   assert.equal(opened.viewId, attachView());
+  assert.equal(terminal.blocksUpdate(), true);
   assert.equal(opened.layout.views[opened.viewId].resourceId, 'project-terminal:demo');
   assert.ok(broadcasts.some(entry => entry.channel === 'nozeli:workspace-control' && entry.payload.type === 'project-terminal-open' && entry.payload.viewId === opened.viewId));
   const again = await terminal.open(shell(), { projectId: 'demo' }); // repeat click reveals, never duplicates
@@ -113,6 +115,7 @@ test('rail open records host-memory intent and broadcasts the reveal; attach spa
   assert.equal(Object.values(again.layout.views).filter(view => view.kind === 'project-terminal').length, 1);
   const live = await terminal.attach(surface(), { projectId: 'demo', viewId: attachView(), cols: 100, rows: 30 });
   assert.equal(live.status, 'running');
+  assert.equal(terminal.blocksUpdate(), true);
   assert.equal(live.shell.path, '/usr/bin/zsh');   // /etc/passwd policy for the current uid
   assert.equal(live.cwd, '/data/projects/demo');   // registered project root, not a renderer cwd
   assert.equal(live.pid, pty.sessions[0].pid);
@@ -233,6 +236,7 @@ test('unverified cleanup retains ownership, blocks new shells and retries to com
   await assert.rejects(terminal.stop(surface(), { projectId: 'demo', viewId: attachView(), instanceId: live.instanceId }),
     error => error.code === 'TERMINAL_CLEANUP_INCOMPLETE' && error.cleanup.cleanupComplete === false);
   assert.equal(terminal.instances.size, 1, 'the failed-cleanup ownership record is retained');
+  assert.equal(terminal.blocksUpdate(), true);
   assert.equal(pty.sessions.length, 1, 'no replacement shell is spawned over an unproven tree');
   await assert.rejects(terminal.attach(surface(), { projectId: 'demo', viewId: attachView(), restart: true }),
     error => error.code === 'TERMINAL_CLEANUP_INCOMPLETE');
@@ -242,6 +246,7 @@ test('unverified cleanup retains ownership, blocks new shells and retries to com
   assert.equal(retried.cleanup.cleanupComplete, true);
   assert.equal(ownership.alive.has(straggler), false);
   assert.equal(terminal.instances.size, 0, 'the record is released only after verified cleanup');
+  assert.equal(terminal.blocksUpdate(), false);
   const fresh = await terminal.attach(surface(), { projectId: 'demo', viewId: attachView(), restart: true });
   assert.equal(fresh.status, 'running');
   assert.equal(pty.sessions.length, 2);

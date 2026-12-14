@@ -2,6 +2,7 @@ import {openTestController,readTestState} from './project-storage.fixture.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
+import {TargetModelIntents} from '../src/agents/managed/target-model-intent.mjs';
 import {mkdtemp,mkdir,writeFile,readFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -18,6 +19,7 @@ async function fixture(t,{resumeModel='paratera/gpt-6.1-sol',resumeEffort='mediu
  const applied=[];let failOnce=null;
  const c=await openTestController({runtimeRoot:path.join(root,'runtime'),contentRoot:path.join(root,'content'),projectHome:async()=>{},sessionFactory:(spec,target)=>{
   const session=new EventEmitter();
+  session.admit=spec.onBeforeAgentStart;
   Object.assign(session,{toolsDigest:'current-schema',busy:false,closed:false,phase:'idle',inFlightToolCalls:new Set(),interactions:[],model:null,effort:null,effective:null,desiredModel:null,pendingModel:null,modelError:null,hasPrompted:true,agentEnds:[{type:'agent_end'}],capabilities:{terminal:false,model:true}});
   session.start=async resumeId=>{
    session.threadId=resumeId??'fresh-thread';
@@ -99,6 +101,37 @@ test('a failed dormant-default application never fails the resume and stays a tr
  assert.equal(sync.failed[0].role,'frontdesk');
  assert.equal(sync.failed[0].code,'PI_NO_MODEL','allowlisted native code surfaces, no raw error text');
  assert.equal(applied.length,1);
+ c.current.set('frontdesk',{id:'synthetic'});
+ await assert.rejects(session.admit(),{code:'MODEL_APPLY_UNKNOWN',definitiveNonDispatch:true});
+ await c.applyModelDefaults(defaultsWith('fixed/available'));
+ await session.admit();assert.equal(session.model,'fixed/available');assert.equal(session.threadId,'old-frontdesk');
+ c.current.delete('frontdesk');
+});
+
+test('an applied receipt cannot admit native fallback after restore, even if the selector field still looks correct',async t=>{
+ const {c,oldFile,applied}=await fixture(t,{resumeModel:'chosen/discovered'});
+ c.modelIntents=new TargetModelIntents(c.store.storage);
+ const saved=await c.modelIntents.request(c.projectId,'frontdesk',{expectedRevision:0,requestKey:'restore-explicit',model:'chosen/discovered'},{selection:{model:'chosen/discovered'}});
+ await c.modelIntents.mark(c.projectId,'frontdesk',saved,'applied',{ownerId:'old-owner'});
+ const session=await c.session('frontdesk');
+ c.current.set('frontdesk',{id:'synthetic'});
+ session.effective={model:'native/fallback'};
+ await assert.rejects(session.admit(),{code:'MODEL_APPLY_UNKNOWN',definitiveNonDispatch:true});
+ assert.equal(session.threadId,'old-frontdesk');assert.deepEqual(applied,[]);
+ assert.equal(await readFile(oldFile,'utf8'),historyBytes('old-frontdesk'));
+ c.current.delete('frontdesk');
+});
+
+test('an unconfirmed previous owner mismatch never replays a selection or admits the restored fallback',async t=>{
+ const {c,applied}=await fixture(t,{resumeModel:'native/fallback'});
+ c.modelIntents=new TargetModelIntents(c.store.storage);
+ const saved=await c.modelIntents.request(c.projectId,'frontdesk',{expectedRevision:0,requestKey:'uncertain-restore',model:'chosen/discovered'},{selection:{model:'chosen/discovered'}});
+ await c.modelIntents.mark(c.projectId,'frontdesk',saved,'submitted',{ownerId:'old-owner'});
+ const session=await c.session('frontdesk');c.current.set('frontdesk',{id:'synthetic'});
+ await assert.rejects(session.admit(),{code:'MODEL_APPLY_UNKNOWN',definitiveNonDispatch:true});
+ assert.deepEqual(applied,[]);assert.equal(session.threadId,'old-frontdesk');
+ assert.equal((await c.modelIntents.read(c.projectId,'frontdesk')).error.code,'MODEL_RESUME_MISMATCH');
+ c.current.delete('frontdesk');
 });
 
 test('failed GLM stays failed through a current-model credential rotation and recovers on later GLM success',async t=>{

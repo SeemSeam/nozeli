@@ -101,6 +101,15 @@ export class ProjectTerminalHost {
     this.spawnGates = new Map();  // projectId -> serialized spawn/attach chain
   }
 
+  blocksUpdate() {
+    if (this.pendingStart.size || this.spawnGates.size) return true;
+    // The shell can exit before its process tree has been reaped.
+    for (const instance of this.instances.values()) {
+      if (instance.status !== 'exited' || instance.cleanup?.cleanupComplete !== true) return true;
+    }
+    return false;
+  }
+
   invoke(r, op, p = {}) {
     if (op === 'project-terminal.open') return this.open(r, p);
     if (op === 'project-terminal.attach') return this.attach(r, p);

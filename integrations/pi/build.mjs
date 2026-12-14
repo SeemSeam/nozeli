@@ -27,7 +27,7 @@ for(const entry of await fs.readdir(path.join(root,'src'),{withFileTypes:true}))
  sourceFiles.push('src/'+entry.name);
 }
 sourceFiles.sort();
-for(const file of [...sourceFiles,'dist/vendor/pi-gui/packages/pi-sdk-driver/index.js','package.json','package-lock.json','build.mjs','upstream-manifest.json','tools/patch-sdk.mjs','patches/sdk/model-storage-1.4.0.json','patches/sdk/model-storage-1.4.0.patch','patches/sdk/session-storage-1.4.0.json','patches/sdk/session-storage-1.4.0.patch','patches/0009-owner-model-auth-storage.patch','patches/0010-session-manager-storage-factory.patch'])files[file]=sha(await fs.readFile(path.join(root,file)));
+for(const file of [...sourceFiles,'dist/vendor/pi-gui/packages/pi-sdk-driver/index.js','package.json','package-lock.json','build.mjs','upstream-manifest.json','tools/patch-sdk.mjs','patches/sdk/model-storage-1.4.0.json','patches/sdk/model-storage-1.4.0.patch','patches/sdk/session-storage-1.4.0.json','patches/sdk/session-storage-1.4.0.patch','patches/0009-owner-model-auth-storage.patch','patches/0010-session-manager-storage-factory.patch','patches/0011-effective-model-catalog.patch'])files[file]=sha(await fs.readFile(path.join(root,file)));
 for(const row of sdkPatched)files['node_modules/@earendil-works/pi-coding-agent/'+row.path]=row.sha256;
 await fs.writeFile(path.join(root,'runtime-manifest.json'),JSON.stringify({schema:1,upstream:{repository:provenance.repository,commit:provenance.commit,license:provenance.license},sdk:provenance.sdk,entry:'src/owner.mjs',files},null,2)+'\n');
 console.log('Pi driver built');

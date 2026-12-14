@@ -348,7 +348,7 @@ try{
  const chosen=info=>info.desired?.model??info.override?.model??info.effective?.model;
  const otherModels=await Promise.all(['frontdesk','orchestrator'].map(target=>readModel(shell,target).then(chosen)));
  const modelButton=(page,text)=>page.waitForSelector(`${modelDialog} button::-p-text(${text})`,{visible:true,timeout:5000});
- const dismissModel=async page=>(await modelButton(page,'取消')).click();
+ const dismissModel=async page=>(await modelButton(page,'关闭')).click();
  async function saveModel(page,chip,modelId){
   const radio=`${modelDialog} input[value="approval-local/${modelId}"]`;
   await page.waitForSelector(chip,{visible:true});await page.click(chip);

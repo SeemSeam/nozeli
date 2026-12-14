@@ -10,32 +10,73 @@ function button(label,attrs={}){return node('button',label,{type:'button',...att
 function actions(...buttons){const bar=node('div',null,{class:'settings-actions'});bar.append(...buttons);return bar;}
 function field(form,label,control){const wrap=node('label',label);wrap.append(control);form.append(wrap);return control;}
 function input(name,type='text'){return node('input',null,{name,type,autocomplete:'off'});}
-function modelBrowser(rows,origin,attrs){
+function modelBrowser(rows,origin,attrs,{query='',decorate}={}){
  const box=node('div',null,{class:'provider-model-browser'});
  const search=field(box,'搜索模型',node('input',null,{type:'search',placeholder:'按模型 ID 或名称筛选','data-provider-model-search':origin}));
+ search.value=query;
  const count=node('p','',{role:'status'}),items=node('ul',null,{...attrs,class:'provider-model-list',tabindex:'0','aria-label':origin+'模型列表'});
- const entries=rows.map(row=>({text:row.id+(row.name&&row.name!==row.id?' · '+row.name:''),match:(row.id+' '+(row.name||'')).toLowerCase()}));
+ const entries=rows.map(row=>({row,match:(row.id+' '+(row.name||'')).toLowerCase()}));
+ function item(entry){
+  if(entry.item)return entry.item;
+  const {row}=entry;
+  const li=node('li'),label=node('div',null,{class:'provider-model-label'});
+  label.append(node('span',row.id,{'data-provider-model-id':''}));
+  if(row.name&&row.name!==row.id)label.append(node('span',' · '+row.name));
+  li.append(label);decorate?.(row,li,label);entry.item=li;return li;
+ }
  function filter(){
   const query=search.value.trim().toLowerCase(),visible=query?entries.filter(entry=>entry.match.includes(query)):entries;
-  items.replaceChildren(...visible.map(entry=>node('li',entry.text)));
-  count.textContent=!visible.length?'没有匹配的模型':query?`${origin} · 匹配 ${visible.length} 个`:origin;
+  items.replaceChildren(...visible.map(item));
+  count.textContent=!entries.length?'尚无模型':!visible.length?'没有匹配的模型':`${origin} · ${query?'匹配 ':''}${visible.length} 个`;
  }
  search.oninput=filter;box.append(count,items);filter();return box;
 }
 // Only forward writable model fields, never the read DTO's metadata or unknown capability flags.
 function writeModel(m){
  const name=typeof m.name==='string'&&m.name.length<=200&&m.name.trim()===m.name?m.name:'';
- return {id:m.id,...(name?{name}:{}),...(typeof m.reasoning==='boolean'?{reasoning:m.reasoning}:{}),...(typeof m.images==='boolean'?{images:m.images}:{})};
+ return {id:m.id,...(name?{name}:{}),...(typeof m.reasoning==='boolean'?{reasoning:m.reasoning}:{}),...(typeof m.images==='boolean'?{images:m.images}:{}),...(Number.isInteger(m.contextWindow)?{contextWindow:m.contextWindow}:{})};
 }
+// Escape delimiters in literal model IDs.
+function modelLine(m){
+ const flag=(value,name)=>typeof value==='boolean'?` [${value?'':'no-'}${name}]`:'';
+ return m.id.replace(/[\\,\[]/g,'\\$&')+flag(m.reasoning,'thinking')+flag(m.images,'image')+(m.contextWindow?` [context=${m.contextWindow}]`:'');
+}
+const formatModelLines=source=>(source?.models??[]).map(modelLine).join('\n');
 function parseModelLines(value,source){
  const originals=new Map((source?.models??[]).map(m=>[m.id,m]));
- return value.split(/[\n,]+/).map(line=>line.trim()).filter(Boolean).map(line=>{
-  const suffix=line.match(/(?:\s*\[(?:thinking|image)\])+$/)?.[0]||'';
-  const id=(suffix?line.slice(0,-suffix.length):line).trim(),original=originals.get(id);
-  return writeModel({id,name:original?.name,reasoning:suffix.includes('[thinking]')?true:original?.reasoning===false?false:undefined,images:suffix.includes('[image]')?true:original?.images===false?false:undefined});
+ return (value.match(/(?:\\[^\n]|[^,\n\\]|\\(?=\n|$))+/g)??[]).map(line=>line.trim()).filter(Boolean).map(line=>{
+  const suffix=line.match(/(?:\s*\[(?:(?:no-)?(?:thinking|image)|context=\d+)\])+$/)?.[0]||'';
+  const id=line.slice(0,line.length-suffix.length).trim().replace(/\\([\\,\[])/g,'$1');
+  const flag=name=>suffix.includes(`[${name}]`)?true:suffix.includes(`[no-${name}]`)?false:undefined;
+  return writeModel({id,name:originals.get(id)?.name,reasoning:flag('thinking'),images:flag('image'),contextWindow:Number(suffix.match(/\[context=(\d+)\]/)?.[1])});
  });
 }
-const formatModelLines=source=>(source?.models??[]).map(m=>m.id+(m.reasoning?' [thinking]':'')+(m.images?' [image]':'')).join('\n');
+const discoveryMode=source=>source?(source.discoveryMode??'manual'):'auto';
+const preferences=source=>({pinned:source?.pinned??[],hidden:source?.hidden??[]});
+function discoverySummary(state={}){
+ const status={none:'尚未查询',succeeded:'已更新',stale:'上次结果 · 已过期',unsupported:'不支持查询，请手动添加',failed:'查询失败'};
+ const parts=[state.refreshing?'正在刷新…':'',status[state.status??'none']];
+ if(state.fetchedAt)parts.push(new Date(state.fetchedAt).toLocaleString());
+ if(state.lastAttemptAt&&state.lastAttemptAt!==state.fetchedAt)parts.push('最近尝试 '+new Date(state.lastAttemptAt).toLocaleString());
+ if(state.status==='succeeded')parts.push(`新增 ${state.added?.length??0} · 移出 ${state.removed?.length??0}`);
+ if(state.error)parts.push(state.error.message||state.error.code);
+ return parts.filter(Boolean).join(' · ');
+}
+function sourceModels(source){
+ const state=source.discovery??{},dynamic=state.status==='succeeded'||state.status==='stale';
+ const local=new Map(source.models.map(m=>[m.id,m]));
+ const current=dynamic?new Map(state.models.map(m=>[m.id,m])):local;
+ const pinned=new Set(source.pinned),hidden=new Set(source.hidden),added=new Set(state.added);
+ function entry(id){
+  const model=current.get(id);
+  return {id,name:local.get(id)?.name||model?.name,nonChat:model?.nonChat,missing:!model,
+   pinned:pinned.has(id),hidden:hidden.has(id),added:added.has(id)};
+ }
+ const visible=[];
+ for(const id of current.keys())if(!hidden.has(id))visible.push(entry(id));
+ if(pinned.size)visible.sort((a,b)=>Number(b.pinned)-Number(a.pinned));
+ return {visible,blocked:Array.from(hidden,entry),origin:dynamic?'服务目录':'本地配置'};
+}
 const sameSource=(a,b)=>!!a&&!!b&&a.provider===b.provider&&a.revision===b.revision&&a.baseUrl===b.baseUrl&&a.api===b.api&&a.type===b.type;
 
 export function mountProviderSettings({invoke,providers=document.getElementById('settings-provider'),models=document.getElementById('settings-models')}){
@@ -46,22 +87,24 @@ export function mountProviderSettings({invoke,providers=document.getElementById(
  }
  const defaults=mountModelDefaults({models,node,call,refreshCatalog});
  const message=node('p','',{role:'status','data-provider-status':''}),list=node('div',null,{'data-provider-list':''});
- const refreshButton=button('刷新源与官方模型目录',{'data-provider-refresh':''});
+ const refreshButton=button('刷新全部自动源与内置目录',{'data-provider-refresh':''});
+ const nativeWarning=node('p','',{role:'alert','data-provider-native-warning':''});
  const toolbar=node('div',null,{class:'settings-actions provider-toolbar'});toolbar.append(refreshButton);
  const setup=node('div',null,{class:'provider-setup'});
  const nativeSection=node('details',null,{'data-provider-native-section':''}),nativeSummary=node('summary','添加内置源 · API 密钥');
  const apiSection=node('details',null,{'data-provider-api-section':''}),apiSummary=node('summary','添加自定义 API 源');
  const loginSection=node('details',null,{'data-provider-login-section':''}),loginSummary=node('summary','浏览器登录');
  const help=node('details',null,{class:'provider-help'});
- help.append(node('summary','凭据与模型说明'),node('p','密钥仅存于本机，不回显。刷新目录不发送对话或推理请求；发现与试查只请求模型列表，列出不代表推理授权。'));
+ help.append(node('summary','凭据与模型说明'),node('p','密钥仅存于本机，不回显。刷新与试查只请求模型列表，不发送对话。列出不代表推理授权。手动刷新源需单独刷新。'));
  nativeSection.append(nativeSummary);apiSection.append(apiSummary);loginSection.append(loginSummary);
- setup.append(nativeSection,apiSection,loginSection);providers.append(node('h2','连接与账号'),toolbar,list,setup,message,help);
- let sources=[],refreshFlight=null,busy=false,pendingRemoval=null,wasEmpty=null;
+ setup.append(nativeSection,apiSection,loginSection);providers.append(node('h2','连接与账号'),toolbar,nativeWarning,message,list,setup,help);
+ let sources=[],refreshFlight=null,busy=false,pendingRemoval=null,wasEmpty=null,actionFlight=null,pendingChange=null;
  const findSource=id=>sources.find(source=>source.provider===id);
  const isCurrent=source=>sameSource(source,findSource(source.provider));
  function ensureCurrent(source){if(!isCurrent(source))throw Error('连接已变化，请刷新并重新核对目标。');}
  async function run(action,output=message){
   if(busy)return;
+  let finish;actionFlight=new Promise(resolve=>{finish=resolve;});
   busy=true;defaults.setProviderBusy(true);output.textContent='';
   const controls=providers.querySelectorAll('input,select,textarea,button');
   for(const control of controls)control.disabled=true;
@@ -70,6 +113,7 @@ export function mountProviderSettings({invoke,providers=document.getElementById(
   finally{
    busy=false;for(const control of providers.querySelectorAll('input,select,textarea,button'))control.disabled=false;
    syncNative();syncLogin();syncEditor();refreshButton.disabled=!!refreshFlight;defaults.setProviderBusy(false);
+   actionFlight=null;finish();
   }
  }
 
@@ -77,13 +121,19 @@ export function mountProviderSettings({invoke,providers=document.getElementById(
  // its fields; the map holds only other, edited targets. Consent is never cached.
  const drafts=new Map(),draftLinks=node('div',null,{class:'settings-actions','data-provider-drafts':''});
  const form=node('form',null,{'data-provider-api-form':''});
- const provider=field(form,'源 ID（保存后不可改名）',input('provider'));
+ const provider=field(form,'源 ID（自动刷新时可留空，保存后不可改名）',input('provider'));
+ const displayName=field(form,'显示名称（可选）',input('displayName'));displayName.maxLength=100;
  const url=field(form,'API 地址',input('baseUrl','url'));
  const api=field(form,'API 协议',node('select',null,{name:'api'}));
  const defaultProtocol='openai-completions';
  for(const value of [defaultProtocol,'openai-responses','anthropic-messages'])api.append(node('option',value,{value}));
  api.value=defaultProtocol;
- const lines=field(form,'模型 ID（每行一个；图片加 [image]，思考加 [thinking]）',node('textarea',null,{name:'models',rows:'3','data-provider-models':''}));
+ const mode=field(form,'模型列表更新方式',node('select',null,{name:'discoveryMode','data-provider-mode':''}));
+ mode.append(node('option','自动刷新（推荐）',{value:'auto'}),node('option','仅手动刷新',{value:'manual'}));mode.value='auto';
+ const modeHelp=node('p');form.append(modeHelp);
+ const lines=field(form,'本地模型与能力设置（每行一个 ID）',node('textarea',null,{name:'models',rows:'3','data-provider-models':''}));
+ lines.placeholder='例如：model-id [thinking] [image] [context=128000]';
+ form.append(node('p','首次取得完整目录前使用本地列表，之后仅补充同名 ID 的能力。行末可标注 [thinking]、[image] 或 [context=128000]；用 [no-thinking]、[no-image] 关闭能力。'));
  const key=field(form,'API 密钥',input('key','password'));key.placeholder='新增必填';
  const consent=node('label','', {class:'provider-consent'}),check=input('confirmNewOrigin','checkbox'),destination=node('span');
  consent.append(check,destination);consent.hidden=true;
@@ -93,7 +143,7 @@ export function mountProviderSettings({invoke,providers=document.getElementById(
  const rebase=button('已核对新配置，保留草稿',{'data-provider-review':''});rebase.hidden=true;
  form.append(consent,sourceConflict,rebase,actions(submit,probe,cancel),editorMessage,probeResult);apiSection.append(draftLinks,form);
  let editing=null,originalLines='',confirmedAddress='';
- const changed=()=>!!(key.value||provider.value!==(editing?.provider??'')||url.value!==(editing?.baseUrl??'')||api.value!==(editing?.api||defaultProtocol)||lines.value!==originalLines);
+ const changed=()=>!!(key.value||provider.value!==(editing?.provider??'')||displayName.value!==(editing?.displayName??'')||mode.value!==discoveryMode(editing)||url.value!==(editing?.baseUrl??'')||api.value!==(editing?.api||defaultProtocol)||lines.value!==originalLines);
  const hasDraft=id=>drafts.has(id)||(editing?.provider===id&&changed());
  function resetConsent(){
   confirmedAddress='';check.checked=false;consent.hidden=true;
@@ -106,19 +156,21 @@ export function mountProviderSettings({invoke,providers=document.getElementById(
  check.onchange=()=>{confirmedAddress=check.checked?url.value:'';};
  function syncEditor(){
   const current=editing&&findSource(editing.provider),stale=editing&&!sameSource(current,editing);
+  modeHelp.textContent=mode.value==='auto'?'保存后自动查询模型列表，可不填写模型 ID。':'仅在点击此源的刷新按钮时查询；已有发现结果仍可用。没有发现结果时请填写模型 ID。';
   submit.disabled=busy||!!stale;rebase.hidden=!stale||!current?.baseUrl;
   if(stale){
    resetConsent();sourceConflict.textContent=current?.baseUrl?
-    `连接已修改，保存前请重新核对。现在：${current.baseUrl} · ${current.api||defaultProtocol} · ${formatModelLines(current)}`:'原连接已移除或类型已变化，不能覆盖。草稿保留，可复制后放弃。';
+    `连接已修改，保存前请重新核对。现在：${current.displayName||current.provider} · ${current.baseUrl} · ${current.api||defaultProtocol} · ${discoveryMode(current)==='auto'?'自动刷新':'手动刷新'} · ${formatModelLines(current)}`:'原连接已移除或类型已变化，不能覆盖。草稿保留，可复制后放弃。';
   }else sourceConflict.textContent='';
   apiSummary.textContent=(editing?'编辑 '+editing.provider:'添加自定义 API 源')+(changed()||drafts.size?' · 未保存':'');
-  cancel.textContent=changed()?'放弃当前草稿':'取消';
+  cancel.textContent=changed()?'放弃当前草稿':'关闭';
  }
  function switchEditor(source,{discard=false}={}){
-  if(!discard&&changed())drafts.set(editing?.provider??'',{source:editing,provider:provider.value,url:url.value,api:api.value,lines:lines.value,key:key.value});
+  if(!discard&&changed())drafts.set(editing?.provider??'',{source:editing,provider:provider.value,displayName:displayName.value,mode:mode.value,url:url.value,api:api.value,lines:lines.value,key:key.value});
   const id=source?.provider??'',draft=drafts.get(id);drafts.delete(id);
   editing=draft?.source??source;originalLines=formatModelLines(editing);
   provider.value=draft?.provider??id;provider.readOnly=!!editing;url.value=draft?.url??editing?.baseUrl??'';
+  displayName.value=draft?.displayName??editing?.displayName??'';mode.value=draft?.mode??discoveryMode(editing);
   api.value=draft?.api??editing?.api??defaultProtocol;lines.value=draft?.lines??originalLines;key.value=draft?.key??'';
   key.placeholder=editing?'留空保留原密钥':'新增必填';submit.textContent=editing?'保存修改':'添加 API 源';
   editorMessage.textContent='';probe.hidden=!!editing;probeResult.replaceChildren();resetConsent();syncEditor();
@@ -134,12 +186,17 @@ export function mountProviderSettings({invoke,providers=document.getElementById(
   if(!current?.baseUrl||busy)return;
   editing=current;originalLines=formatModelLines(editing);resetConsent();syncEditor();
  };
- cancel.onclick=()=>{if(!busy){switchEditor(null,{discard:true});apiSummary.focus();}};
+ cancel.onclick=()=>{
+  if(busy)return;
+  if(changed())switchEditor(null,{discard:true});else apiSection.open=false;
+  apiSummary.focus();
+ };
  form.addEventListener('input',event=>{
   if([url,key,api,provider].includes(event.target)){probeResult.replaceChildren();resetConsent();}
   syncEditor();
  });
  url.addEventListener('change',resetConsent);
+ syncEditor();
  function saveMessage(id,result){
   const app=result.application,notes=[id+' 已保存'];
   if(app?.applied)notes.push(`已同步 ${app.applied} 个会话`);
@@ -150,17 +207,20 @@ export function mountProviderSettings({invoke,providers=document.getElementById(
  form.addEventListener('submit',event=>{
   event.preventDefault();if(submit.disabled)return;
   const models=parseModelLines(lines.value,editing);
-  if(!models.length){editorMessage.textContent='请至少填写一个模型 ID。';return;}
+  if(!models.length&&mode.value==='manual'&&!findSource(editing?.provider)?.discovery?.models?.some(m=>!m.nonChat)){
+   editorMessage.textContent='手动刷新且尚无发现结果，请填写至少一个模型 ID 或改用自动刷新。';lines.focus();return;
+  }
   const reuse=editing&&!key.value;
   const confirmNewOrigin=!consent.hidden&&check.checked&&confirmedAddress===url.value;
   if(reuse&&!consent.hidden&&!confirmNewOrigin){editorMessage.textContent='请确认新地址或填写新密钥。';return;}
   const payload={...(editing?{operation:'update',provider:editing.provider,expectedRevision:editing.revision}:{operation:'create',provider:provider.value}),
+   displayName:displayName.value.trim(),discoveryMode:mode.value,...preferences(editing),
    baseUrl:url.value,api:api.value,models,credential:reuse?{action:'keep',...(confirmNewOrigin?{confirmNewOrigin:true}:{})}:{action:'replace',value:key.value}};
   resetConsent();
   return run(async()=>{
    if(editing)ensureCurrent(editing);
    const result=await call('settings.providers.save',payload);
-   switchEditor(null,{discard:true});await refresh(true);saveMessage(payload.provider,result);
+   switchEditor(null,{discard:true});await refresh(true);saveMessage(result.source.provider,result);
   },editorMessage);
  });
  probe.onclick=()=>run(async()=>{
@@ -308,42 +368,71 @@ export function mountProviderSettings({invoke,providers=document.getElementById(
    if(error.isConnected){error.tabIndex=-1;error.focus();}else if(!providers.hidden)refreshButton.focus();
   };
  }
- function showDiscovery(source,area){
-  const state=source.discovery,id=source.provider,box=node('div',null,{'data-discovery-box':id});
-  const title={succeeded:'服务端列表（不代表推理授权）',stale:'上次结果 · 已过期，不代表当前可用',unsupported:'此源不支持模型列表查询',failed:'模型列表请求失败'}[state.status];
-  box.append(node('h3',id+' · '+title));
-  if(state.fetchedAt)box.append(node('p','获取时间 '+state.fetchedAt));
-  if(state.error)box.append(node('p',(state.error.code||'请求失败')+' · 请核对密钥或地址后重试。'));
-  if(state.models?.length){
-   box.append(modelBrowser(state.models,'服务发现',{'data-discovery-models':id}));
-   if(state.status==='succeeded'&&source.baseUrl){
-    const add=button('加入该源模型目录',{'data-discovery-add':id});box.append(add);
-    add.onclick=()=>run(async()=>{
-     ensureCurrent(source);
-     if(!add.isConnected||source.discovery!==state)throw Error('发现结果已变化，请重新核对后再加入。');
-     if(hasDraft(id))throw Error('此源有编辑草稿。请先保存或放弃，再加入发现模型。');
-     const merged=new Map((source.models??[]).map(m=>[m.id,writeModel(m)]));
-     for(const model of state.models)if(!merged.has(model.id))merged.set(model.id,writeModel(model));
-     const result=await call('settings.providers.save',{operation:'update',provider:id,expectedRevision:source.revision,baseUrl:source.baseUrl,api:source.api||defaultProtocol,credential:{action:'keep'},models:[...merged.values()]});
-     await refresh(true);saveMessage(id,result);
-    });
+ function modelActions(source,entry,li,label,feedback){
+  const {id,nonChat,missing,pinned,hidden,added}=entry;
+  const tags=[missing&&'当前未列出',nonChat&&'非对话',!hidden&&added&&'新增',!hidden&&pinned&&'已置顶'].filter(Boolean);
+  if(tags.length)label.append(node('small',tags.join(' · ')));
+  const bar=actions();li.append(bar);
+  function action(text,attr,fn){
+   const control=button(text,{[attr]:id,'aria-label':text+' '+id});bar.append(control);
+   control.onclick=()=>{
+    if(busy)return;
+    if(refreshFlight){feedback.textContent='模型目录正在刷新，请稍后重试。';return;}
+    feedback.textContent='';
+    if(hasDraft(source.provider)){feedback.textContent='此源有未保存的草稿，请先保存或放弃。';return;}
+    return fn(control);
+   };
+  }
+  function toggle(field,active,caption,attr){
+   action(caption,attr,control=>run(async()=>{
+    ensureCurrent(source);
+    if(!control.isConnected)throw Error('目录已刷新，请重新核对。');
+    const values=source[field]??[];
+    const result=await call('settings.providers.save',{operation:'preferences',provider:source.provider,expectedRevision:source.revision,
+     [field]:active?values.filter(value=>value!==id):[...values,id]});
+    if(sameSource(editing,source))editing=result.source;
+    await refresh(true);saveMessage(source.provider,result);
+    // Return keyboard users to the same action even when pinning reordered the list.
+    const panel=Array.from(list.querySelectorAll('[data-provider-model-panel]')).find(el=>el.dataset.providerModelPanel===source.provider);
+    if(panel?.open){
+     const blocked=panel.querySelector('[data-provider-blocked]');
+     if(field==='hidden'&&!active&&blocked)blocked.open=false;
+     const next=field==='hidden'&&!active?blocked?.querySelector('summary'):
+      Array.from(panel.querySelectorAll(`[data-provider-model-list] [${attr}]`)).find(el=>el.getAttribute(attr)===id);
+     (next??panel.querySelector('input')).focus();
+    }
+   },feedback));
+  }
+  if(!hidden&&(!nonChat||pinned))toggle('pinned',pinned,pinned?'取消置顶':'置顶','data-provider-pin');
+  toggle('hidden',hidden,hidden?'解除屏蔽':'屏蔽','data-provider-hide');
+ }
+ function sourceRow(source,catalog,view){
+  const id=source.provider,row=node('div',null,{'data-provider-row':id}),info=node('div',null,{class:'provider-info'});
+  const entries=source.baseUrl?null:catalog.filter(model=>model.provider===id);
+  const type=source.type==='oauth'?'账号登录':source.baseUrl?`自定义 API · ${discoveryMode(source)==='auto'?'自动刷新':'手动刷新'}`:'内置源密钥';
+  info.append(node('strong',source.displayName?`${source.displayName} · ${id}`:id),node('p',type+' · '+(source.credential?.configured?'凭据已配置':'未配置凭据'),{'data-provider-summary':''}));
+  if(source.baseUrl)info.append(node('p',source.baseUrl,{class:'provider-address'}),node('p',discoverySummary(source.discovery),{'data-provider-discovery':id}));
+  const panel=node('details',null,{'data-provider-model-panel':id}),feedback=node('p','',{role:'status','data-provider-model-feedback':''});
+  const models=entries?null:sourceModels(source);
+  const summary=node('summary',entries?`查看模型（${entries.length}）`:`管理模型（${models.visible.length}）`+(models.blocked.length?` · 已屏蔽 ${models.blocked.length}`:''));
+  panel.append(summary);
+  function expand(){
+   if(!panel.open||panel.querySelector('.provider-model-browser'))return;
+   const decorate=entries?null:(entry,li,label)=>modelActions(source,entry,li,label,feedback);
+   if(models)panel.append(node('p','屏蔽后不再列入选模菜单，不影响已有选择。'),feedback);
+   panel.append(modelBrowser(entries??models.visible,entries?'内置目录':models.origin,{'data-provider-model-list':id},{query:view?.query,decorate}));
+   if(models?.blocked.length){
+    const blocked=node('details',null,{'data-provider-blocked':id});
+    blocked.append(node('summary',`已屏蔽（${models.blocked.length}）`));
+    function showBlocked(){
+     if(blocked.open&&!blocked.querySelector('ul'))blocked.append(modelBrowser(models.blocked,'已屏蔽',{'data-provider-blocked-list':id},{query:view?.blocked?.query,decorate}));
+    }
+    blocked.addEventListener('toggle',showBlocked);panel.append(blocked);
+    if(view?.blocked?.open){blocked.open=true;showBlocked();}
    }
   }
-  area.replaceChildren(box);
- }
- function sourceRow(source,catalog){
-  const id=source.provider,row=node('div',null,{'data-provider-row':id}),info=node('div',null,{class:'provider-info'});
-  const entries=source.baseUrl?source.models:catalog.filter(model=>model.provider===id);
-  const type=source.type==='oauth'?'账号登录':source.baseUrl?'自定义 API':'内置源密钥';
-  info.append(node('strong',id),node('p',type+' · '+(source.credential?.configured?'凭据已配置':'未配置凭据'),{'data-provider-summary':''}));
-  if(source.baseUrl)info.append(node('p',source.baseUrl,{class:'provider-address'}));
-  const panel=node('details',null,{'data-provider-model-panel':id}),area=node('div',null,{'data-provider-discovery':id});
-  const summary=node('summary',`查看模型（${entries.length}）`);panel.append(summary,area);
-  panel.addEventListener('toggle',()=>{
-   if(!panel.open||panel.querySelector(':scope > .provider-model-browser'))return;
-   summary.after(modelBrowser(entries,source.baseUrl?'已配置':'内置目录',{'data-provider-model-list':id}));
-   if(source.discovery?.status&&source.discovery.status!=='none'&&!area.childNodes.length)showDiscovery(source,area);
-  });
+  panel.addEventListener('toggle',expand);
+  if(view?.open){panel.open=true;expand();}
   const edit=button(source.baseUrl?'编辑':source.type==='oauth'?'重新登录':'更新密钥',{'data-provider-edit':id});
   if(source.baseUrl)setActionButton(edit,'edit',{label:'编辑 API 源 '+id,text:''});
   edit.onclick=()=>{
@@ -359,18 +448,12 @@ export function mountProviderSettings({invoke,providers=document.getElementById(
   remove.onclick=()=>requestRemoval(source,remove,row);
   const bar=actions(edit);bar.className='settings-actions provider-row-actions';
   if(source.baseUrl){
-   const discover=button('发现已保存源的模型',{'data-provider-discover':id});bar.append(discover);
-   discover.onclick=()=>run(async()=>{
-    ensureCurrent(source);
-    if(!panel.isConnected)throw Error('连接已刷新，请重新查询。');
-    panel.open=true;area.replaceChildren(node('p','正在查询已保存的 '+id+'…'));
-    const previous=source.discovery;
-    let result;
-    try{result=await call('settings.providers.discover',{provider:id,expectedRevision:source.revision});}
-    catch(error){result={status:'failed',error:{message:error.message}};}
-    source.discovery=result.status!=='succeeded'&&previous?.models?.length?{...previous,status:'stale',error:result.error}:result;
-    showDiscovery(source,area);
-   });
+   const discover=button('刷新模型',{'data-provider-refresh-source':id,'aria-label':'刷新 '+id+' 的模型'});bar.append(discover);
+   discover.onclick=()=>{
+    if(busy||refreshFlight||defaults.saving)return;
+    panel.open=true;
+    return refreshCatalog({scope:'source',provider:id});
+   };
   }
   bar.append(remove);row.append(info,bar,panel);return row;
  }
@@ -381,32 +464,64 @@ export function mountProviderSettings({invoke,providers=document.getElementById(
   if(empty!==wasEmpty&&(!nativeKey.value&&!native.value))nativeSection.open=empty;
   wasEmpty=empty;
   if(pendingRemoval)closeRemoval(false);
-  list.replaceChildren(...sources.map(source=>sourceRow(source,value.models??[])));
+  const views=new Map();
+  function capture(panel){
+   const search=panel.querySelector('input');
+   return {open:panel.open,query:search?.value,scroll:panel.querySelector('ul')?.scrollTop,
+    selection:search&&search===document.activeElement?[search.selectionStart,search.selectionEnd]:null};
+  }
+  for(const panel of list.querySelectorAll('[data-provider-model-panel]')){
+   const blocked=panel.querySelector('[data-provider-blocked]');
+   views.set(panel.dataset.providerModelPanel,{...capture(panel),blocked:blocked&&capture(blocked)});
+  }
+  list.replaceChildren(...sources.map(source=>sourceRow(source,value.models??[],views.get(source.provider))));
+  function restore(panel,view){
+   if(!panel?.open||!view?.open)return;
+   if(view.scroll)panel.querySelector('ul').scrollTop=view.scroll;
+   if(view.selection){const search=panel.querySelector('input');search.focus({preventScroll:true});search.setSelectionRange(...view.selection);}
+  }
+  for(const panel of list.querySelectorAll('[data-provider-model-panel]')){
+   const view=views.get(panel.dataset.providerModelPanel);
+   restore(panel,view);restore(panel.querySelector('[data-provider-blocked]'),view?.blocked);
+  }
   syncEditor();
  }
- function refreshCatalog(online=false,duringAction=false){
+ function refreshCatalog(request=null,duringAction=false){
   if(refreshFlight)return refreshFlight;
   if((busy&&!duringAction)||defaults.saving)return;
   const loginAtStart=login;
   refreshButton.disabled=true;
-  refreshFlight=call(online?'settings.providers.refresh':'settings.providers.status').then(value=>{
+  for(const control of list.querySelectorAll('[data-provider-refresh-source]'))control.disabled=true;
+  if(request)message.textContent=request.provider?`正在刷新 ${request.provider}…`:'正在刷新自动源与内置目录…';
+  refreshFlight=(request?call('settings.providers.refresh',request):call('settings.providers.status')).then(value=>{
    defaults.acceptCatalog(value);renderSources(value);
    if(value.login&&loginAtStart===login&&(!login||login.id!==value.login.id||login.state==='running'))renderLogin(value.login);
-   const failed=value.officialCatalog?.filter(row=>!row.updated).map(row=>row.provider)??[];
-   if(failed.length){
-    const warning=failed.join('、')+' 官方目录暂未更新，已保留本机目录。';
-    message.textContent=warning;models.querySelector('[data-model-catalog-status]').textContent+=' '+warning;
-   }else if(online)message.textContent='目录已刷新。';
+   if(request?.scope==='all'||value.nativeRefreshError){
+    nativeWarning.textContent=value.nativeRefreshError||'';defaults.setNativeWarning(nativeWarning.textContent);
+   }
+   if(request)message.textContent='刷新完成，请查看各源的更新状态。';
   }).catch(error=>{defaults.catalogFailure(error);message.textContent='目录读取失败，草稿保留。'+error.message;})
-   .finally(()=>{refreshFlight=null;refreshButton.disabled=busy;defaults.setRefresh(null);});
+   // Admin candidates must be read after publication, never in parallel with online refresh.
+   .then(defaults.refreshAdmin).finally(()=>{
+    refreshFlight=null;refreshButton.disabled=busy;defaults.setRefresh(null);
+    for(const control of list.querySelectorAll('[data-provider-refresh-source]'))control.disabled=busy;
+   });
   defaults.setRefresh(refreshFlight);return refreshFlight;
  }
- function refresh(duringAction=false){return Promise.all([refreshCatalog(false,duringAction),defaults.refreshAdmin()]);}
- function refreshProviders(online=false){if(!busy)return Promise.all([loadInventories(),refreshCatalog(online),defaults.refreshAdmin()]);}
- refreshButton.onclick=()=>refreshProviders(true);
+ function refresh(duringAction=false){return refreshCatalog(null,duringAction);}
+ function refreshProviders(request){if(!busy)return Promise.all([loadInventories(),refreshCatalog(request)]);}
+ refreshButton.onclick=()=>refreshProviders({scope:'all'});
+ // Events can arrive inside a save or after a status read captured its snapshot.
+ // Coalesce those notifications into one fresh local read when writers settle.
+ function handleCatalogChanged(){
+  return pendingChange??=(async()=>{
+   do{await Promise.all([refreshFlight,actionFlight,defaults.waitForSave()]);}while(refreshFlight||busy||defaults.saving);
+   pendingChange=null;return refresh();
+  })();
+ }
  function dirtySection(){
   if(busy||changed()||drafts.size||nativeKey.value||login?.state==='running')return 'settings-provider';
   return defaults.dirty()?'settings-models':null;
  }
- return {refresh:()=>refresh(),refreshProviders:()=>refreshProviders(),dirtySection};
+ return {refresh:()=>refresh(),refreshProviders:()=>refreshProviders(),handleCatalogChanged,dirtySection};
 }

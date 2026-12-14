@@ -85,6 +85,104 @@ test('rotation refresh never replaces a concurrently queued desired selector',as
   assert.deepEqual(result.desired,{selector:'p/b',effort:'high',refreshProvider:true},'pending selector B is preserved, only gaining the refresh');
 });
 
+function online(){
+  const s=session();s.phase='idle';s.threadId='same-thread';s.model='old/current';
+  s.acceptActivity({ownerId:s.viewOwnerId,ownerGeneration:'generation',sessionId:s.threadId,activityRevision:1,known:true,busy:false});
+  return s;
+}
+
+test('rotated dynamic model is gated until the new identity lists that exact selector',async()=>{
+  const s=online(),calls=[];
+  s.request=async(method,params)=>{calls.push(method);return {effective:{model:params.selector}};};
+  assert.equal((await s.refreshProviderSource('old',{awaitCatalog:new Set(['current'])})).state,'pending');
+  await assert.rejects(s.prompt('blocked',{job:{id:'not-sent'}}),{code:'PI_NO_MODEL'});
+  assert.equal((await s.refreshProviderSource('old',{resumeCatalog:new Set(['other'])})).state,'unchanged');
+  assert.deepEqual(calls,[]);
+  assert.equal((await s.refreshProviderSource('old',{resumeCatalog:new Set(['current'])})).state,'applied');
+  assert.deepEqual(calls,['model']);assert.equal(s.threadId,'same-thread');assert.equal(s.awaitingCatalog,false);
+});
+
+test('an explicit selection synchronizes a registered private catalog before native resolution on the same thread',async()=>{
+  const s=online(),events=[];
+  s.registeredOwnerLaunch={synchronizeConfiguration:async()=>{events.push('sync');}};
+  s.write=message=>{
+    events.push([message.method,message.params]);
+    queueMicrotask(()=>s.receiveFrame({id:message.id,result:{effective:{model:'added/new'}}}));
+  };
+  assert.equal((await s.applyDefaultModel('added/new')).state,'applied');
+  assert.deepEqual(events,['sync',['model',{selector:'added/new',refreshProvider:true}]]);
+  assert.equal(s.threadId,'same-thread');assert.equal(s.model,'added/new');
+  s.registeredOwnerLaunch.synchronizeConfiguration=async()=>{throw Object.assign(Error('source conflict'),{code:'PI_CONFIGURATION_CONFLICT'});};
+  await assert.rejects(s.applyDefaultModel('added/another'),{code:'PI_CONFIGURATION_CONFLICT'});
+  assert.equal(events.length,2);assert.equal(s.model,'added/new');
+});
+
+for(const stage of ['pending','queued'])test(`old and new source saves preserve the ${stage} cross-provider choice and submission identity`,async()=>{
+  const s=online(),calls=[],gate=s.beginAdmission();s.busy=stage==='pending';
+  s.request=async(method,params)=>{calls.push([method,params]);return {effective:{model:params.selector}};};
+  const change=s.applyDefaultModel({selector:'next/discovered',effort:'high',intentRevision:3,operationId:'choice',beforeSubmit:identity=>calls.push(identity)});
+  const unrelated=await s.refreshProviderSource('other');assert.equal(unrelated.state,'unchanged');
+  for(const provider of ['old','next']){
+    const update=await s.refreshProviderSource(provider);
+    assert.equal(update.state,'pending');assert.equal(update.desired.selector,'next/discovered');
+  }
+  assert.deepEqual(calls,[]);s.busy=false;gate.end();
+  if(stage==='pending'){assert.equal((await change).state,'pending');await s.applyPendingModel();}
+  else assert.equal((await change).state,'applied');
+  assert.deepEqual(calls,[{intentRevision:3,operationId:'choice'},['model',{selector:'next/discovered',effort:'high',refreshProvider:true}]]);
+  assert.equal(s.model,'next/discovered');assert.equal(s.threadId,'same-thread');
+});
+
+test('rotation during native submission refreshes only the submitted provider, without replaying intent admission',async()=>{
+  const s=online(),calls=[];let release,entered,admissions=0;
+  const enteredRPC=new Promise(resolve=>{entered=resolve;}),hold=new Promise(resolve=>{release=resolve;});
+  s.request=async(_method,params)=>{calls.push(params.selector);entered();await hold;return {effective:{model:params.selector}};};
+  const change=s.applyDefaultModel({selector:'next/model',beforeSubmit:()=>admissions++});await enteredRPC;
+  for(const provider of ['old','next','next'])assert.equal((await s.refreshProviderSource(provider)).state,'pending');
+  release();assert.equal((await change).state,'applied');assert.equal(admissions,1);
+  assert.deepEqual(calls,['next/model','next/model']);assert.equal(s.model,'next/model');
+});
+
+test('a newer queued choice supersedes an in-flight refresh, not the original receipt',async()=>{
+  const s=online(),sent=[];let entered,release;
+  const submitted=new Promise(resolve=>{entered=resolve;}),hold=new Promise(resolve=>{release=resolve;});
+  s.request=async(_method,{selector})=>{sent.push(selector);entered();await hold;return {effective:{model:selector}};};
+  const first=s.applyDefaultModel('next/first');await submitted;
+  await s.refreshProviderSource('next');const second=s.applyDefaultModel('third/final');
+  await s.refreshProviderSource('old');release();
+  assert.equal((await first).state,'applied');assert.equal((await second).state,'applied');
+  assert.deepEqual(sent,['next/first','third/final']);assert.equal(s.model,'third/final');
+});
+
+test('an invalidated submission with an unknown outcome is not replayed',async()=>{
+  const s=online(),calls=[];
+  s.request=async(_method,params)=>{
+    calls.push(params.selector);
+    await s.refreshProviderSource('next');
+    throw Object.assign(Error('unconfirmed'),{code:'PI_REQUEST_TIMEOUT'});
+  };
+  await assert.rejects(s.applyDefaultModel({selector:'next/chosen',operationId:'original',intentRevision:5}),{code:'PI_REQUEST_TIMEOUT',operationId:'original',intentRevision:5});
+  assert.deepEqual(calls,['next/chosen']);assert.equal(s.model,'old/current');
+  assert.equal(s.cancelModelIntent({intentRevision:5,operationId:'original'}).state,'unknown');
+});
+
+test('source changes cannot defeat cancellation while a target choice waits for admission',async()=>{
+  const s=online(),gate=s.beginAdmission(),identity={operationId:'queued',intentRevision:9},calls=[];
+  s.request=async(_method,params)=>calls.push(params.selector);
+  const change=s.applyDefaultModel({selector:'next/chosen',...identity});
+  await s.refreshProviderSource('next');
+  assert.equal(s.cancelModelIntent(identity).cancelled,true);gate.end();
+  assert.equal((await change).state,'cancelled');assert.deepEqual(calls,[]);
+  assert.equal(s.model,'old/current');
+});
+
+test('a native fallback is never acknowledged as an explicit selection',async()=>{
+  const s=online(),changes=[];s.on('model-changed',value=>changes.push(value));
+  s.request=async()=>({model:'next/chosen',effective:{model:'native/fallback'}});
+  await assert.rejects(s.applyDefaultModel('next/chosen'),{code:'PI_MODEL_CHANGE_FAILED'});
+  assert.equal(s.model,'native/fallback');assert.equal(s.threadId,'same-thread');assert.deepEqual(changes,[]);
+});
+
 test('an acknowledged clear invalidates a queued-but-not-submitted configuration change',async()=>{
   const s=session();
   s.phase='idle';s.threadId='admission-session';s.acceptActivity({ownerId:s.viewOwnerId,ownerGeneration:'admission-generation',sessionId:s.threadId,activityRevision:1,known:true,busy:false});

@@ -62,8 +62,9 @@ const invoke=async(op,p={})=>{
   log.push({op,args:structuredClone(p),seq:log.length});
   if(op==='admin.status')return {ok:true,value:{model:null,effort:null,configRevision:0,busy:false,models:structuredClone(state.catalog)}};
   if(['settings.providers.status','settings.providers.refresh'].includes(op)){
+    if(op==='settings.providers.refresh'&&state.online){await Promise.resolve();Object.assign(state,state.online);state.online=null;}
     if(window.__ps.armed)await window.__ps.armed;
-    return {ok:true,value:{sources:structuredClone(state.sources),models:structuredClone(state.catalog),defaults:structuredClone(state.defaults),defaultsVersion:state.version,modelSync:state.sync??{applied:0,pending:0,failed:[]},login:structuredClone(state.login??null)}};
+    return {ok:true,value:{sources:structuredClone(state.sources),models:structuredClone(state.catalog),defaults:structuredClone(state.defaults),defaultsVersion:state.version,modelSync:state.sync??{applied:0,pending:0,failed:[]},login:structuredClone(state.login??null),nativeRefreshError:op==='settings.providers.refresh'?state.nativeError:undefined}};
   }
   if(op==='settings.models.save'){
     if(p.expectedVersion!==state.version)return {ok:false,error:{code:'SETTINGS_CONFLICT',message:'其他窗口已保存'}};
@@ -72,7 +73,15 @@ const invoke=async(op,p={})=>{
     return {ok:true,value:{saved:true,defaultsVersion:state.version,modelSync:{applied:0,pending:0,failed:[],sessions:[]}}};
   }
   if(op==='settings.providers.discover')return {ok:true,value:state.discovery??{status:'succeeded',models:[{id:'service-only-model'}],fetchedAt:'2026-01-01T00:00:00.000Z'}};
-  if(op==='settings.providers.save')return {ok:false,error:{message:'synthetic write failure'}};
+  if(op==='settings.providers.save'){
+    if(!state.saveSources)return {ok:false,error:{message:'synthetic write failure'}};
+    const previous=state.sources.find(row=>row.provider===p.provider);
+    if(previous?.revision!==p.expectedRevision)throw Error('synthetic source revision conflict');
+    const {credential,operation,expectedRevision,...data}=p;
+    const source={...previous,...structuredClone(data),type:'api',revision:(expectedRevision??0)+1,credential:{configured:true},discovery:previous?.discovery??{status:'none'}};
+    state.sources=[...state.sources.filter(row=>row.provider!==p.provider),source];
+    return {ok:true,value:{source:structuredClone(source),saved:true,revision:source.revision}};
+  }
   if(op==='settings.providers.nativeKeyProviders')return {ok:true,value:[{id:'first',name:'First'},{id:'second',name:'Second'}]};
   if(op==='settings.login.providers')return {ok:true,value:[{id:'account',name:'Account'}]};
   if(op==='settings.login.start'){
@@ -332,20 +341,86 @@ try{
   await page.select('[data-default-role="frontdesk"]','alpha/m-one');await page.$eval('[data-default-role="frontdesk"]',select=>select.dispatchEvent(new Event('change',{bubbles:true})));
   await page.evaluate(()=>window.__ps.mounts.at(-1).api.refresh());assert.equal((await dom()).selects.frontdesk.value,'alpha/m-one');assert.deepEqual(await thinkingValues(),['','off','low'],'refresh preserves dirty model and matching native thinking capabilities');
   await shot('model-bound-thinking-refresh');
-  await freshMount({catalog:ALPHA,defaults:{frontdesk:'',orchestrator:'',worker:''},sources:[{...SOURCES_ALPHA[0],models:[{id:'configured-only-model'}]}]});await clickRefresh();await quiet();
-  await page.click('[data-provider-discover="alpha"]');
-  await page.waitForSelector('[data-discovery-models="alpha"] li');await page.waitForSelector('[data-provider-model-list="alpha"] li');
-  assert.deepEqual(await page.$$eval('[data-provider-model-list="alpha"] li',rows=>rows.map(row=>row.textContent)),['configured-only-model']);
-  assert.deepEqual(await page.$$eval('[data-discovery-models="alpha"] li',rows=>rows.map(row=>row.textContent)),['service-only-model']);
-  await page.click('[data-provider-model-panel="alpha"] summary');await page.click('[data-provider-model-panel="alpha"] summary');
-  await page.type('[data-provider-model-panel="alpha"] > .provider-model-browser input','no-match');
-  assert.equal(await page.$$eval('[data-provider-model-list="alpha"] li',rows=>rows.length),0);assert.equal(await page.$$eval('[data-discovery-models="alpha"] li',rows=>rows.length),1);
-  report.scenes.push({name:'discovery-before-first-model-expansion',configuredAndDiscoveredRemainSeparate:true});
-  await setState({discovery:{status:'failed',models:[],error:{code:'OFFLINE'}}});
-  await page.click('[data-provider-discover="alpha"]');
-  await page.waitForFunction(()=>document.querySelector('[data-discovery-box="alpha"]')?.textContent.includes('上次'));
-  assert.equal(await page.$eval('[data-discovery-models="alpha"] li',item=>item.textContent),'service-only-model');
-  assert.equal(await page.$('[data-discovery-add="alpha"]'),null);
+  const liveSource={...SOURCES_ALPHA[0],api:'openai-responses',displayName:'Source Alpha',models:[{id:'manual',name:'Saved',images:false,reasoning:true,contextWindow:65536,metadataSource:'configured'}],pinned:['manual'],hidden:['prior']};
+  const discovered={...liveSource,discovery:{status:'succeeded',fetchedAt:'2026-01-01T12:00:00.000Z',models:[{id:'manual',images:true},{id:'service',name:'Service name'},{id:'embed',nonChat:true}],added:['service'],removed:['gone']}};
+  const published=[...ALPHA,{...entry('alpha/service','alpha','service'),catalogSource:'discovered'}];
+  const changeCatalog=()=>page.evaluate(()=>window.__ps.mounts.at(-1).api.handleCatalogChanged());
+  const valueOf=selector=>page.$eval(selector,el=>el.value);
+  const apiForm='[data-provider-api-form] ',mode=apiForm+'[name="discoveryMode"]',display=apiForm+'[name="displayName"]',lines=apiForm+'textarea';
+  const saveApi=()=>page.click(apiForm+'button[type="submit"]');
+  const sourceWrites=async()=>(await dom()).calls.filter(call=>call.op==='settings.providers.save').map(call=>call.args);
+  await freshMount({catalog:ALPHA,defaults:{},sources:[liveSource],saveSources:true});await changeCatalog();
+  await page.click('[data-provider-api-section] summary');
+  assert.equal(await valueOf(mode),'auto','creating a source starts with automatic discovery');
+  await page.type(apiForm+'[name="provider"]','new-source');await page.type(display,'New source');
+  await page.type(apiForm+'[name="baseUrl"]','https://new.invalid/v1');await page.type(apiForm+'[name="key"]','synthetic-only');
+  await page.select(mode,'manual');await saveApi();assert.equal((await sourceWrites()).length,0);
+  await page.select(mode,'auto');await saveApi();await page.waitForSelector('[data-provider-row="new-source"]');
+  assert.deepEqual((await sourceWrites())[0],{operation:'create',provider:'new-source',displayName:'New source',discoveryMode:'auto',pinned:[],hidden:[],baseUrl:'https://new.invalid/v1',api:'openai-completions',models:[],credential:{action:'replace',value:'synthetic-only'}});
+  assert.equal(await valueOf(mode),'auto');
+  await page.click('[data-provider-edit="alpha"]');assert.equal(await valueOf(mode),'manual');
+  assert.equal(await valueOf(display),'Source Alpha');await page.focus(display);await page.keyboard.press('End');await page.type(display,' edited');await page.select(mode,'auto');
+  await page.click('[data-provider-edit="new-source"]');await page.click('[data-provider-edit="alpha"]');
+  assert.equal(await valueOf(mode),'auto');assert.equal(await valueOf(display),'Source Alpha edited');
+  await page.select('[data-default-role="worker"]','alpha/m-one');await page.select('[data-admin-default-model]','alpha/m-two');
+  await setState({online:{sources:[discovered],catalog:published}});
+  const single='[data-provider-refresh-source="alpha"]',panel='[data-provider-model-panel="alpha"]',list=panel+' [data-provider-model-list]';
+  await page.click(single);await page.waitForSelector(list+' [data-provider-pin="service"]');
+  await page.waitForSelector('[data-admin-default-model] option[value="alpha/service"]');
+  assert.deepEqual((await dom()).calls.filter(c=>c.op==='settings.providers.refresh').at(-1).args,{scope:'source',provider:'alpha'});
+  assert.deepEqual(await page.$$eval(list+' [data-provider-model-id]',nodes=>nodes.map(el=>el.textContent)),['manual','service','embed']);
+  assert.equal(await page.$(panel+' [data-provider-manual]'),null);
+  assert.match(await page.$eval('[data-provider-discovery="alpha"]',el=>el.textContent),/2026.*新增 1.*移出 1/);
+  assert.equal(await page.$('[data-discovery-add]'),null);
+  await page.type(panel+' input[type="search"]','Service name');
+  assert.deepEqual(await page.$$eval(list+' [data-provider-model-id]',nodes=>nodes.map(el=>el.textContent)),['service']);
+  await page.click('[data-provider-pin="service"]');assert.equal((await sourceWrites()).length,1,'preference cannot overwrite same-source draft');
+  await page.focus(panel+' input[type="search"]');
+  await setState({sources:[{...discovered,discovery:{...discovered.discovery,status:'stale',error:{code:'OFFLINE'}}}]});await changeCatalog();
+  assert.match(await page.$eval('[data-provider-discovery="alpha"]',el=>el.textContent),/上次.*OFFLINE/);
+  assert.equal(await valueOf(panel+' input[type="search"]'),'Service name');
+  assert.equal(await page.$eval(panel+' input[type="search"]',el=>el===document.activeElement),true);
+  assert.equal(await valueOf(display),'Source Alpha edited');assert.equal(await valueOf(mode),'auto');
+  assert.equal(await valueOf('[data-admin-default-model]'),'alpha/m-two');assert.equal((await dom()).selects.worker.value,'alpha/m-one');
+  assert.ok((await dom()).selects.worker.labels.some(label=>label.includes('服务发现')));
+  await saveApi();await page.waitForFunction(()=>!document.querySelector('[data-provider-api-section]').open);
+  const manual=[{id:'manual',name:'Saved',images:false,reasoning:true,contextWindow:65536}];
+  const update={operation:'update',provider:'alpha',api:'openai-responses',baseUrl:liveSource.baseUrl,displayName:'Source Alpha edited',discoveryMode:'auto',credential:{action:'keep'},models:manual,pinned:['manual'],hidden:['prior']};
+  assert.deepEqual((await sourceWrites()).at(-1),{...update,expectedRevision:1});
+  await page.click('[data-provider-pin="service"]');await page.waitForFunction(()=>document.querySelector('[data-provider-pin="service"]')?.textContent==='取消置顶');
+  const preference={operation:'preferences',provider:'alpha'};
+  assert.deepEqual((await sourceWrites()).at(-1),{...preference,expectedRevision:2,pinned:['manual','service']});
+  const blocked=panel+' [data-provider-blocked]';
+  await page.click('[data-provider-hide="service"]');await page.waitForFunction(()=>!document.querySelector('[data-provider-hide="service"]'));
+  assert.deepEqual((await sourceWrites()).at(-1),{...preference,expectedRevision:3,hidden:['prior','service']});
+  await changeCatalog();assert.equal(await page.$(list+' li'),null);
+  await page.click(blocked+' summary');await page.waitForSelector(blocked+' [data-provider-hide="service"]');
+  assert.deepEqual(await page.$$eval(blocked+' [data-provider-model-id]',nodes=>nodes.map(el=>el.textContent)),['prior','service']);
+  await page.type(blocked+' input','Service');await changeCatalog();
+  assert.equal(await valueOf(blocked+' input'),'Service');assert.equal(await valueOf(panel+' input'),'Service name');
+  await page.click(blocked+' [data-provider-hide="service"]');await page.waitForSelector(list+' [data-provider-hide="service"]');
+  assert.deepEqual((await sourceWrites()).at(-1),{...preference,expectedRevision:4,hidden:['prior']});
+  await page.click('[data-provider-pin="service"]');await page.waitForFunction(()=>document.querySelector('[data-provider-pin="service"]')?.textContent==='置顶');
+  assert.deepEqual((await sourceWrites()).at(-1),{...preference,expectedRevision:5,pinned:['manual']});
+  await page.click('[data-provider-edit="alpha"]');assert.equal(await valueOf(lines),'manual [thinking] [no-image] [context=65536]');
+  await page.$eval(lines,el=>{el.value='';el.dispatchEvent(new Event('input'));});await page.select(mode,'manual');await saveApi();
+  await page.waitForFunction(()=>!document.querySelector('[data-provider-api-section]').open);
+  assert.deepEqual((await sourceWrites()).at(-1).models,[],'manual-refresh source can rely on previously discovered models');
+  await setState({nativeError:'内置源刷新失败，已保留本地目录。'});await page.click('[data-provider-refresh]');
+  await page.waitForFunction(()=>document.querySelector('[data-model-native-warning]').textContent.includes('刷新失败'));
+  assert.deepEqual((await dom()).calls.filter(c=>c.op==='settings.providers.refresh').at(-1).args,{scope:'all'});
+  await changeCatalog();assert.match(await page.$eval('[data-provider-native-warning]',el=>el.textContent),/刷新失败/);
+  await setState({nativeError:null,saveSources:false});await holdStatus();await clickRefresh();
+  const beforeEvents=counts(await dom()).status;
+  await page.evaluate(()=>{
+    const api=window.__ps.mounts.at(-1).api;
+    window.__ps.eventsDone=Promise.all([api.handleCatalogChanged(),api.handleCatalogChanged()]);
+  });
+  await resolveStatus();await page.evaluate(()=>window.__ps.eventsDone);
+  assert.equal(counts(await dom()).status,beforeEvents+1,'notifications mid-refresh coalesce into a fresh local read');
+  assert.equal(await valueOf('[data-admin-default-model]'),'alpha/m-two');assert.equal((await dom()).selects.worker.value,'alpha/m-one');
+  await page.waitForFunction(()=>!document.querySelector('[data-provider-native-warning]').textContent);
+  report.scenes.push({name:'dynamic-discovery-drafts-block-and-restore'});
   const dirty=()=>page.evaluate(()=>window.__ps.mounts.at(-1).api.dirtySection());
   const refresh=()=>page.evaluate(()=>window.__ps.mounts.at(-1).api.refresh());
   const sources=[...SOURCES_ALPHA,...SOURCES_BETA].map(source=>({...source,models:[{id:'one'}]}));
@@ -358,6 +433,11 @@ try{
   assert.equal((await dom()).selects.frontdesk.value,'beta/b-one');assert.equal((await dom()).saveDisabled,true);
   await page.click('[data-default-discard]');assert.equal((await dom()).selects.frontdesk.value,'alpha/m-two');assert.equal(await dirty(),null);
   await page.click('[data-provider-edit="alpha"]');
+  const editorAction=()=>page.$eval('[data-provider-cancel-edit]',node=>node.textContent);
+  assert.equal(await editorAction(),'关闭');
+  await page.click('[data-provider-cancel-edit]');
+  assert.equal(await page.$eval('[data-provider-api-form]',node=>node.closest('details').open),false);
+  await page.click('[data-provider-edit="alpha"]');
   const api='[data-provider-api-form] ',url=api+'[name="baseUrl"]',key=api+'[name="key"]',consent=api+'[name="confirmNewOrigin"]';
   const changeUrl=value=>page.$eval(url,(el,value)=>{el.value=value;el.dispatchEvent(new Event('input',{bubbles:true}));},value);
   await changeUrl('https://other.invalid/v1');await page.click(consent);
@@ -369,6 +449,7 @@ try{
   await page.click('[data-provider-edit="alpha"]');await page.click(api+'button[type="submit"]');
   await page.waitForFunction(()=>document.body.textContent.includes('synthetic write failure'));
   assert.equal(await page.$eval(key,el=>el.value),'synthetic-input');assert.equal(await dirty(),'settings-provider');
+  assert.equal(await editorAction(),'放弃当前草稿');
   await page.click('[data-provider-cancel-edit]');assert.equal(await dirty(),null);
   await page.click('[data-provider-remove="alpha"]');await setState({sources:[{...sources[0],revision:2}]});await refresh();
   assert.equal(await page.$('[data-provider-confirm-remove]'),null);

@@ -83,8 +83,9 @@ const SAFE_MODEL_CHANGE_CODES=['PI_NO_MODEL','PI_BUSY','PI_PROVIDER_CONFLICT','P
 export class Controller extends EventEmitter {
   static async open({storage,offline=false,localOnly=false,projectId=null,runtimeRoot,contentRoot,workspaceIO,filesystem,sessionFactory,ownerLaunchFactory=null,readProjectText,frontdeskDocuments,beforeAccept,afterAdoption,withAdoption=(_work,run)=>run(),isolateProcesses=false,checkpoint=async()=>{},piSource=null,piRuntime=null,piAuth=null,processBudget,taskPermissions=null,resolveRegisteredProject=null,resolveProjectRoot=null,privilegeBroker=null,modelIntents=null,serviceFaultGate=null,onServiceFault=null}={}){
     const store=await Workspace.open(runtimeRoot,contentRoot,{recoverStale:true,checkpoint,storage,projectId,offline,workspaceIO,filesystem});
-    const controller=new Controller(store,{projectId,sessionFactory,ownerLaunchFactory,readProjectText,frontdeskDocuments,beforeAccept,afterAdoption,withAdoption,isolateProcesses,checkpoint,piSource,piRuntime,piAuth,processBudget,taskPermissions,resolveRegisteredProject,resolveProjectRoot,privilegeBroker,modelIntents,serviceFaultGate,onServiceFault});
-    try{await controller.timeline.initialize();const s=store.state;s.jobs??=[];s.messages??=[];s.drafts??={};s.residents??={};s.providers??={};s.frontdeskRoutes??=[];s.recoveryEvents??=[];controller.coldQueued=new Set();controller.coldJobs=new Set(s.jobs.filter(j=>['queued','running'].includes(j.status)&&!neverAdmitted(j)).map(j=>j.id));controller.localOnly=localOnly;
+    try{
+      const controller=new Controller(store,{projectId,sessionFactory,ownerLaunchFactory,readProjectText,frontdeskDocuments,beforeAccept,afterAdoption,withAdoption,isolateProcesses,checkpoint,piSource,piRuntime,piAuth,processBudget,taskPermissions,resolveRegisteredProject,resolveProjectRoot,privilegeBroker,modelIntents,serviceFaultGate,onServiceFault});
+      await controller.timeline.initialize();const s=store.state;s.jobs??=[];s.messages??=[];s.drafts??={};s.residents??={};s.providers??={};s.frontdeskRoutes??=[];s.recoveryEvents??=[];controller.coldQueued=new Set();controller.coldJobs=new Set(s.jobs.filter(j=>['queued','running'].includes(j.status)&&!neverAdmitted(j)).map(j=>j.id));controller.localOnly=localOnly;
       if(!offline)await controller.debugProtocol.reconcile();
       if(!offline)for(const job of s.jobs)await controller.finalizeReadProtocolReceipts(job);
       if(localOnly){if(!offline)await controller.migrateLocalClosures();}else await controller.restore();return controller;
@@ -493,6 +494,25 @@ export class Controller extends EventEmitter {
     await reconcileReportRecovery(this);
     this.started=true;this.changed();this.kick();return this.snapshot();
   }
+  // An applied receipt belongs to a selection, not to every later owner of
+  // the thread. Check the live model inside Pi's shared admission gate for
+  // both prompt and recovery. A failed restoration remains repairable in
+  // place, but must never send input to a native fallback.
+  roleModelMatches(session){
+    const required=session.requiredRoleModel===undefined?session.seedModel:session.requiredRoleModel;
+    return !required||(session.effective??session).model===required;
+  }
+  async requireModelAdmission(target,session){
+    let intent;
+    if(this.modelIntents){
+      await this.modelIntents.flights.get(this.projectId+':'+target);
+      intent=await this.modelIntents.read(this.projectId,target);
+    }
+    const mismatch=intent?.preference?!targetModelMatches(session,intent):!this.roleModelMatches(session);
+    if(mismatch||['submitted','unknown','failed','saved','pending'].includes(intent?.state)){
+      throw Object.assign(Error('模型选择尚未确认生效，未发送本轮输入。'),{code:'MODEL_APPLY_UNKNOWN',definitiveNonDispatch:true});
+    }
+  }
   async applyModelDefaults(defaults){
     this.assertFrontdeskContextAdmission('frontdesk');
     const sync={applied:0,pending:0,failed:[],sessions:[]};
@@ -511,9 +531,10 @@ export class Controller extends EventEmitter {
         const entry=defaults?.[role]&&typeof defaults[role]==='object'?defaults[role]:{model:{mode:'native-default'},thinking:{mode:'native-default'}};
         const explicitModel=entry.model?.mode==='explicit'?entry.model.selector:null;
         const explicitThinking=entry.thinking?.mode==='explicit'?entry.thinking.level:null;
+        session.requiredRoleModel=explicitModel;
         const row={projectId:this.projectId,target,ownerId:session.viewOwnerId,sessionId:session.threadId??null};
         const targetIntent=this.modelIntents?await this.modelIntents.snapshot(this.projectId,target,session):null;
-        if(targetIntent?.override){sync.sessions.push({...row,state:'unchanged',override:targetIntent.override,effective:targetIntent.effective??session.effective??{model:session.model,effort:session.effort}});return;}
+        if(targetIntent?.override||session.queuedModelIntent?.operationId){sync.sessions.push({...row,state:'unchanged',override:targetIntent?.override,effective:targetIntent?.effective??session.effective??{model:session.model,effort:session.effort}});return;}
         if(!explicitModel&&explicitThinking==null){
           // Both native-default: cancel queued overrides, claim no native change.
           // A failure here is an explicit row like any other — it must never
@@ -566,11 +587,12 @@ export class Controller extends EventEmitter {
       // Failures without an intent (clear/read) persist until a new save
       // resets the map.
       const intent=failed?.session===session?failed.intent:null;
-      const recovered=session.modelError==null&&!session.pendingModel&&intent!=null&&session.model===intent.selector&&(intent.effort==null||session.effort===intent.effort);
+      const actual=session.effective??session;
+      const recovered=session.modelError==null&&!session.pendingModel&&intent!=null&&actual.model===intent.selector&&(intent.effort==null||actual.effort===intent.effort);
       let state;
       if(failed?.session===session&&!recovered)state='failed';
       else if(session.modelError)state='failed';
-      else if(session.pendingModel)state='pending';
+      else if(session.pendingModel||session.queuedModelIntent||session.modelSubmission)state='pending';
       else if(session.desiredModel!=null)state=session.model===session.desiredModel?'applied':'failed';
       else state='unchanged';
       if(state==='applied')sync.applied++;
@@ -590,18 +612,19 @@ export class Controller extends EventEmitter {
   // Credential/source rotation: each online session of the provider re-applies
   // its own (possibly still pending) desired selector at its safe idle
   // boundary. Persistence already succeeded; these rows never fail the save.
-  async applyProviderUpdate(provider){
+  async applyProviderUpdate(provider,{awaitCatalog,resumeCatalog}={}){
     const application={applied:0,pending:0,failed:[],sessions:[]};
     if(this.stopping||!provider)return application;
     await Promise.all([...this.sessions].map(async([target,session])=>{
       if(session.closed)return;
+      if(resumeCatalog&&(!session.awaitingCatalog||!session.model?.startsWith(provider+'/')||!resumeCatalog.has(session.model.slice(provider.length+1))))return;
       if(!['frontdesk','orchestrator'].includes(target)){
         const work=this.store.state.works.find(work=>work.id===target);
         if(!work||work.readOnly||['closing','ended'].includes(work.status))return;
       }
       const row={projectId:this.projectId,target,ownerId:session.viewOwnerId,sessionId:session.threadId??null};
       try{
-        const result=await session.refreshProviderSource(provider);
+        const result=await session.refreshProviderSource(provider,{awaitCatalog,resumeCatalog});
         if(result.state==='applied')application.applied++;
         else if(result.state==='pending')application.pending++;
         application.sessions.push({...row,state:result.state,...(result.desired?{desired:{model:result.desired.selector,...(result.desired.effort?{effort:result.desired.effort}:{})}}:{}),effective:session.effective??{model:session.model,effort:session.effort}});
@@ -612,7 +635,7 @@ export class Controller extends EventEmitter {
       }
     }));
     if(application.sessions.some(row=>row.target==='orchestrator'&&row.state==='applied'))await this.reactivateModelUnavailableDebug(provider);
-    this.changed();
+    if(!resumeCatalog||application.sessions.length)this.changed();
     return application;
   }
   pauseState(w,reason,source=this.store.state.jobs.findLast(j=>j.target===w.id&&j.revision===w.revision)){w.status='paused';if(!this.store.state.todos.some(t=>t.workId===w.id&&t.kind==='recovery'&&t.status==='open'&&t.revision===w.revision))this.store.state.todos.push({id:randomUUID(),workId:w.id,revision:w.revision,...(source?{sourceJobId:source.id}:{}),kind:'recovery',status:'open',text:reason});}
@@ -2331,7 +2354,7 @@ export class Controller extends EventEmitter {
         // Admission gate only: the per-request projection and materials travel
         // through the prompt() runtime contract, never through this hook.
         if(role==='worker'){const w=this.store.find(target);if(active.revision!==w.revision||!(discussion?['paused','review','running'].includes(w.status):w.status==='running'))throw Error('stale Worker turn');}
-        if(this.modelIntents){await this.modelIntents.flights.get(this.projectId+':'+target);const intent=await this.modelIntents.read(this.projectId,target);if(['submitted','unknown','failed','saved','pending'].includes(intent.state))throw Object.assign(Error('模型选择尚未确认生效，未发送本轮输入。'),{code:'MODEL_APPLY_UNKNOWN'});}
+        await this.requireModelAdmission(target,session);
         return {};},
       onSpawn:async(pid,record,registration)=>{
         if(record){
@@ -2409,9 +2432,9 @@ export class Controller extends EventEmitter {
       // defaults inside start(), so this stays a no-op for them). A saved
       // native-default model with an explicit thinking level applies
       // effort-only against the session's own current model; a session without
-      // any model selection cannot take an effort-only change. Failures never
-      // fail the resume itself; they stay visible as failed modelSync rows
-      // with allowlisted codes, including a defaults read error.
+      // any model selection cannot take an effort-only change. Keep failed
+      // restores on their original thread for correction, and gate dispatch
+      // on the explicit choice rather than the native fallback.
       const targetIntent=this.modelIntents?await this.modelIntents.snapshot(this.projectId,target,session):null;
       if(typeof session.applyDefaultModel==='function'&&(targetIntent?.override||resumeId&&this.piSource?.roleDefaultsFor)){
         const recordFailure=(error,intent)=>{
@@ -2419,19 +2442,35 @@ export class Controller extends EventEmitter {
           this.modelDefaultFailures??=new Map();this.modelDefaultFailures.set(target,{session,failure,intent});
         };
         if(targetIntent?.override){
-          try{let intent=targetIntent;const uncertain=['submitted','unknown'].includes(intent.state);if(uncertain&&intent.ownerId!==session.viewOwnerId){const matches=targetModelMatches(session,intent);intent=await this.modelIntents.mark(this.projectId,target,intent,matches?'applied':'failed',{ownerId:session.viewOwnerId,recorded:session.effective??{model:session.model,effort:session.effort},error:matches?null:{code:'MODEL_RESUME_MISMATCH'}});}if(!uncertain&&(['saved','pending','failed'].includes(intent.state)||!targetModelMatches(session,intent))){const result=await this.modelIntents.apply(this.projectId,target,intent,session);if(['failed','unknown'].includes(result.state))recordFailure(Object.assign(new Error('target model intent not confirmed'),{code:result.error?.code}),intent.override);}}catch(error){recordFailure(error,targetIntent.override);}
+          const choice={selector:targetIntent.override.model,effort:targetIntent.override.effort};
+          try{
+            let intent=targetIntent;
+            const uncertain=['submitted','unknown'].includes(intent.state);
+            if(uncertain&&intent.ownerId!==session.viewOwnerId){
+              const matches=targetModelMatches(session,intent);
+              intent=await this.modelIntents.mark(this.projectId,target,intent,matches?'applied':'failed',{ownerId:session.viewOwnerId,recorded:session.effective??{model:session.model,effort:session.effort},error:matches?null:{code:'MODEL_RESUME_MISMATCH'}});
+            }else if(!uncertain&&(['saved','pending','failed'].includes(intent.state)||!targetModelMatches(session,intent))){
+              intent=await this.modelIntents.apply(this.projectId,target,intent,session);
+            }
+            if(['failed','unknown'].includes(intent.state)||intent.state==='applied'&&!targetModelMatches(session,intent))recordFailure(intent.error,choice);
+          }catch(error){recordFailure(error,choice);}
         }else{
         const saved=await this.piSource.roleDefaultsFor(role).catch(error=>{recordFailure(error,null);return null;});
-        const selector=saved?.selector??session.model;
+        if(saved&&session.requiredRoleModel===undefined)session.requiredRoleModel=saved.selector??null;
+        const selector=session.requiredRoleModel??session.model;
         const latestTarget=this.modelIntents?await this.modelIntents.snapshot(this.projectId,target,session):null;
         if(latestTarget?.override){if(!['submitted','unknown'].includes(latestTarget.state)&&!targetModelMatches(session,latestTarget))await this.modelIntents.apply(this.projectId,target,latestTarget,session);}
-        else if(saved&&(saved.selector!=null||saved.effort!=null)&&selector&&selector.includes('/')&&(selector!==session.model||saved.effort!=null&&saved.effort!==session.effort)){
-          try{await session.applyDefaultModel({selector,...(saved.effort!=null?{effort:saved.effort}:{})});}
-          catch(error){recordFailure(error,{selector,effort:saved.effort??null});}
+        else if(saved&&(saved.selector!=null||saved.effort!=null)&&selector&&selector.includes('/')&&(selector!==(session.effective??session).model||saved.effort!=null&&saved.effort!==session.effort)){
+          try{
+            const result=await session.applyDefaultModel({selector,...(saved.effort!=null?{effort:saved.effort}:{})});
+            if(result.state==='applied'&&(session.effective??session).model!==selector)recordFailure(null,{selector,effort:saved.effort??null});
+          }catch(error){recordFailure(error,{selector,effort:saved.effort??null});}
         }
         }
       }
-      if(this.modelIntents&&targetIntent?.operationId&&!targetIntent.override&&!this.modelDefaultFailures?.has(target))await this.modelIntents.mark(this.projectId,target,targetIntent,'applied',{ownerId:session.viewOwnerId,recorded:session.effective??{model:session.model,effort:session.effort},desired:null});
+      if(this.modelIntents&&targetIntent?.operationId&&!targetIntent.override&&!this.modelDefaultFailures?.has(target)&&!session.queuedModelIntent&&!session.pendingModel&&this.roleModelMatches(session)){
+        await this.modelIntents.mark(this.projectId,target,targetIntent,'applied',{ownerId:session.viewOwnerId,recorded:session.effective??{model:session.model,effort:session.effort},desired:null});
+      }
       if(this.modelIntents)await this.modelIntents.remember(this.projectId,target,session.effective??{model:session.model,effort:session.effort},()=>this.sessions.get(target)===session&&!session.closed&&!this.stopping);
       await this.store.mutate(()=>{
         if(role==='worker'){const work=this.store.find(target);work.threadId=session.threadId;work.toolsDigest=session.toolsDigest??toolsDigest;if(work.zeroActivity!==false)work.zeroActivity=!session.hasPrompted&&!(session.agentEnds?.length>0);}
@@ -3262,7 +3301,7 @@ export class Controller extends EventEmitter {
   debugModelUnavailable(error){
     if(error?.failureOrigin==='host'||error?.code==='PI_HOST_TOOL_FAILED')return false;
     const code=String(error?.code??'');
-    return error?.failureOrigin==='provider'||!!error?.providerFailureEvidence||error?.providerExit!=null||/^(?:ECONN|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN)/.test(code)||/^(?:PI|OMP|NATIVE)_(?:MODEL_|AUTH_|PROVIDER_|RATE_LIMIT|PROMPT_FAILED|REQUEST_TIMEOUT|PROCESS_EXIT|START_FAILED)/.test(code);
+    return code==='MODEL_APPLY_UNKNOWN'||error?.failureOrigin==='provider'||!!error?.providerFailureEvidence||error?.providerExit!=null||/^(?:ECONN|ETIMEDOUT|EPIPE|ENOTFOUND|EAI_AGAIN)/.test(code)||/^(?:PI|OMP|NATIVE)_(?:MODEL_|AUTH_|PROVIDER_|RATE_LIMIT|PROMPT_FAILED|REQUEST_TIMEOUT|PROCESS_EXIT|START_FAILED)/.test(code);
   }
   providerRuntimeDiagnostic(error){
     const code=String(error?.code??'');
@@ -4019,13 +4058,13 @@ export class Controller extends EventEmitter {
       workId:work.id,objectId:receipt.objectId,status:work.status,revision:receipt.revision,workRevision:work.revision,
       publicationNumber:publicationOrdinal(this.store.state,work.id,receipt.objectId,'result'),
       candidate:{
-        commit:current?.snapshot.candidateCommit??work.execution?.candidate?.commit??null,
+        commit:current.snapshot?.candidateCommit??work.execution?.candidate?.commit??null,
         jobId:receipt.snapshot?.candidate?.jobId??null,
         publishedAt:receipt.at,reportDigest:receipt.report?.digest??null,
-        targetRef:current?.snapshot.targetRef??work.execution?.targetRef??null,
+        targetRef:current.snapshot?.targetRef??work.execution?.targetRef??null,
         files:(receipt.snapshot?.files||[]).map(f=>({relPath:f.relPath,digest:f.digest??null,bytes:f.size??null,objectDigest:f.objectDigest??null})),
       },
-      baselineCommit:current?.snapshot.baselineCommit??null,
+      baselineCommit:current.snapshot?.baselineCommit??null,
       frozen:current?.snapshot?.source==='frozen',
       changeSetId:receipt.changeSetId??null,
       stale,files,reviewVersion:current?.version??null,

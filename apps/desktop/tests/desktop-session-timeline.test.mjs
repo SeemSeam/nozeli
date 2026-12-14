@@ -530,6 +530,11 @@ try {
   await page.click(visibleScope+' [data-task-page="latest"]');
   await page.waitForSelector(visibleScope+' [data-process-entry="live-scope-new-body"]');
   assert.match(await page.$eval(visibleScope,node=>node.textContent),/LIVE_SCOPE_BODY_NOT_HEADER/,'explicit latest changes actual process body, not just header');
+  const restart=await page.evaluate(async()=>{
+    const saved=await window.__scopeListeners['session.flush']();
+    return {saved:saved.ok,...await window.__nozeliUpdateState()};
+  });
+  assert(restart.saved&&restart.ready&&!restart.dirty&&!restart.blocked,'a settled read-only task page must report its saved state for restart');
   await page.evaluate(()=>{window.__retainedProcess=document.querySelector('#scope-workspace [data-task-process]');window.__scopeListeners['workspace.control']({type:'host',projectId:'project-consumer',viewId:'work-reader',kind:'task-process',readOnly:true,generation:1,viewState:{taskScope:{workId:'budget-work'},taskMode:'overview'}});});
   await page.waitForFunction(()=>document.querySelector('#scope-workspace .task-workspace-page:not([hidden])').textContent.includes('只读任务概览'));
   await page.evaluate(()=>window.__scopeListeners['workspace.control']({type:'host',projectId:'project-consumer',viewId:'work-reader',kind:'task-process',readOnly:true,generation:1,viewState:{taskScope:{workId:'foreign-task'},taskMode:'process'}}));

@@ -107,7 +107,7 @@
       "path": "vendor/pi-gui/packages/pi-sdk-driver/custom-provider-store.ts",
       "upstreamPath": "packages/pi-sdk-driver/src/custom-provider-store.ts",
       "upstreamSha256": "021dc9bec44c65fa4425b66b049be39f6ba8906c48147db339888d4f9e6a815a",
-      "sha256": "9eb5d3280568be5d802ed1afc1af65e166ccae0fe252a9c143b7ff843152d08d",
+      "sha256": "55a438846c76df04c6d92d052ffdb80af5230024b82f0ea55f9a5cd0fe1edc66",
       "modified": true
     },
     {
@@ -198,7 +198,7 @@
       "path": "vendor/pi-gui/packages/pi-sdk-driver/runtime-supervisor.ts",
       "upstreamPath": "packages/pi-sdk-driver/src/runtime-supervisor.ts",
       "upstreamSha256": "88a1e0af5d0346f0a2aec53487528b21a6a7680a0f53d8c68b13e40f1f96f231",
-      "sha256": "218ae7765032f006964d199fb788f50a2ad24ed5aea687aff5a62a05da1648b8",
+      "sha256": "82b194372598161ccaeca86f838cbd787f09b55f80c6b0d72a5a7ce5448fd27e",
       "modified": true
     },
     {
@@ -337,6 +337,7 @@
     "0007-owner-runtime-resource-policy.patch": "Optional host resource policy before runtime inventory and package discovery; preserve default upstream behavior and SDK settings/model authority.",
     "0008-owner-settings-read-boundary.patch": "Route direct model settings reads and persistent login identity through optional host settings I/O; retain the default driver behavior.",
     "0009-owner-model-auth-storage.patch": "Inject host-owned model runtime and models.json storage into supervisor, thread titles and custom providers; keep upstream defaults and sanitize malformed provider-file errors without exposing content or paths.",
-    "0010-session-manager-storage-factory.patch": "Optional host factory for every supervised SessionManager create/open/fork plus the runtime fallback initial create; pinned SDK session-manager/runtime storage injection keeps appends, rewrites, branches and forks on host persistence with upstream filesystem defaults unchanged."
+    "0010-session-manager-storage-factory.patch": "Optional host factory for every supervised SessionManager create/open/fork plus the runtime fallback initial create; pinned SDK session-manager/runtime storage injection keeps appends, rewrites, branches and forks on host persistence with upstream filesystem defaults unchanged.",
+    "0011-effective-model-catalog.patch": "Retain marked discovery-only sources with an empty manual list; limit automatic enablement to the host's implicit-selection snapshot."
   }
 }

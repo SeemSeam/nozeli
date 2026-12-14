@@ -7,7 +7,9 @@ import {createWindowsDesktopProfileIO} from './desktop-profile.mjs';
 import {createExperimentalWindowsPersistence,openExperimentalPersistenceParent} from './experimental-persistence.mjs';
 import {experimentalPrivateDirectoryComponents} from './experimental-directories.mjs';
 
-const names=['models.json','auth.json','models-store.json','settings.json'];
+const legacyNames=['models.json','auth.json','models-store.json','settings.json'];
+const discovery='nozeli-source-discovery.json';
+const names=[...legacyNames,discovery];
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const fail=()=>Object.assign(Error('Private owner configuration changed independently; source and owner versions retained'),{code:'PI_CONFIGURATION_CONFLICT'});
 export function createOwnerConfigurationSource({sourceRoot,sourceDirectory,targetRoot,home,agentDir}){
@@ -19,8 +21,19 @@ export function createOwnerConfigurationSource({sourceRoot,sourceDirectory,targe
   const previous=await io.read(manifestFile,{maxBytes:65536});
   let state=null;
   if(previous.bytes){try{state=JSON.parse(previous.bytes.toString('utf8'));}catch{throw fail();}
-   if(state.schema!==1||state.sourceDirectory!==sourceDirectory||!state.files||Object.keys(state.files).length!==names.length||names.some(name=>!Object.hasOwn(state.files,name)||!state.files[name]||(state.files[name].sha256!==null&&!/^[a-f0-9]{64}$/.test(state.files[name].sha256))))throw fail();}
-  const next={schema:1,sourceDirectory,files:{}};
+   const members=state?.schema===1?legacyNames:state?.schema===2?names:null;
+   if(!members||state.sourceDirectory!==sourceDirectory||!state.files||Object.keys(state.files).length!==members.length)throw fail();
+   for(const name of members){
+    const hash=state.files[name]?.sha256;
+    if(hash!==null&&(typeof hash!=='string'||!/^[a-f0-9]{64}$/.test(hash)))throw fail();
+   }
+  }
+  const next={schema:2,sourceDirectory,files:{}};
+  // The discovery catalog is a read-only projection, not owner state. A v1
+  // manifest has never published it, so migration requires an absent target.
+  // Check this before changing any other member of the configuration.
+  const discoveryBase=state?.files[discovery]?.sha256??null;
+  if((await io.read(path.join(agentDir,discovery),{maxBytes:8*1024*1024})).sha256!==discoveryBase)throw fail();
   for(const name of names){
    let parent,file;
    try{
@@ -33,7 +46,7 @@ export function createOwnerConfigurationSource({sourceRoot,sourceDirectory,targe
     const expected=state?.files[name]?.sha256??null;
     // Never adopt an unknown pre-existing owner file, even if its bytes happen
     // to equal the source: an independently written auth version has authority.
-    if(current.sha256!==expected&&(!state||sourceSha256!==expected))throw fail();
+    if(current.sha256!==expected&&(name===discovery||!state||sourceSha256!==expected))throw fail();
     const verify=()=>{if(file)file.verify();else if(parent.inspectEntry(name))throw fail();parent.verify();};
     verify();
     if(sourceSha256!==expected){
@@ -45,5 +58,11 @@ export function createOwnerConfigurationSource({sourceRoot,sourceDirectory,targe
   }
   await io.write(manifestFile,Buffer.from(JSON.stringify(next)),{expectedSha256:previous.sha256});
  };
- return Object.freeze({synchronize(){if(pending)return pending;pending=synchronize().finally(()=>{pending=null;});return pending;}});
+ // An explicit selection arriving during a sync must see changes made after
+ // that sync opened its source handles. Serialize, never share the old read.
+ return Object.freeze({synchronize(){
+  const operation=pending?pending.then(synchronize,synchronize):synchronize();
+  pending=operation;
+  return operation.finally(()=>{if(pending===operation)pending=null;});
+ }});
 }

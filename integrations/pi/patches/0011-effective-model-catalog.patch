@@ -1,0 +1,33 @@
+--- a/vendor/pi-gui/packages/pi-sdk-driver/custom-provider-store.ts
++++ b/vendor/pi-gui/packages/pi-sdk-driver/custom-provider-store.ts
+@@ -112,9 +112,8 @@
+     );
+   }
+   if (input.api && !['openai-completions','openai-responses','anthropic-messages'].includes(input.api)) throw new Error('Unsupported custom provider API');
+-  if (input.models.length === 0) {
+-    throw new Error("At least one model is required.");
+-  }
++  // A managed discovery-only endpoint persists an empty manual list. The
++  // explicit piGuiCustomEndpoint marker below retains ownership on reload.
+   for (const model of input.models) {
+     if (!model.id || typeof model.id !== "string") {
+       throw new Error("Model id is required.");
+--- a/vendor/pi-gui/packages/pi-sdk-driver/runtime-supervisor.ts
++++ b/vendor/pi-gui/packages/pi-sdk-driver/runtime-supervisor.ts
+@@ -905,10 +905,15 @@
+     }
+ 
+     const candidateProviderSet = new Set(candidateProviderIds);
++    // A host may expose additional explicitly selectable models in the
++    // async inventory without allowing implicit selection of those models.
++    const automatic = new Set(context.modelRuntime.getAvailableSnapshot()
++      .map((model) => `${model.provider}/${model.id}`));
+     const nextPatterns = mergeEnabledModelPatterns(
+       currentPatterns,
+       models
+-        .filter((model) => model.available && candidateProviderSet.has(model.providerId))
++        .filter((model) => model.available && candidateProviderSet.has(model.providerId) &&
++          automatic.has(`${model.providerId}/${model.modelId}`))
+         .map((model) => `${model.providerId}/${model.modelId}`),
+     );
+     if (nextPatterns.length === currentPatterns.length) {

@@ -73,6 +73,18 @@ test('host readiness is mandatory and unsaved work never reaches shutdown', asyn
   const state = await updater.installIfIdle(); assert.equal(state.phase, 'waiting-idle'); assert.equal(state.message, 'unsaved edits'); assert.equal(prepared, 0);
   await updater.persist;
 });
+
+test('manual click during an idle probe reports busy without starting another shutdown',async t=>{
+  const root=await temporary(t),probe=Promise.withResolvers();let calls=0;
+  const updater=new AutoUpdater({currentVersion:'1.0.0',appRoot:root,stateDir:path.join(root,'state'),
+    canInstall:()=>{calls++;return probe.promise;},prepareShutdown:assert.fail,quit:assert.fail});
+  await updater.initialize();updater.candidate={path:'/unused',version:'1.0.1'};
+  const checking=updater.installIfIdle();
+  const reply=await updater.installIfIdle({manual:true});assert.match(reply.message,/稍后重试/);
+  probe.resolve({ready:false,reason:'idle'});
+  assert.equal((await checking).message,'idle');assert.equal(calls,1);
+  await updater.persist;
+});
 for (const kind of ['managed', 'portable']) for (const healthy of [true, false]) test(kind + ' promotion ' + (healthy ? 'health success' : 'startup rollback'), {skip:process.platform!=='linux'?'requires the Linux installation layout and /proc process identity; not Mac updater qualification':false}, async t => {
   const root = await temporary(t), base = kind === 'managed' ? path.join(root, 'releases') : root;
   await fs.mkdir(base, {recursive: true});

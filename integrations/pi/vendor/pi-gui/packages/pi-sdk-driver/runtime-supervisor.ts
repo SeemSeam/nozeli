@@ -905,10 +905,15 @@ export class RuntimeSupervisor implements RuntimeResourceDriver {
     }
 
     const candidateProviderSet = new Set(candidateProviderIds);
+    // A host may expose additional explicitly selectable models in the
+    // async inventory without allowing implicit selection of those models.
+    const automatic = new Set(context.modelRuntime.getAvailableSnapshot()
+      .map((model) => `${model.provider}/${model.id}`));
     const nextPatterns = mergeEnabledModelPatterns(
       currentPatterns,
       models
-        .filter((model) => model.available && candidateProviderSet.has(model.providerId))
+        .filter((model) => model.available && candidateProviderSet.has(model.providerId) &&
+          automatic.has(`${model.providerId}/${model.modelId}`))
         .map((model) => `${model.providerId}/${model.modelId}`),
     );
     if (nextPatterns.length === currentPatterns.length) {

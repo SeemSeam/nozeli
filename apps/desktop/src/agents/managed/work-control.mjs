@@ -4,8 +4,6 @@
 // store.mutate 事务里），(c) 冷开纯暂停/恢复的分发（不创建 Controller）。
 // 停止的精确 owner/退出确认由 Controller.workControl 负责；这里不碰原生进程。
 import {createHash} from 'node:crypto';
-import {Workspace} from './workspace.mjs';
-import {managedRuntime} from './managed-storage.mjs';
 
 export const WORK_CONTROL_ACTIONS = new Set(['pause', 'stop-current', 'resume']);
 const REQUEST_KEY = /^[a-zA-Z0-9:_-]{8,160}$/;
@@ -268,8 +266,7 @@ export async function dispatchWorkControl(manager, payload) {
   const project = await host.requireRegisteredProject(intent.projectId); // 只要求已登记，不连接
   // 实例闸门（P1）：变更前核当前登记实例；open 有 await，事务前再核一次。
   assertProjectInstance(intent.expectedProjectInstanceId, project?.instanceId ?? null);
-  const store = await Workspace.open(await managedRuntime(host.storage, intent.projectId), project.root, {recoverStale: true, storage: host.storage, projectId: intent.projectId});
-  try {
+  return manager.withTemporaryWorkspace(intent.projectId, project, async store => {
     const current = await host.requireRegisteredProject(intent.projectId);
     assertProjectInstance(intent.expectedProjectInstanceId, current?.instanceId ?? null);
     return await store.mutate(() => {
@@ -283,7 +280,7 @@ export async function dispatchWorkControl(manager, payload) {
       attachControlResponse(store.state, result.holder, intent.requestKey, response);
       return response;
     }) ?? replayFallback(intent, store.state);
-  } finally {await store.close();}
+  });
 }
 // 极端窗口（回执已落、响应快照未落且进程退出）后的同键重放：从持久回执
 // 重建等价响应；仅当墓碑/回执已不存在时为 null（调用方按新意图处理）。

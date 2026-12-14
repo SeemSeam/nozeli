@@ -383,7 +383,9 @@ async function main() {
   catch(error){console.error('Pi runtime resolution',error.message);piRuntimeError=new HostError('PI_RUNTIME_UNAVAILABLE','Nozeli私有Pi运行环境缺失或校验失败；本地阅读和历史仍可用，不会切换系统运行环境。');}
   const piAuth=piRuntime?new PiSettingsWorker({runtime:piRuntime,source:piSource}):null;
   const {ProviderSettings,hasProviderReferences}=await import('../agents/managed/provider-settings.mjs');
-  const providerSettings=new ProviderSettings({source:piSource,worker:piAuth,onDefaultsSaved:next=>managedAgents.applyModelDefaults(next),getModelSync:()=>managedAgents.modelSync(),onSourceSaved:(provider,info)=>managedAgents.applyProviderUpdate(provider,info),isReferenced:async provider=>{
+  const providerSettings=new ProviderSettings({source:piSource,worker:piAuth,
+    onCatalogChanged:()=>workspaceNative?.broadcast('nozeli:workspace-control',{type:'provider-catalog-changed'}),
+    onDefaultsSaved:next=>managedAgents.applyModelDefaults(next),getModelSync:()=>managedAgents.modelSync(),onSourceSaved:(provider,info)=>managedAgents.applyProviderUpdate(provider,info),isReferenced:async provider=>{
     if(adminAgent?.referencesProvider(provider))return true;
     for(const controller of managedAgents?.controllers?.values()??[]){
       if(controller.starting?.size)return true;
@@ -521,6 +523,7 @@ async function main() {
   }
   const updateTest=installedUpdateTest||ISOLATED_TEST_INSTANCE&&process.env.NOZELI_TEST_UPDATE_FEED&&process.env.NOZELI_CONFIG_ROOT&&process.env.NOZELI_USER_DATA;
   const updateTestOptions=updateTest?{idleInterval:100,dependencies:{feed:process.env.NOZELI_TEST_UPDATE_FEED,tagApiBase:new URL(process.env.NOZELI_TEST_UPDATE_FEED).origin,allowLoopback:true}}:{};
+  if(piAuth)providerSettings.catalog.start();
   // Updater traffic uses a dedicated non-persistent session on Chromium's network stack:
   // Node's global fetch ignores the OS proxy and its direct TLS to GitHub's asset CDN is
   // reset (ECONNRESET) here. session.fetch reports no final URL after redirects, so a
@@ -835,7 +838,7 @@ async function main() {
         try {
           let value;
           if(op==='settings.providers.status')value=await providerSettings.status();
-          else if(op==='settings.providers.refresh')value=await providerSettings.refreshOfficialCatalog();
+          else if(op==='settings.providers.refresh')value=await providerSettings.refreshCatalog(payload??{});
           else if(op==='settings.providers.save')value=await providerSettings.saveApi(payload);
           else if(op==='settings.providers.remove')value=await providerSettings.remove(payload);
           else if(op==='settings.providers.discover')value=await providerSettings.discover(payload);

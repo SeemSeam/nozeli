@@ -28,7 +28,14 @@ export const legacyWorkspaceIO=defineWorkspaceIO({
       if(error.code!=='EEXIST')throw error;
       if(!recoverStale)throw Error('workspace owned or stale lock requires recovery');
       const gate=path.join(runtime,'recovery.lock'),guard=await fs.open(gate,'wx',0o600);
-      try{const before=await fs.readFile(lock,'utf8'),old=JSON.parse(before);if(await ownerAlive(old))throw Error('workspace owned by live host');if(await fs.readFile(lock,'utf8')!==before)throw Error('workspace owner changed');await fs.unlink(lock);handle=await fs.open(lock,'wx',0o600);}
+      try{
+        const before=await fs.readFile(lock,'utf8'),old=JSON.parse(before);
+        if(await ownerAlive(old))throw fail('WORKSPACE_HOST_BUSY',old.pid===process.pid
+          ?'当前应用仍在使用此项目的工作区，请稍后重试'
+          :'另一个 Nozeli 实例正在使用此项目的工作区，请在该实例中关闭项目后重试');
+        if(await fs.readFile(lock,'utf8')!==before)throw Error('workspace owner changed');
+        await fs.unlink(lock);handle=await fs.open(lock,'wx',0o600);
+      }
       finally{await guard.close();await fs.unlink(gate);}
     }
     const owner=JSON.stringify({pid:process.pid,hostId:randomUUID(),stamp});

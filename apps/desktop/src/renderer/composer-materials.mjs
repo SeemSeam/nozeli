@@ -622,6 +622,7 @@ export function mountComposerMaterials({ invoke, toast, openProjectFile, getProj
       if (quoteTo) quoteText.textContent = `回复 ${quoteAuthor(quoteTo.role)}${quoteTo.time ? ' ' + quoteTo.time : ''}：${String(quoteTo.text || '').replace(/\s+/g, ' ').slice(0, 60)}`;
       renderChips();
     },
+    hasUnsent() { return Boolean(materialOwner.pending.length || materialOwner.quote); },
     snapshotPersist() { return persistedMaterials(materialOwner); },
     setQuote,
     statusNote(message) { statusEl.textContent = message; },

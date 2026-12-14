@@ -17,7 +17,7 @@ const launchIdentity=(()=>{
  return Object.freeze({schema:1,ownerId:values[0],generation:values[1],launchId:values[2],home,agentDir,cwd:process.cwd()});
 })();
 const respond=(frame,result)=>send({id:frame.id,result,...(launchIdentity?{method:frame.method,ownerLaunch:launchIdentity}:{})});
-const methods={inspectRecovery:'inspectRecovery',recover:'recover',start:'start',prompt:'prompt',cancel:'cancel',respond:'respond',model:'model',reload:'reload',compact:'compact',flush:'flush',status:'status',activity:'activity',models:'modelsList',providerList:'providerList',providerUpsert:'providerUpsert',providerRemove:'providerRemove',providerDiscover:'providerDiscoverModels',authSetKey:'authSetKey',authDisable:'authDisable',authList:'authList',authLogin:'authLogin'};
+const methods={inspectRecovery:'inspectRecovery',recover:'recover',start:'start',prompt:'prompt',cancel:'cancel',respond:'respond',model:'model',reload:'reload',compact:'compact',flush:'flush',status:'status',activity:'activity',models:'modelsList',providerList:'providerList',providerUpsert:'providerUpsert',providerRemove:'providerRemove',providerDiscover:'providerDiscoverModels',nativeCatalogRefresh:'nativeCatalogRefresh',authSetKey:'authSetKey',authDisable:'authDisable',authList:'authList',authLogin:'authLogin'};
 let stopping=false,stopCompletion=null;
 // One stop completion and one ten-second failure deadline are shared by the
 // explicit stop RPC and the signal, EOF, invalid-frame and stdout-error

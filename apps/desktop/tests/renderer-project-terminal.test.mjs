@@ -42,12 +42,14 @@ async function harness(t,{cold=false,read}={}){
 test('cold restore mounts a ready disconnected pane without explicit restart or commands',async t=>{
   const h=await harness(t,{cold:true});
   assert.equal(h.host.dataset.terminalState,'not-started');assert.equal(h.win.__nozeliReady,true);
+  assert.equal(h.win.__nozeliUpdateState().blocked,false);
   assert.equal(h.calls.filter(c=>c.op==='project-terminal.attach').length,1);
   assert.equal(h.calls.find(c=>c.op==='project-terminal.attach').args.restart,undefined);
   assert.equal(h.calls.some(c=>c.op==='project-terminal.write'||c.op==='project-terminal.open'),false);
   assert.equal(h.host.children[0].children[2].dataset.terminalAction,'start');
   h.host.children[0].children[2].onclick();
   await until(()=>h.host.dataset.terminalState==='running');
+  assert.equal(h.win.__nozeliUpdateState().blocked,true);
   assert.equal(h.calls.filter(c=>c.op==='project-terminal.attach').at(-1).args.restart,true);
 });
 
@@ -66,6 +68,7 @@ test('real ANSI parser and bounded ordered input use exact terminal instance ide
 test('exited shell drains its final page before offering a new shell',async t=>{
   const h=await harness(t,{read:({afterSeq})=>({ok:true,value:{instanceId:'shell-1',status:'exited',exitCode:7,nextSeq:2,frames:[{seq:afterSeq+1,data:afterSeq?'last':'first\r\n'}]}})});
   await until(()=>h.host.dataset.terminalState==='exited');
+  assert.equal(h.win.__nozeliUpdateState().blocked,false);
   const [,status,action]=h.host.children[0].children;
   assert.equal(h.terminal.buffer.active.getLine(1).translateToString(true),'last');assert.match(status.textContent,/退出码 7/);
   assert.equal(action.dataset.terminalAction,'start');assert.ok(action.children.some(node=>node.textContent==='启动新 Shell'));

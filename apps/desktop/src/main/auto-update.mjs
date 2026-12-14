@@ -363,7 +363,11 @@ export class AutoUpdater {
   async installIfIdle({manual=false} = {}) {
     if (!this.platformSupport.checksSupported) return this.status();
     if(this.windowsInitializationFailed)return this.status();
-    if (this.installing || (process.platform==='win32'&&this.running)) return this.status();
+    if (this.installing || (process.platform==='win32'&&this.running)) {
+      const status=this.status();
+      if(manual&&status.phase!=='installing')status.message='正在检查更新或确认能否重启，请稍后重试。';
+      return status;
+    }
     if(this.windowsPending||this.windowsRecoveryBlocked)return this.status();
     if (!this.candidate) {
       if (manual) this.update({message: this.installation ? '请先检查更新，等待下载和校验完成后再安装' : this.installationNotice()});
@@ -372,24 +376,30 @@ export class AutoUpdater {
     if (!manual && !this.state.enabled) return this.status();
     const mode = {manual};
     const {canInstall, prepareShutdown, quit} = this.options;
-    if (![canInstall, prepareShutdown, quit].every(callback => typeof callback === 'function')) { this.update({phase: 'waiting-idle', message: 'Host lifecycle guards are unavailable'}); return this.status(); }
+    if (![canInstall, prepareShutdown, quit].every(callback => typeof callback === 'function')) { this.update({phase: 'waiting-idle', message: '无法确认应用能否安全退出，请保存工作后重试。'}); return this.status(); }
     this.installing = true;
     let lock, helper, helperRuntime, shutdownAttempted = false;
+    const prepare=async()=>{
+      shutdownAttempted=true;
+      let message='退出前检测到新活动，请处理后重试。';
+      if(await prepareShutdown(mode,reason=>{message=reason;})===true)return true;
+      this.update({phase:'waiting-idle',message});
+      return false;
+    };
     try {
       if(process.platform==='win32'){
         await this.refreshWindowsRecovery();
         if(this.windowsPending||this.windowsRecoveryBlocked){this.update({phase:this.windowsPending?'installing':'error',message:this.state.message||'原生更新交接尚待核验'});return this.status();}
       }
       const readiness = await canInstall(mode);
-      if (!readiness?.ready) { this.update({phase: 'waiting-idle', message: readiness?.reason || 'Waiting for idle and no unsaved work'}); return this.status(); }
+      if (!readiness?.ready) { this.update({phase: 'waiting-idle', message: readiness?.reason || '请确认所有工作已保存后重试。'}); return this.status(); }
       // Revalidate installation identity immediately before taking the shared installer lock.
       const current = await detectInstallation(this.options.appRoot);
       if (!current || current.release !== this.installation.release || current.root !== this.installation.root) throw Error('Installation identity changed');
       const token = crypto.randomBytes(32).toString('hex');
       if(current.kind==='windows'){
-        shutdownAttempted=true;
-        if(await prepareShutdown(mode)!==true){this.update({phase:'waiting-idle',message:'Shutdown guard declined update restart'});return this.status();}
-        const final=await canInstall(mode);if(!final?.ready){this.update({phase:'waiting-idle',message:final?.reason||'New work appeared before restart'});return this.status();}
+        if(!await prepare())return this.status();
+        const final=await canInstall(mode);if(!final?.ready){this.update({phase:'waiting-idle',message:final?.reason||'退出前检测到新活动，请处理后重试。'});return this.status();}
         const handoff=await (await import('./auto-update-windows.mjs')).startWindowsUpdateHelper({installation:current,candidate:this.candidate,version:this.candidate.version,expectedCommit:this.candidate.commit,stateDir:this.options.stateDir,token,parent:await processIdentity(process.pid),spawnProcess:this.spawn,clock:this.clock});
         if(handoff?.token!==token||typeof handoff.cancel!=='function')throw Error('Windows helper did not retain the original update authority');
         try{
@@ -399,10 +409,9 @@ export class AutoUpdater {
         return this.status();
       }
       if (!this.recovery) lock = await acquireInstallLock(current.root, token, {macos: current.kind === 'macos'});
-      shutdownAttempted = true;
-      if (await prepareShutdown(mode) !== true) { this.update({phase: 'waiting-idle', message: 'Shutdown guard declined update restart'}); return this.status(); }
+      if(!await prepare())return this.status();
       const finalReadiness = await canInstall(mode);
-      if (!finalReadiness?.ready) { this.update({phase: 'waiting-idle', message: finalReadiness?.reason || 'New work appeared before restart'}); return this.status(); }
+      if (!finalReadiness?.ready) { this.update({phase: 'waiting-idle', message: finalReadiness?.reason || '退出前检测到新活动，请处理后重试。'}); return this.status(); }
       if (this.recovery) {
         const staleLock = path.join(current.root, '.installer-lock');
         const stale = await readJson(path.join(staleLock, 'owner.json'));

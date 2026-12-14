@@ -152,14 +152,14 @@ export function mountTexPdfComparison({ overlay, body, navigation, header, feedb
     pending.cancelled = true;
     button.disabled = true;
     button.textContent = rendered ? '刷新编译' : '编译对比';
-    showStatus('已取消本次预览，等待后台编译结束。');
+    showStatus('已跳过本次预览，等待后台处理结束。');
   }
   button.addEventListener('click', async () => {
     if (!isCurrent() || isClosing()) return;
     if (pending) { cancel(); return; }
 
     const request = pending = { cancelled: false };
-    button.textContent = '取消 PDF 对比';
+    button.textContent = '跳过本次预览';
     showStatus('正在编译对比版本…');
     try {
       const result = await loadComparison();
@@ -223,7 +223,7 @@ export function mountTexPdfComparison({ overlay, body, navigation, header, feedb
         pending = null;
         button.disabled = false;
         button.textContent = rendered ? '刷新编译' : '编译对比';
-        if (request.cancelled) showStatus('已取消本次预览。');
+        if (request.cancelled) showStatus('已跳过本次预览。');
       }
     }
   });

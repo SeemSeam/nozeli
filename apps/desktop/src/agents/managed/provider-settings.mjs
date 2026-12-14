@@ -6,6 +6,8 @@ import {createInterface} from 'node:readline';
 import {platformPersistence} from '../../platform/shared/persistence.mjs';
 import {createWindowsDesktopProfileIO} from '../../platform/windows/desktop-profile.mjs';
 import {AsyncLocalStorage} from 'node:async_hooks';
+import {isDeepStrictEqual} from 'node:util';
+import {ProviderCatalog,customId,currentSnapshot,discoveryDTO,normalizeDiscoveryResult} from './provider-catalog.mjs';
 
 const roles=['frontdesk','orchestrator','worker'];
 // Native SDK thinking vocabulary (input syntax only). Per-model support and
@@ -15,20 +17,42 @@ const fail=message=>{throw Object.assign(new Error(message),{code:'SETTINGS_INVA
 const text=(value,max=200)=>typeof value==='string'&&value.length>0&&value.length<=max&&!/[\x00-\x1f\x7f]/.test(value);
 const unavailable=()=>Object.assign(new Error('Nozeli 私有 Pi 运行环境不可用，设置未变更。'),{code:'PI_RUNTIME_UNAVAILABLE'});
 const originOf=value=>{try{const url=new URL(value);return ['http:','https:'].includes(url.protocol)?url.origin:null;}catch{return null;}};
-const sourceFields=['operation','provider','expectedRevision','baseUrl','api','credential','models'];
+const sourceFields=['operation','provider','expectedRevision','baseUrl','api','credential','models','discoveryMode','displayName','hidden','pinned'];
 const modelFields=['id','name','reasoning','images','contextWindow'];
 
 export function validateApiSource(p){
  if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).some(k=>!sourceFields.includes(k)))fail('源配置字段无效。');
- const operation=p.operation==='create'||p.operation==='update'?p.operation:null;
- if(!operation)fail('请选择新增或更新源。');
- if(!text(p.provider,64)||!/^[-a-z0-9_.]+$/.test(p.provider)||['__proto__','constructor','prototype'].includes(p.provider))fail('Provider ID只能含小写字母、数字、点、横线和下划线。');
- if(operation==='update'&&!(Number.isInteger(p.expectedRevision)&&p.expectedRevision>=1))fail('缺少源修订号；请刷新源列表后重试。');
+ const {operation}=p;
+ if(!['create','update','preferences'].includes(operation))fail('请选择新增或更新源。');
+ if(operation==='create'&&p.discoveryMode==='auto'){
+  const generated=p.provider===undefined||p.provider==='';
+  p={...p,models:p.models===undefined?[]:p.models,provider:generated?'custom-'+randomUUID():p.provider};
+ }
+ if(!customId(p.provider))fail('源 ID 必须以小写字母或数字开头，只能含小写字母、数字、点、横线和下划线。');
+ const preferences={};
+ if(p.discoveryMode!==undefined){
+  if(!['auto','manual'].includes(p.discoveryMode))fail('模型同步策略无效。');
+  preferences.discoveryMode=p.discoveryMode;
+ }
+ if(p.displayName!==undefined){
+  if(p.displayName!==''&&!text(p.displayName,100))fail('源名称无效。');
+  preferences.displayName=p.displayName.trim();
+ }
+ for(const field of ['pinned','hidden'])if(p[field]!==undefined){
+  if(!Array.isArray(p[field])||p[field].length>1100||p[field].some(id=>!text(id)))fail('模型偏好无效。');
+  preferences[field]=[...new Set(p[field])];
+ }
+ if(operation!=='create'&&!(Number.isInteger(p.expectedRevision)&&p.expectedRevision>=1))fail('缺少源修订号；请刷新源列表后重试。');
+ if(operation==='preferences'){
+  if(!('pinned' in preferences||'hidden' in preferences)||Object.keys(p).some(k=>!['operation','provider','expectedRevision','pinned','hidden'].includes(k)))fail('模型偏好字段无效。');
+  return {operation,provider:p.provider,expectedRevision:p.expectedRevision,preferences};
+ }
  if(operation==='create'&&p.expectedRevision!==undefined)fail('新增源不需要修订号。');
  let url;try{url=new URL(p.baseUrl);}catch{fail('请输入有效API地址。');}
  if(!['https:','http:'].includes(url.protocol)||url.username||url.password||url.search||url.hash||!text(p.baseUrl,2048))fail('API地址须为无凭据和查询参数的HTTP(S)地址。');
  if(!['openai-completions','openai-responses','anthropic-messages'].includes(p.api))fail('请选择支持的API协议。');
- if(!Array.isArray(p.models)||!p.models.length||p.models.length>100)fail('请提供1到100个模型。');
+ if(!Array.isArray(p.models)||p.models.length>100)fail('手动模型最多 100 个。');
+ if(!p.models.length&&operation==='create'&&p.discoveryMode!=='auto')fail('请提供模型或启用自动同步。');
  const models=p.models.map(m=>{
   if(!m||typeof m!=='object'||Array.isArray(m)||Object.keys(m).some(k=>!modelFields.includes(k)))fail('模型配置字段无效。');
   if(!text(m.id,200)||m.id.trim()!==m.id||m.id.startsWith('!'))fail('请输入有效模型ID。');
@@ -47,7 +71,7 @@ export function validateApiSource(p){
   if(credential.value!==undefined)fail('保留密钥时不能同时提交新密钥；替换请清空后输入。');
   if(operation==='create')fail('新增源必须输入API密钥。');
  }else fail('凭据操作无效。');
- return {operation,provider:p.provider,baseUrl:url.href.replace(/\/+$/,''),api:p.api,...(p.expectedRevision!==undefined?{expectedRevision:p.expectedRevision}:{}),credential:{action:credential.action,...(credential.action==='replace'?{value:credential.value}:{}),...(credential.confirmNewOrigin===true?{confirmNewOrigin:true}:{})},models};
+ return {operation,provider:p.provider,baseUrl:url.href.replace(/\/+$/,''),api:p.api,...(p.expectedRevision!==undefined?{expectedRevision:p.expectedRevision}:{}),credential:{action:credential.action,...(credential.action==='replace'?{value:credential.value}:{}),...(credential.confirmNewOrigin===true?{confirmNewOrigin:true}:{})},models,preferences};
 }
 
 export function validateRoleDefaults(payload){
@@ -147,23 +171,11 @@ function renderInteraction(interaction){
  }else{lines.push(sanitizeLine(interaction.message??interaction.prompt??'Continue the authorization flow in the official app.'));}
  return lines.join('\n');
 }
-function discoveryDTO(stored){
- if(!stored||typeof stored!=='object')return {status:'none'};
- const base={...(stored.protocol?{protocol:stored.protocol}:{})};
- if(stored.status==='succeeded'&&!stored.stale)return {status:'succeeded',...base,fetchedAt:stored.fetchedAt??null,models:stored.models??[]};
- if(stored.stale&&Array.isArray(stored.models)&&stored.models.length)return {status:'stale',...base,fetchedAt:stored.lastSucceededAt??stored.fetchedAt??null,models:stored.models,...(stored.error?{error:stored.error}:{})};
- if(stored.status==='unsupported')return {status:'unsupported',fetchedAt:stored.fetchedAt??null,...(stored.error?{error:stored.error}:{})};
- return {status:'failed',fetchedAt:stored.fetchedAt??null,...(stored.error?{error:stored.error}:{})};
-}
-function normalizeDiscoveryResult(result){
- if(!result||typeof result!=='object')return {status:'failed',protocol:null,fetchedAt:new Date().toISOString(),models:[],error:{code:'DISCOVERY_MALFORMED',message:'模型列表返回无法解析。'}};
- const models=(Array.isArray(result.models)?result.models:[]).filter(m=>m&&text(m.id,200)).slice(0,1000).map(m=>({id:m.id,...(text(m.name,200)?{name:m.name}:{}),metadataSource:'service'}));
- return {status:result.status==='succeeded'?'succeeded':result.status==='unsupported'?'unsupported':'failed',protocol:text(result.protocol,64)?result.protocol:null,fetchedAt:text(result.fetchedAt,64)?result.fetchedAt:new Date().toISOString(),models,...(result.error&&text(result.error.code,64)&&text(result.error.message,400)?{error:{code:result.error.code,message:result.error.message}}:{})};
-}
 export class ProviderSettings {
- constructor({source,worker=null,isReferenced=async()=>false,onDefaultsSaved=async()=>({applied:0,pending:0,failed:[],sessions:[]}),getModelSync=()=>({applied:0,pending:0,failed:[],sessions:[]}),onSourceSaved=null}={}){
+ constructor({source,worker=null,isReferenced=async()=>false,onDefaultsSaved=async()=>({applied:0,pending:0,failed:[],sessions:[]}),getModelSync=()=>({applied:0,pending:0,failed:[],sessions:[]}),onSourceSaved=null,onCatalogChanged=()=>{}}={}){
   if(!source)throw Error('ProviderSettings requires the private Pi source.');
   Object.assign(this,{source,worker,isReferenced,onDefaultsSaved,getModelSync,onSourceSaved});this.queue=Promise.resolve();this.login=null;
+  this.catalog=new ProviderCatalog(this,onCatalogChanged);
   this.recordVersions=new Map();
   this.recordTransaction=new AsyncLocalStorage();
   this.nativeRecords=process.platform==='win32'?createWindowsDesktopProfileIO(source.root):null;
@@ -212,8 +224,29 @@ export class ProviderSettings {
  }
  async readRevisions(){const value=await this.readRecord(this.revisionsFile,'{"schema":1,"sources":{}}');if(!value||value.schema!==1||!value.sources||typeof value.sources!=='object')return {schema:1,sources:{}};return value;}
  async writeRevisions(value){await this.writeRecord(this.revisionsFile,JSON.stringify(value,null,2)+'\n');}
- async readDiscovery(){const value=await this.readRecord(this.discoveryFile,'{"schema":1,"sources":{}}');if(!value||value.schema!==1||!value.sources||typeof value.sources!=='object')return {schema:1,sources:{}};return value;}
- async writeDiscovery(value){await this.writeRecord(this.discoveryFile,JSON.stringify(value,null,2)+'\n');}
+ async resumeSource(provider,models){
+  const waiting=this.rebind?.get(provider);
+  if(!waiting)return;
+  const resumeCatalog=new Set();
+  for(const {id,nonChat} of models)if(!nonChat&&waiting.delete(id))resumeCatalog.add(id);
+  if(!waiting.size)this.rebind.delete(provider);
+  // Complete only the interrupted credential change, never a general model
+  // selection. Consume first: an unconfirmed native submission isn't replayed.
+  if(resumeCatalog.size)await this.onSourceSaved(provider,{resumeCatalog});
+ }
+ async readDiscovery(){
+  // Schema 1 lacked a verified account binding. Never promote it to runtime input.
+  const value=await this.readRecord(this.discoveryFile,'null').catch(error=>{
+   if(error.code!=='SETTINGS_INVALID')throw error;
+   return null;
+  });
+  return value?.schema===2&&value.sources&&typeof value.sources==='object'&&!Array.isArray(value.sources)?value:{schema:2,sources:{}};
+ }
+ async writeDiscovery(value){
+  const data=JSON.stringify(value)+'\n';
+  if(Buffer.byteLength(data)>8*1024*1024)fail('模型目录总大小超过限制，已保留上次结果。');
+  await this.writeRecord(this.discoveryFile,data);
+ }
  requireWorker(){if(!this.worker)throw unavailable();return this.worker;}
  safeUrl(value){try{const u=new URL(value);return ['http:','https:'].includes(u.protocol)&&!u.username&&!u.password&&!u.search&&!u.hash?u.href:'';}catch{return '';}}
  async models(){
@@ -221,37 +254,59 @@ export class ProviderSettings {
   // model is never claimed to be inference-entitled: credential configuration
   // only means a key exists, and SDK availability is an offline status.
   const worker=this.requireWorker();
-  const [catalog,providers]=await Promise.all([worker.request('models'),worker.request('providerList')]);
-  const custom=new Map((providers?.providers??[]).map(entry=>[entry.provider,entry]));
+  const [catalog,providers,revisions,discovery]=await Promise.all([worker.request('models'),worker.request('providerList'),this.readRevisions(),this.readDiscovery()]);
+  return this.projectModels(catalog,providers,revisions,discovery);
+ }
+ projectModels(catalog,providers,revisions,discovery){
+  const custom=new Map();
+  for(const entry of providers?.providers??[]){
+   const prefs=revisions.sources[entry.provider];
+   const stored=currentSnapshot(discovery.sources[entry.provider],entry);
+   custom.set(entry.provider,{hasApiKey:entry.hasApiKey,manual:new Map(entry.models.map(m=>[m.id,m])),
+    listed:stored?.complete===true?new Map(stored.models.map(m=>[m.id,m])):null,hidden:new Set(prefs?.hidden),pinned:new Set(prefs?.pinned)});
+  }
   const list=new Map();
   for(const m of catalog?.models??[]){
    if(!text(m.provider,64)||!text(m.modelId,200))continue;
    const entry=custom.get(m.provider);
    const credentialConfigured=entry?entry.hasApiKey===true:m.authed===true;
-   if(!credentialConfigured)continue;
+   if(!credentialConfigured||entry?.hidden.has(m.modelId))continue;
+   // Even an empty complete snapshot supersedes local membership, not local capabilities.
+   const manual=entry?.manual.get(m.modelId),listed=entry?.listed?.get(m.modelId);
+   if(entry&&((entry.listed?!listed:!manual)||listed?.nonChat))continue;
    const selector=m.provider+'/'+m.modelId;
    const levels=Array.isArray(m.thinkingLevels)&&m.thinkingLevels.length?m.thinkingLevels:null;
-   list.set(selector,{selector,provider:m.provider,id:m.modelId,name:text(m.name,300)?m.name:m.modelId,credentialConfigured,catalogSource:entry?'configured':'native',entitlement:'unknown',images:m.supportsImages===true,thinking:{supported:m.reasoning===true,levels,source:levels?'native-model-definition':entry?'configured-metadata':'native-model-definition'}});
+   const declared=manual?.reasoning??listed?.reasoning;
+   list.set(selector,{selector,provider:m.provider,id:m.modelId,name:text(m.name,300)?m.name:m.modelId,credentialConfigured,
+    catalogSource:entry?(listed?'discovered':'configured'):'native',entitlement:'unknown',pinned:entry?.pinned.has(m.modelId)??false,
+    images:entry?(manual?.images??listed?.images??null):m.supportsImages===true,
+    thinking:{supported:entry&&declared==null?null:m.reasoning===true,levels:entry&&declared==null?null:levels,
+     source:!entry?'native-model-definition':manual?.reasoning!=null?'configured-metadata':listed?.reasoning!=null?'service':'unknown'}});
   }
-  return [...list.values()];
+  return [...list.values()].sort((a,b)=>Number(b.pinned)-Number(a.pinned));
  }
- sourceSummary(entry,credential,revision,storedDiscovery){
-  const models=(entry.models??[]).map(m=>m&&text(m.id,200)?{id:m.id,...(text(m.name,200)?{name:m.name}:{}),reasoning:m.reasoning===true?true:m.reasoning===false?false:null,images:typeof m.images==='boolean'?m.images:null,metadataSource:'configured'}:null).filter(Boolean);
+ sourceSummary(entry,credential,prefs,storedDiscovery){
+  const models=(entry.models??[]).map(m=>m&&text(m.id,200)?{id:m.id,...(text(m.name,200)?{name:m.name}:{}),...(m.contextWindow?{contextWindow:m.contextWindow}:{}),reasoning:m.reasoning===true?true:m.reasoning===false?false:null,images:typeof m.images==='boolean'?m.images:null,metadataSource:'configured'}:null).filter(Boolean);
   const oauth=credential?.type==='oauth'&&credential.hasAuth!==false;
   const keyConfigured=entry.hasApiKey===true||credential?.hasAuth===true;
-  return {provider:entry.provider,revision,type:oauth?'oauth':'api',baseUrl:this.safeUrl(entry.baseUrl),...(entry.api?{api:entry.api}:{}),credential:{configured:keyConfigured,kind:oauth?'oauth':keyConfigured?'api-key':'none'},models,discovery:discoveryDTO(storedDiscovery)};
+  return {provider:entry.provider,revision:prefs?.revision??1,type:oauth?'oauth':'api',baseUrl:this.safeUrl(entry.baseUrl),...(entry.api?{api:entry.api}:{}),
+   discoveryMode:prefs?.discoveryMode??'manual',displayName:prefs?.displayName??'',pinned:prefs?.pinned??[],hidden:prefs?.hidden??[],
+   credential:{configured:keyConfigured,kind:oauth?'oauth':keyConfigured?'api-key':'none'},models,
+   discovery:discoveryDTO(currentSnapshot(storedDiscovery,entry),this.catalog.pending.has(entry.provider))};
  }
  async status(){await this.queue;const worker=this.requireWorker();
-  const [credentials,providers,models,defaults,defaultsVersion,revisions,discovery]=await Promise.all([worker.request('authList'),worker.request('providerList'),this.models(),this.defaults(),this.recordVersion(),this.readRevisions(),this.readDiscovery()]);
+  const [credentials,providers,catalog,defaults,defaultsVersion,revisions,discovery]=await Promise.all([worker.request('authList'),worker.request('providerList'),worker.request('models'),this.defaults(),this.recordVersion(),this.readRevisions(),this.readDiscovery()]);
+  const models=this.projectModels(catalog,providers,revisions,discovery);
+  this.catalog.schedule(revisions.sources,discovery.sources,providers.providers);
   const credentialBy=new Map((credentials?.credentials??[]).map(c=>[c.provider,c]));
   const sources=new Map();
-  for(const entry of providers?.providers??[]){if(!text(entry.provider,64))continue;sources.set(entry.provider,this.sourceSummary(entry,credentialBy.get(entry.provider),revisions.sources[entry.provider]?.revision??1,discovery.sources[entry.provider]));}
+  for(const entry of providers?.providers??[]){if(!text(entry.provider,64))continue;sources.set(entry.provider,this.sourceSummary(entry,credentialBy.get(entry.provider),revisions.sources[entry.provider],discovery.sources[entry.provider]));}
   for(const [provider,credential] of credentialBy){
    if(credential.hasAuth===false||sources.has(provider))continue;
    sources.set(provider,{provider,revision:revisions.sources[provider]?.revision??1,type:credential.type==='oauth'?'oauth':'api',baseUrl:'',credential:{configured:true,kind:credential.type==='oauth'?'oauth':'api-key'},models:[],discovery:discoveryDTO(discovery.sources[provider])});
   }
   const configured=models.length;
-  return {sources:[...sources.values()],models,defaults,defaultsVersion,modelSync:await this.getModelSync(),login:this.loginStatus(),notice:configured?`目录模型 ${models.length} 个（手动配置/内置目录；凭据已配置不代表服务端授权）。保存默认模型后同步在线角色；忙会话在当前回合结束后应用，原会话身份保持。`:'尚无已配置凭据的目录模型：请登录账号、配置API源或刷新。凭据可用不代表服务端授权任何模型。'};
+  return {sources:[...sources.values()],models,defaults,defaultsVersion,modelSync:await this.getModelSync(),login:this.loginStatus(),notice:configured?`目录模型 ${models.length} 个（自动发现、手动配置和内置目录均不代表推理授权）。保存默认模型后同步在线角色；忙会话在当前回合结束后应用，原会话身份保持。`:'尚无已配置凭据的目录模型：请登录账号、配置API源或刷新。凭据可用不代表服务端授权任何模型。'};
  }
  saveApi(payload){const p=validateApiSource(payload);return this.serial(async()=>{
   this.refuseMutationDuringLogin(p.provider);
@@ -276,28 +331,56 @@ export class ProviderSettings {
     revisions.sources[p.provider]={revision:1,updatedAt:new Date().toISOString(),initializedFrom:'pre-existing-source'};
    }
    if(p.expectedRevision!==current)fail('此源已被其他修改更新；请刷新后重试，不覆盖他人改动。');
-   if(p.credential.action==='keep'&&originOf(existing.baseUrl)!==originOf(p.baseUrl)&&p.credential.confirmNewOrigin!==true)fail('API地址来源已变化；保留原密钥复用到新地址需明确确认，或改为输入新密钥。');
+   if(p.operation==='update'&&p.credential.action==='keep'&&originOf(existing.baseUrl)!==originOf(p.baseUrl)&&p.credential.confirmNewOrigin!==true)fail('API地址来源已变化；保留原密钥复用到新地址需明确确认，或改为输入新密钥。');
   }
-  await worker.request('providerUpsert',{provider:p.provider,baseUrl:p.baseUrl,api:p.api,...(p.credential.action==='replace'?{apiKey:p.credential.value}:{preserveApiKey:true,...(p.credential.confirmNewOrigin===true?{confirmNewOrigin:true}:{})}),models:p.models});
-  const revision=(revisions.sources[p.provider]?.revision??0)+1;
-  revisions.sources[p.provider]={revision,updatedAt:new Date().toISOString()};
-  await this.writeRevisions(revisions);
+  const previous=revisions.sources[p.provider];
+  const revision=(previous?.revision??0)+1;
+  const modelPreferences=p.operation==='preferences';
+  const identityChanged=!modelPreferences&&(!existing||p.credential.action==='replace'||existing.baseUrl.replace(/\/+$/,'')!==p.baseUrl||(existing.api??'openai-completions')!==p.api);
+  const preferencesOnly=modelPreferences||(!identityChanged&&Object.keys(p.preferences).length>0&&isDeepStrictEqual(existing.models,p.models));
   const discovery=await this.readDiscovery();
-  const stored=discovery.sources[p.provider];
-  if(stored&&stored.status==='succeeded'&&!stored.stale){stored.stale=true;stored.lastSucceededAt=stored.fetchedAt;stored.revision=revision;await this.writeDiscovery(discovery);}
+  const priorCatalog=existing&&currentSnapshot(discovery.sources[p.provider],existing);
+  const mode=p.preferences.discoveryMode??previous?.discoveryMode??'manual';
+  if(!modelPreferences&&!p.models.length&&mode==='manual'&&(identityChanged||!priorCatalog?.models.some(m=>!m.nonChat)))fail('请提供模型或启用自动同步。');
+  if(!preferencesOnly)await worker.request('providerUpsert',{provider:p.provider,baseUrl:p.baseUrl,api:p.api,...(p.credential.action==='replace'?{apiKey:p.credential.value}:{preserveApiKey:true,...(p.credential.confirmNewOrigin===true?{confirmNewOrigin:true}:{})}),models:p.models});
+  const next={...previous,instanceId:previous?.instanceId??randomUUID(),revision,updatedAt:new Date().toISOString(),...p.preferences};
+  next.sourceRevision=preferencesOnly?(previous.sourceRevision??previous.revision):revision;
+  revisions.sources[p.provider]=next;
+  await this.writeRevisions(revisions);
+  if(modelPreferences){
+   this.catalog.notify();
+   return {saved:true,revision,source:this.sourceSummary(existing,credentials.credentials.find(c=>c.provider===p.provider),next,priorCatalog)};
+  }
+  if(identityChanged&&discovery.sources[p.provider]){
+   delete discovery.sources[p.provider];await this.writeDiscovery(discovery);
+  }
   let application={applied:0,pending:0,failed:[],sessions:[]};
-  if(this.onSourceSaved){
-   try{application=await this.onSourceSaved(p.provider,{revision})??application;}
+  if(!preferencesOnly&&this.onSourceSaved){
+   let awaitCatalog=this.rebind?.get(p.provider);
+   if(identityChanged&&existing&&priorCatalog?.complete){
+    awaitCatalog??=new Set();
+    for(const model of priorCatalog.models)if(!model.nonChat)awaitCatalog.add(model.id);
+   }
+   if(awaitCatalog){
+    for(const model of p.models)awaitCatalog.delete(model.id);
+    if(awaitCatalog.size)(this.rebind??=new Map()).set(p.provider,awaitCatalog);
+    else this.rebind?.delete(p.provider);
+   }
+   try{application=await this.onSourceSaved(p.provider,{revision,...(awaitCatalog?.size?{awaitCatalog}:{})})??application;}
    catch{
     // Persistence succeeded; report that live application could not be
     // confirmed instead of swallowing it behind saved:true.
     application={applied:0,pending:0,failed:[{message:'源已保存，但未能确认在线Agent已刷新；原会话保持，可重试保存源。',code:'PI_PROVIDER_APPLY_UNKNOWN'}],sessions:[]};
    }
   }
-  const [afterProviders,afterCredentials,afterDiscovery]=await Promise.all([worker.request('providerList'),worker.request('authList'),this.readDiscovery()]);
+  const [afterProviders,afterCredentials]=await Promise.all([worker.request('providerList'),worker.request('authList')]);
   const saved=(afterProviders?.providers??[]).find(e=>e.provider===p.provider);
   if(!saved)fail('源保存后未出现在私有目录中；请刷新。');
-  return {saved:true,revision,source:this.sourceSummary(saved,(afterCredentials?.credentials??[]).find(c=>c.provider===p.provider),revision,afterDiscovery.sources[p.provider]),application};
+  if(next.discoveryMode==='auto'&&(identityChanged||previous?.discoveryMode!=='auto'||!discovery.sources[p.provider])){
+   void this.catalog.discover(p.provider,revision,true).catch(()=>{});
+  }
+  this.catalog.notify();
+  return {saved:true,revision,source:this.sourceSummary(saved,(afterCredentials?.credentials??[]).find(c=>c.provider===p.provider),next,discovery.sources[p.provider]),application};
  });}
  saveDefaults(payload,options={}){
   const value=validateRoleDefaults(payload);
@@ -322,28 +405,11 @@ export class ProviderSettings {
    return {saved:true,defaultsVersion:createHash('sha256').update(serialized).digest('hex'),modelSync};
   });
  }
+ refreshCatalog(payload){return this.catalog.refresh(payload);}
  async discover(payload){
   if(!payload||typeof payload!=='object'||Array.isArray(payload))fail('发现请求无效。');
   if(payload.provider!==undefined){
-   if(!text(payload.provider,64)||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(payload.provider)||!Number.isInteger(payload.expectedRevision))fail('发现请求无效。');
-   return this.serial(async()=>{
-    const worker=this.requireWorker();
-    const revisions=await this.readRevisions();
-    const current=revisions.sources[payload.provider]?.revision;
-    if(!Number.isInteger(current))fail('此源尚未保存；请先保存源后再发现模型。');
-    if(payload.expectedRevision!==current)fail('此源已被其他修改更新；请刷新后重试。');
-    const normalized=normalizeDiscoveryResult(await worker.request('providerDiscover',{provider:payload.provider},{timeoutMs:40000}));
-    const discovery=await this.readDiscovery();
-    const previous=discovery.sources[payload.provider];
-    if(normalized.status==='succeeded'){
-     discovery.sources[payload.provider]={status:'succeeded',protocol:normalized.protocol,fetchedAt:normalized.fetchedAt,models:normalized.models,stale:false,revision:current};
-    }else{
-    const kept=Array.isArray(previous?.models)&&previous.models.length?{models:previous.models,lastSucceededAt:previous.lastSucceededAt??previous.fetchedAt,stale:true}:{};
-    discovery.sources[payload.provider]={status:normalized.status,protocol:normalized.protocol,fetchedAt:normalized.fetchedAt,...kept,...(normalized.error?{error:normalized.error}:{})};
-    }
-    await this.writeDiscovery(discovery);
-    return {...normalized,entitlement:'unknown',provider:payload.provider,sourceRevision:current};
-   });
+   return this.catalog.discover(payload.provider,payload.expectedRevision);
   }
   // Draft discovery: the key is write-only for this one bounded listing
   // request and is never stored or echoed.
@@ -353,11 +419,9 @@ export class ProviderSettings {
   let url;try{url=new URL(payload.baseUrl);}catch{fail('请输入有效API地址。');}
   if(!['https:','http:'].includes(url.protocol)||url.username||url.password||url.search||url.hash)fail('API地址须为无凭据和查询参数的HTTP(S)地址。');
   if(!['openai-completions','openai-responses','anthropic-messages'].includes(payload.api??'openai-completions'))fail('请选择支持的API协议。');
-  return this.serial(async()=>{
-   const worker=this.requireWorker();
-   const normalized=normalizeDiscoveryResult(await worker.request('providerDiscover',{baseUrl:url.href.replace(/\/+$/,''),api:payload.api??'openai-completions',apiKey:credential.value},{timeoutMs:40000}));
-   return {...normalized,entitlement:'unknown',draftToken:randomUUID()};
-  });
+  const worker=this.requireWorker();
+  const normalized=normalizeDiscoveryResult(await this.catalog.limited(()=>worker.request('providerDiscover',{baseUrl:url.href.replace(/\/+$/,''),api:payload.api??'openai-completions',apiKey:credential.value},{timeoutMs:40000})));
+  return {...normalized,entitlement:'unknown',draftToken:randomUUID()};
  }
  remove(payload){if(!payload||Object.keys(payload).some(k=>!['provider','confirm'].includes(k))||!text(payload.provider,64)||payload.confirm!==payload.provider)fail('请输入完整源ID确认移除。');return this.serial(async()=>{
   this.refuseMutationDuringLogin(payload.provider);
@@ -370,6 +434,7 @@ export class ProviderSettings {
   const [revisions,discovery]=await Promise.all([this.readRevisions(),this.readDiscovery()]);
   delete revisions.sources[provider];delete discovery.sources[provider];
   await Promise.all([this.writeRevisions(revisions),this.writeDiscovery(discovery)]);
+  this.catalog.notify();
   return {removed:true};});}
  loginStatus(){if(!this.login)return null;const {id,state,output}=this.login;return {id,state,output};}
  /** Serialized-boundary guard: an active login may be about to store a
@@ -463,6 +528,7 @@ export class ProviderSettings {
   return this.loginStatus();
  }
  async stop(){
+  this.catalog.stop();
   if(this.login){
    this.login.cleanup?.();this.login.cleanup=null;clearTimeout(this.login.timer);
    this.login.state='cancelled';this.login=null;

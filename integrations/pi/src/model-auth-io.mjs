@@ -4,12 +4,11 @@ import path from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {pathToFileURL} from 'node:url';
 import {AsyncLocalStorage} from 'node:async_hooks';
-import {ModelRuntime} from '@earendil-works/pi-coding-agent';
+import {createCatalogRuntime,DISCOVERY_FILE} from './model-catalog.mjs';
 import {windowsBridge} from './journal-io.mjs';
 import {createReadEvidenceJournal} from './read-evidence-journal.mjs';
 const sdkRoot=path.resolve(import.meta.dirname,'../node_modules/@earendil-works/pi-coding-agent');
 const {AuthStorage}=await import(pathToFileURL(path.join(sdkRoot,'dist/core/auth-storage.js')));
-const {ModelConfig}=await import(pathToFileURL(path.join(sdkRoot,'dist/core/model-config.js')));
 const {FileModelsStore}=await import(pathToFileURL(path.join(sdkRoot,'dist/core/models-store.js')));
 const fail=(code,message,cause)=>Object.assign(Error(message,{cause}),{code});
 const missing=e=>e.code==='WIN32_IO_ERROR'&&e.win32Code===2;
@@ -43,7 +42,7 @@ export async function createOwnerModelAuthIO({agentDir,privateRoot=process.env.N
   evidence.retain({name,path:path.join(agentDir,name),parentIdentity,fileIdentity:identity??null},bytes);
  }
  function observe(name){
-  check();if(!names.has(name))throw fail('PI_MODEL_AUTH_SCOPE','Unsupported private configuration member');
+  check();if(!names.has(name)&&name!==DISCOVERY_FILE)throw fail('PI_MODEL_AUTH_SCOPE','Unsupported private configuration member');
   let parent,file,primary;
   try{
    parent=openAgent();const observation={name,parentIdentity:parent.identity(),bytes:null};
@@ -52,7 +51,7 @@ export async function createOwnerModelAuthIO({agentDir,privateRoot=process.env.N
    parent.verify();retain(observation);
    // Upstream credential reload can swallow parse failures and reuse cached
    // values. Validate before handing bytes over, without retaining V8 excerpts.
-   if(observation.bytes!==null&&name!=='models.json'){
+   if(observation.bytes!==null&&name!=='models.json'&&name!==DISCOVERY_FILE){
     const content=observation.bytes.toString('utf8').replace(/^\uFEFF/,'');
     if(content){
      let parsed;try{parsed=JSON.parse(content);}catch{throw fail('PI_MODEL_AUTH_INVALID','Invalid private configuration JSON');}
@@ -131,17 +130,12 @@ export async function createOwnerModelAuthIO({agentDir,privateRoot=process.env.N
  const guarded=target=>new Proxy(target,{get(object,key){const value=Reflect.get(object,key,object);if(typeof value!=='function')return value;
   return (...args)=>{check();const result=value.apply(object,args);check();return result?.then?result.then(v=>{check();return v;},cause=>{check();throw cause;}):result;};
  }});
- const loadModelConfig=async file=>{
-  check();if(file!==path.join(agentDir,'models.json'))throw fail('PI_MODEL_AUTH_SCOPE','Unexpected model configuration path');
-  const observation=observe('models.json');
-  const config=await ModelConfig.load(file,async()=>observation.bytes===null?' {"providers":{}} ':observation.bytes.toString('utf8'));
-  // SDK parse messages include V8 excerpts; schema messages include field names.
-  // Preserve the invalid-config outcome, not content-derived diagnostics.
-  return config.getError()?new ModelConfig(new Map(),'Invalid models.json schema or JSON; inspect the private configuration file locally'):config;
- };
  return Object.freeze({
   storage,
   readModels(){return observe('models.json').bytes?.toString('utf8');},
+  // Read-only: desktop publishes snapshots. Record absence as well as bytes
+  // through the same anchored model/auth journal as models.json.
+  readDiscovery(){return observe(DISCOVERY_FILE).bytes?.toString('utf8');},
   async updateModels(fn){return storage('models.json').withLockAsync(fn);},
   createCredentials(){
    const credentials=AuthStorage.fromStorage(storage('auth.json'));
@@ -157,8 +151,21 @@ export async function createOwnerModelAuthIO({agentDir,privateRoot=process.env.N
   },
   createModelsStore(){return guarded(new FileModelsStore(undefined,storage('models-store.json')));},
   async createModelRuntime(options={}){
-   const runtime=await ModelRuntime.create({...options,authPath:path.join(agentDir,'auth.json'),modelsPath:path.join(agentDir,'models.json'),
-    credentials:this.createCredentials(),modelsStore:this.createModelsStore(),loadModelConfig});
+   const modelsStore=this.createModelsStore();
+   if(options.onlineCatalog){
+    // Pi reads the store again after resolving the provider credential and
+    // immediately before invoking its online catalog adapter. Confirm those
+    // reads, not just the configuration read at runtime construction.
+    const read=modelsStore.read;
+    modelsStore.read=async(provider,request)=>{
+     const stored=await read(provider,request);
+     request?.signal?.throwIfAborted();
+     (beforeProviderRequest??flushEvidence)();
+     return stored;
+    };
+   }
+   const runtime=await createCatalogRuntime(agentDir,{...options,
+    credentials:this.createCredentials(),modelsStore},this);
    // Pi 1.4.0 resolves request-time credentials here, immediately before
    // calling the provider adapter, including adapters that do not use fetch.
    const prepareRequest=runtime.prepareRequest.bind(runtime);

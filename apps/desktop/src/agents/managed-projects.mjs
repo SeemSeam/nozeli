@@ -27,6 +27,8 @@ import {WorkChanges} from './managed/work-changes.mjs';
 import {THINKING_LEVELS} from './managed/provider-settings.mjs';
 import {TargetModelIntents} from './managed/target-model-intent.mjs';
 const MODEL_ERROR_MESSAGES={
+ PI_MODEL_CHANGE_FAILED:'模型变更未确认生效，请核对选择或重新保存。',
+ PI_CONFIGURATION_CONFLICT:'模型配置存在冲突，未覆盖原会话配置。',
  PI_NO_MODEL:'所选模型当前不可用或未配置；原会话保持原模型。',
  PI_BUSY:'当前回合执行中；模型设置将在回合结束后的空闲边界应用。',
  PI_PROVIDER_CONFLICT:'源配置冲突；原会话保持原模型。',
@@ -85,6 +87,7 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
   const launch=windows&&terminalAppRoot?spec=>launchWindowsSystemTerminal({...spec,appRoot:terminalAppRoot}):undefined;
   this.systemTerminals=new SystemTerminalBridge({root:path.join(this.root,'terminal-tickets'),profileRoot:userDataDir,helper,launch});
   this.activeProjectId=null;this.projectActivity=new Map();this.resourceFlights=new Map();
+  this.pendingWorkspaceStops=new Map();
   this.serviceRoleModels=new Map();
   // The global agent-limit preference write must use the registered profile
   // record path (native IO with read/write CAS revisions) on the Windows
@@ -130,14 +133,14 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
   }
   return sync;
  }
- async applyProviderUpdate(provider,{revision}={}){
+ async applyProviderUpdate(provider,{revision,awaitCatalog,resumeCatalog}={}){
   const application={applied:0,pending:0,failed:[],sessions:[]};
   if(this.stopping||!provider)return application;
-  this.serviceFaults.updateSourceRevision(provider,Number.isSafeInteger(revision)?revision:await this.providerSourceRevision(provider));
+  if(!resumeCatalog)this.serviceFaults.updateSourceRevision(provider,Number.isSafeInteger(revision)?revision:await this.providerSourceRevision(provider));
   await Promise.all([...this.controllers.values()].map(async controller=>{
    if(controller.stopping||typeof controller.applyProviderUpdate!=='function')return;
    try{
-    const result=await controller.applyProviderUpdate(provider);
+    const result=await controller.applyProviderUpdate(provider,{awaitCatalog,resumeCatalog});
     application.applied+=result.applied;application.pending+=result.pending;application.failed.push(...result.failed);application.sessions.push(...(result.sessions??[]));
    }catch{application.failed.push({message:'源已保存，但一个项目未能刷新其在线Agent；原会话保持，可重试保存源。'});}
   }));
@@ -152,7 +155,8 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
     // verification, without opening their former business metadata or absent UI.
     const providers=project.removed?(await this.host.storage.getLocalRecord(project.id,'managed:providers'))?.value??{}:await this.host.storage.getLocal(project.id,'managed:providers')??{};
     for(const [target,record] of Object.entries(providers)){
-     const live=this.controllers.get(project.id)?.sessions?.get(target);if(live&&!live.closed)continue;
+     const owner=this.controllers.get(project.id)??this.pendingWorkspaceStops.get(project.id)?.controller;
+     const live=owner?.sessions?.get(target);if(live&&!live.closed)continue;
      const slot=[...this.processBudget.slots].find(slot=>slot.projectId===project.id&&slot.target===target)??this.processBudget.restoreSlot(project.id,target);
      records.push({runtime:await managedRuntime(this.host.storage,project.id),record,slot});
     }
@@ -191,20 +195,57 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
   const projectNames=new Map([[null,'Nozeli 全局']]);for(const agent of agents){if(!projectNames.has(agent.projectId)){try{const project=await this.host.requireProject(agent.projectId);projectNames.set(agent.projectId,project.name??project.title??null);}catch{projectNames.set(agent.projectId,null);}}agent.projectName=projectNames.get(agent.projectId);const work=this.controllers.get(agent.projectId)?.store?.state?.works?.find(w=>w.id===agent.target);if(work?.name)agent.workName=work.name;}
   return {globalLimit:this.processBudget.limit,globalUsed:this.processBudget.used,projectLimit,projectUsed,projectPendingVerification,agents};
  }
+ // Capture only predecessors before publishing this operation. A connection
+ // arriving later waits for this operation, never the other way round.
+ async withWorkspaceOperation(id,run){
+  if(!id)return run();
+  const prior=this.resourceFlights.get(id),connecting=this.flights.get(id);
+  const operation=(async()=>{
+   await prior?.catch(()=>{});await connecting;
+   this.host.storage.assertActive(id);
+   // assertActive admits a pre-hold operation while lifecycle drains it.
+   if(this.stopping||this.controllers.get(id)?.stopping)throw new HostError('PROJECT_STOPPING','项目正在停用，请稍后重试');
+   await this.drainWorkspaceStop(id);
+   return run();
+  })();
+  this.resourceFlights.set(id,operation);
+  try{return await operation;}finally{if(this.resourceFlights.get(id)===operation)this.resourceFlights.delete(id);}
+ }
+ async withTemporaryWorkspace(projectId,project,run){
+  const storage=this.host.storage;
+  let store;
+  try{
+   store=await Workspace.open(await managedRuntime(storage,projectId),project.root,{storage,projectId,recoverStale:true});
+   return await run(store);
+  }catch(error){
+   if(error.retainedWorkspace)this.pendingWorkspaceStops.set(projectId,{store:error.retainedWorkspace,error:error.cleanupError});
+   throw error;
+  }finally{
+   if(store)try{await store.close();}catch(error){this.pendingWorkspaceStops.set(projectId,{store,error});throw error;}
+  }
+ }
  async saveResourceLimits(payload={}){
   if(!payload||typeof payload!=='object'||Array.isArray(payload)||Object.keys(payload).some(key=>!['globalLimit','projectId','projectLimit'].includes(key)))throw new HostError('INVALID_PAYLOAD','Agent 设置参数无效');
   const {globalLimit,projectId,projectLimit}=payload;validateAgentLimit(globalLimit);if(projectLimit!==undefined){validateAgentLimit(projectLimit,{project:true});if(!projectId)throw new HostError('INVALID_PAYLOAD','项目 Worker 设置需要当前项目');}
   this.validateResourceProject(projectId);
   const run=async()=>{
   await this.initializeResources();if(projectId)await this.host.requireProject(projectId);
-  const prior=this.resourceFlights.get(projectId),connecting=this.flights.get(projectId);
-  const operation=(async()=>{
-   await prior?.catch(()=>{});await connecting;let store=this.controllers.get(projectId)?.store,owned=false;
-   if(projectLimit!==undefined&&!store){const project=await this.host.requireProject(projectId);store=await Workspace.open(await managedRuntime(this.host.storage,projectId),project.root,{storage:this.host.storage,projectId,recoverStale:true});owned=true;}
-   try{await this.processBudget.save(globalLimit,async()=>{if(projectLimit!==undefined)await store.mutate(()=>{const used=store.used();if(projectLimit<used)throw Object.assign(Error(`项目 Worker 数量不能低于当前占用 ${used}（包括暂停、待审阅与关闭中工作）`),{code:'AGENT_LIMIT_IN_USE'});store.state.limit=projectLimit;});});this.controllers.get(projectId)?.changed?.();}
-   finally{if(owned)await store.close();}
-  })();if(projectId)this.resourceFlights.set(projectId,operation);
-  try{await operation;return this.resourceStatus(projectId);}finally{if(this.resourceFlights.get(projectId)===operation)this.resourceFlights.delete(projectId);}
+  await this.withWorkspaceOperation(projectId,async()=>{
+   const save=async store=>{
+    await this.processBudget.save(globalLimit,async()=>{
+     if(projectLimit!==undefined)await store.mutate(()=>{
+      const used=store.used();
+      if(projectLimit<used)throw Object.assign(Error(`项目 Worker 数量不能低于当前占用 ${used}（包括暂停、待审阅与关闭中工作）`),{code:'AGENT_LIMIT_IN_USE'});
+      store.state.limit=projectLimit;
+     });
+    });
+    this.controllers.get(projectId)?.changed?.();
+   };
+   const store=this.controllers.get(projectId)?.store;
+   if(projectLimit!==undefined&&!store)return this.withTemporaryWorkspace(projectId,await this.host.requireProject(projectId),save);
+   return save(store);
+  });
+  return this.resourceStatus(projectId);
   };return projectId?this.host.storage.withProjectOperation(projectId,run):run();
  }
  async setActiveProject(id){
@@ -435,6 +476,37 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
   if(!await this.host.storage.getLocal(id,backupKey))await this.host.storage.putLocal(id,backupKey,{ownerId:destination.ownerId,threadId:destination.threadId,text:original.text,updatedAt:new Date().toISOString()});
   return controller.replaceNativeDraft(destination.target,destination.ownerId,expectedText,text);
  }
+ // Timeouts bound callers, not ownership. Keep the exact operation until it
+ // settles; a rejected close can only be retried on the original owner.
+ finishWorkspaceStop(id,record,options){
+  if(record.flight)return record.flight;
+  const {controller,store}=record;
+  const flight=(async()=>{
+   if(controller){
+    const receipt=await controller.stop(options);
+    if(receipt?.confirmationComplete!==true||(store?.custody&&!store.closed))throw new HostError('PI_EXIT_UNCONFIRMED','项目进程停稳未确认；保留执行现场');
+   }else await store.close();
+   this.noteHostRelease(id,record);
+   this.disposeEntryServices(id);
+   this.pendingWorkspaceStops.delete(id);
+  })();
+  record.flight=flight;
+  flight.catch(error=>{record.error=error;record.flight=null;});
+  return flight;
+ }
+ async drainWorkspaceStop(id){
+  const record=this.pendingWorkspaceStops.get(id);if(!record)return;
+  try{await boundedProjectWait(this.finishWorkspaceStop(id,record),{timeoutMs:this.stopTimeoutMs});}
+  catch(cause){throw Object.assign(new HostError('WORKSPACE_HOST_BUSY','此项目上次关闭尚未确认，工作区仍受保护，请稍后重试'),{cause});}
+ }
+ async retireFailedController(id,controller,error){
+  this.controllers.delete(id);this.idleLifecycle.forget(id);
+  controller.stopping=true;
+  const record={controller,store:controller.store};
+  this.pendingWorkspaceStops.set(id,record);
+  try{await boundedProjectWait(this.finishWorkspaceStop(id,record),{timeoutMs:this.stopTimeoutMs});}
+  catch(cleanupError){error.cleanupError=cleanupError;}
+ }
  async reportConnectionError(id,error){
   await this.attention.observe(id,'connection',[{key:'connection',target:error.target||'frontdesk',title:error.code==='CONFIG_SETUP_REQUIRED'?'配置阻断待处理':'连接与恢复待处理',text:error.message,destination:{kind:error.code==='CONFIG_SETUP_REQUIRED'?'settings':'connection',target:error.target||'frontdesk'}}]);
   const status=await this.status(id);this.listener({projectId:id,kind:'managed-state',state:status.state});
@@ -624,7 +696,7 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
   try{raw=JSON.parse(await fs.readFile(path.join(this.piSource.agentDir,'nozeli-source-revisions.json'),'utf8'));}
   catch(error){if(error.code==='ENOENT')return null;throw new HostError('SERVICE_SOURCE_INVALID','服务配置版本无法核实。');}
   if(raw?.schema!==1||!raw.sources||typeof raw.sources!=='object'||Array.isArray(raw.sources))throw new HostError('SERVICE_SOURCE_INVALID','服务配置版本结构无法核实。');
-  const revision=raw.sources[provider]?.revision;
+  const revision=raw.sources[provider]?.sourceRevision??raw.sources[provider]?.revision;
   if(revision===undefined)return null;
   if(!Number.isSafeInteger(revision)||revision<0)throw new HostError('SERVICE_SOURCE_INVALID','服务配置版本无效。');
   return revision;
@@ -662,6 +734,7 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
   this.draftFlights??=new Map();const prior=this.draftFlights.get(id)??Promise.resolve(),connecting=this.flights.get(id);
   const operation=prior.catch(()=>{}).then(async()=>{
     if(connecting){await connecting;const connected=this.controllers.get(id);if(connected)return connected.setDraft(target,value);}
+    await this.drainWorkspaceStop(id);
     await this.host.requireRegisteredProject(id);const state=(await this.projectionSource(id)).state;
     if(!['frontdesk','orchestrator'].includes(target)&&!state.works.some(work=>work.id===target&&!['closing','ended'].includes(work.status)))throw new HostError('INVALID_PAYLOAD','草稿所属工作无效');const drafts=await this.host.storage.getRecovery(id,'managed:drafts')??{};drafts[target]=value;await this.host.storage.putRecovery(id,'managed:drafts',drafts);
   }).finally(()=>{if(this.draftFlights.get(id)===operation)this.draftFlights.delete(id);});this.draftFlights.set(id,operation);return operation;
@@ -805,9 +878,11 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
    if(this.flights.has(id))throw new HostError('COLD_RECOVERY_STATE_INVALID','项目连接尚未完成；冷恢复接续不并入其他连接。');
    if(this.controllers.has(id))throw new HostError('COLD_RECOVERY_STATE_INVALID','项目已有控制器；冷恢复接续不可绕过原宿主获取。');
   }
-  if(!localOnly)await this.initializeResources();await this.resourceFlights.get(id);this.projectActivity.set(id,Date.now());
+  if(!localOnly)await this.initializeResources();this.projectActivity.set(id,Date.now());
   this.host.storage.assertActive(id);
   const project=await (localOnly?this.host.requireRegisteredProject(id):this.host.requireProject(id));let offline=false;if(localOnly)try{await this.host.storage.requireOnline(id);}catch{offline=true;}if(!enable&&!(await this.config(id)).enabled)return this.status(id);
+  if(this.stopping||this.projectStops?.has(id)||this.controllers.get(id)?.stopping)throw new HostError('PROJECT_STOPPING','项目正在停用，未启动新会话');
+  if(coldHandoff)this.assertColdRecoveryIdle(id);
   if(this.flights.has(id)){await this.flights.get(id);return this.connect(id,{enable,startResidents,localOnly});}
   if(this.controllers.has(id)){
    if(!startResidents)return this.status(id);
@@ -815,7 +890,9 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
    const restart=(async()=>{try{await retained.start();this.connectionErrors.delete(id);return this.status(id);}catch(error){let handoff=null,blocked=null;if(error.code==='PI_TOOLS_DIGEST_MISMATCH')try{handoff=await retained.prepareResidentHandoff(error.target);}catch(unsafe){blocked={code:unsafe.code??'HANDOFF_UNSAFE',message:unsafe.message};}this.connectionErrors.set(id,{error:{code:error.code??'RESIDENT_START_FAILED',message:error.message,role:error.target??null,blocked},handoff});throw error;}})().finally(()=>{if(this.flights.get(id)===restart)this.flights.delete(id);});this.flights.set(id,restart);return restart;
   }
   const flight=(async()=>{
-   await this.draftFlights?.get(id);
+   const resources=this.resourceFlights.get(id),drafts=this.draftFlights?.get(id);
+   await resources?.catch(()=>{});await drafts;
+   await this.drainWorkspaceStop(id);
    if(!localOnly){await this.legacy.connectFlight?.get(id);
    const old=this.legacy.projects.get(id);if(old&&this.legacy.roleBusy(old))throw new Error('旧 Agent 有进行中的输入，请先处理再启用三角色');if(old)await this.legacy.stopSlots(old);}
    // Default production composition on the registered Windows desktop storage
@@ -861,7 +938,8 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
     onServiceFault:fact=>this.serviceFaults.observe(id,fact).catch(error=>{this.serviceFaults.markUnknown(id);this.listener({projectId:id,kind:'managed-error',text:'服务故障记账失败；新任务准入已保守阻断：'+error.message});}),
     serviceFaultGate:job=>this.serviceFaults.gateFor(id,job)});
    controller.localSkillImports=this.localSkillImports;
-   try{this.host.storage.assertActive(id);if(this.projectStops?.has(id))throw new HostError('PROJECT_STOPPING','项目正在停用。');}catch(error){controller.stopping=true;try{await boundedProjectWait(controller.stop(),{timeoutMs:this.stopTimeoutMs});}catch{/* the original admission failure stays primary; the stop outcome is retained in the store */}this.noteHostRelease(id,controller);this.disposeEntryServices(id);throw error;}
+   try{this.host.storage.assertActive(id);if(this.projectStops?.has(id))throw new HostError('PROJECT_STOPPING','项目正在停用。');}
+   catch(error){await this.retireFailedController(id,controller,error);throw error;}
    controller.on('state',state=>{const pending=(this.attentionPublish?.get(id)??Promise.resolve()).catch(()=>{}).then(async()=>{if(this.controllers.get(id)!==controller)return;const merged=await this.attentionState(id,state,{connected:true});this.listener({projectId:id,kind:'managed-state',state:merged});});this.attentionPublish??=new Map();this.attentionPublish.set(id,pending);pending.catch(error=>this.listener({projectId:id,kind:'managed-error',text:'待办持久化失败：'+error.message}));for(const other of this.controllers.values())if(other!==controller&&other.store.state.jobs.some(job=>job.status==='queued'&&(!other.sessions.get(job.target)||other.sessions.get(job.target).closed)))other.kick();});controller.on('diagnostic',text=>this.listener({projectId:id,kind:'managed-error',text}));
    controller.on('timeline',timeline=>this.listener({projectId:id,kind:'managed-timeline',timeline}));
    controller.on('activity',event=>{if(this.controllers.get(id)===controller)this.listener({projectId:id,kind:'managed-activity',revision:event.revision});});
@@ -881,6 +959,10 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
    controller.on('state',state=>{if(this.controllers.get(id)!==controller)return;const job=state.jobs?.findLast(j=>j.type==='project-initialization'&&j.context?.projectInstanceId===project.instanceId),status=initializationProjection(project,job),key=JSON.stringify(status);if(controller.initializationEventKey===key)return;controller.initializationEventKey=key;this.listener({projectId:id,kind:'initialization-status',status});});
    controller.on('lifecycle',({target})=>{if(this.controllers.get(id)===controller)this.idleLifecycle.observeTarget(id,controller,target);});
    this.idleLifecycle.observe();
+   if(this.connectionErrors.get(id)?.error?.code==='WORKSPACE_HOST_BUSY'){
+    this.connectionErrors.delete(id);
+    await this.attention.observe(id,'connection',[]).catch(()=>{});
+   }
    if(localOnly)return this.status(id);
    try{
     if(startResidents)await controller.start();
@@ -898,12 +980,13 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
      let handoff=null,blocked=null;try{handoff=await controller.prepareResidentHandoff(e.target);}catch(error){blocked={code:error.code??'HANDOFF_UNSAFE',message:error.message};}
      this.connectionErrors.set(id,{error:{code:e.code,message:e.message,role:e.target??null,blocked},handoff});
      this.listener({projectId:id,kind:'managed-error',text:'Pi工具协议已变化，原会话保留；需要用户确认新会话接手。'});throw e;
-    }if(e.code==='AGENT_PROCESS_LIMIT'){this.connectionErrors.set(id,{error:{code:e.code,message:e.message},handoff:null});throw e;}this.controllers.delete(id);this.idleLifecycle.forget(id);
-    // A failed resident start can leave an unconfirmed owner registration the
-    // stop path must retain; that fenced stop may itself never settle, so the
-    // default connect failure stays bounded instead of hanging on cleanup.
-    await boundedProjectWait(controller.stop(),{timeoutMs:this.stopTimeoutMs}).catch(()=>{});this.noteHostRelease(id,controller);this.disposeEntryServices(id);throw e;}
-  })().finally(()=>this.flights.delete(id));this.flights.set(id,flight);return flight;
+    }if(e.code==='AGENT_PROCESS_LIMIT'){this.connectionErrors.set(id,{error:{code:e.code,message:e.message},handoff:null});throw e;}
+    await this.retireFailedController(id,controller,e);throw e;}
+  })().catch(error=>{
+   if(error.retainedWorkspace&&!this.pendingWorkspaceStops.has(id))this.pendingWorkspaceStops.set(id,{store:error.retainedWorkspace,error:error.cleanupError});
+   if(!this.controllers.has(id)&&!this.pendingWorkspaceStops.has(id))this.disposeEntryServices(id);
+   throw error;
+  }).finally(()=>this.flights.delete(id));this.flights.set(id,flight);return flight;
  }
  // ── Manager-owned explicit cold recovery (public managed.recovery.*) ──────
  // Prepare is read-only: it opens the ORIGINAL retained native inspection
@@ -915,7 +998,7 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
  coldRecoveryEligible(){return this.openController===Controller.open&&windowsProductionManagedStorage(this.host.storage);}
  assertColdRecoveryIdle(id){
   if(this.controllers.has(id))throw new HostError('COLD_RECOVERY_STATE_INVALID','项目已有在线控制器；无需冷恢复。');
-  if(this.flights.has(id)||this.resourceFlights.get(id))throw new HostError('COLD_RECOVERY_BUSY','项目连接或资源操作尚未完成；请稍后核对。');
+  if(this.flights.has(id)||this.resourceFlights.has(id)||this.pendingWorkspaceStops.has(id))throw new HostError('COLD_RECOVERY_BUSY','项目连接、关闭或资源操作尚未完成；请稍后核对。');
  }
  closeColdRecovery(id,record=this.coldRecovery.get(id)){
   if(!record||this.coldRecovery.get(id)!==record)return;
@@ -1258,6 +1341,8 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
     await coldPreparation.flight?.catch(()=>{});
     if(this.coldRecovery.get(id)===coldPreparation&&coldPreparation.phase===COLD_RECOVERY_PREPARED)this.closeColdRecovery(id,coldPreparation);
    }
+   const pending=this.pendingWorkspaceStops.get(id);
+   if(pending)await this.finishWorkspaceStop(id,pending,{lifecycleHold,discardState});
    const controller=this.controllers.get(id);if(controller){controller.started=false;const receipt=await (controller===current?earlyStop:controller.stop({lifecycleHold,discardState}));if(receipt?.confirmationComplete!==true)throw new HostError('PI_EXIT_UNCONFIRMED','项目进程停稳未确认；保留执行现场');this.noteHostRelease(id,controller);}
    else{
     const providers=(discardState?(await this.host.storage.getLocalRecord(id,'managed:providers'))?.value:await this.host.storage.getLocal(id,'managed:providers'))??{};
@@ -1284,7 +1369,22 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
  }
  busy(){return this.flights.size>0||[...this.controllers.values()].some(c=>c.running.size>0||c.closures.size>0);}
  stopVersionsGc(){for(const state of Object.values(this.versionGcState??{})){if(state.timer){clearTimeout(state.timer);state.timer=null;}}}
- async stop(){this.stopping=true;this.idleLifecycle.stop();await this.serviceFaults.stop();this.stopVersionsGc();await this.systemTerminals.stop();await Promise.allSettled([...this.flights.values()]);const drafts=await Promise.allSettled([...(this.draftFlights?.values()??[])]);const results=await Promise.allSettled([...this.controllers.values()].map(c=>c.stop()));await Promise.allSettled([...this.terminalFlights.values()]);await Promise.allSettled([...(this.adoptionCheckpoints??[])]);const reminders=await Promise.allSettled([...(this.attentionPublish?.values()??[]),...this.attention.flights.values()]);this.stopVersionsGc();for(const id of [...this.controllers.keys()])this.disposeEntryServices(id);this.controllers.clear();for(const record of [...(this.coldRecovery?.values()??[])]){try{record.inspection.close();}catch{/* disposal never fabricates a custody result */}}this.coldRecovery?.clear();const error=[...drafts,...results,...reminders].find(r=>r.status==='rejected');if(error)throw error.reason;}
+ async stop(){
+  this.stopping=true;this.idleLifecycle.stop();await this.serviceFaults.stop();this.stopVersionsGc();await this.systemTerminals.stop();
+  await Promise.allSettled([...this.flights.values(),...this.resourceFlights.values()]);
+  const drafts=await Promise.allSettled([...(this.draftFlights?.values()??[])]);
+  for(const [id,controller] of this.controllers){
+   this.pendingWorkspaceStops.set(id,{controller,store:controller.store});
+   this.controllers.delete(id);
+  }
+  const results=await Promise.allSettled([...this.pendingWorkspaceStops].map(([id,record])=>this.finishWorkspaceStop(id,record)));
+  await Promise.allSettled([...this.terminalFlights.values()]);await Promise.allSettled([...(this.adoptionCheckpoints??[])]);
+  const reminders=await Promise.allSettled([...(this.attentionPublish?.values()??[]),...this.attention.flights.values()]);
+  this.stopVersionsGc();
+  for(const record of [...(this.coldRecovery?.values()??[])]){try{record.inspection.close();}catch{/* disposal never fabricates a custody result */}}
+  this.coldRecovery?.clear();
+  const error=[...drafts,...results,...reminders].find(r=>r.status==='rejected');if(error)throw error.reason;
+ }
  async frontdeskMemory(op,p,assertCurrent){
   const action=op.split('.').at(-1),keys=action==='adopt'?['projectId','id','revision','summary']:action==='prepare'?['projectId','sources','description','allowPreview']:['projectId'];
   if(!p||typeof p!=='object'||Array.isArray(p)||Object.keys(p).some(key=>!keys.includes(key))||typeof p.projectId!=='string'||!p.projectId.trim()||p.projectId!==p.projectId.trim())throw new HostError('INVALID_PAYLOAD','工作记忆的项目或参数无效。');
@@ -1438,16 +1538,13 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
    const instanceId=await assertInstance();
    if(action==='intake.withdraw'){
     const storage=this.host.storage;
-    return storage.withProjectOperation(p.projectId,async()=>{
-     storage.assertActive(p.projectId);
+    return storage.withProjectOperation(p.projectId,()=>this.withWorkspaceOperation(p.projectId,async()=>{
      const current=this.controllers.get(p.projectId);
      if(current)return current.intakeWithdraw(p.jobId,instanceId);
      const project=await this.host.requireProject(p.projectId);
      if(project.instanceId!==instanceId)throw new HostError('INTAKE_PROJECT_STALE','项目实例已变化，原请求未撤回。');
-     const store=await Workspace.open(await managedRuntime(storage,p.projectId),project.root,{storage,projectId:p.projectId,recoverStale:true});
-     try{return await store.mutate(()=>withdrawIntakeState(store.state,p.jobId,{projectInstanceId:store.projectInstanceId,storageBlocked:Boolean(store.nativeCommitUnknown)}));}
-     finally{await store.close();}
-    });
+     return this.withTemporaryWorkspace(p.projectId,project,store=>store.mutate(()=>withdrawIntakeState(store.state,p.jobId,{projectInstanceId:store.projectInstanceId,storageBlocked:Boolean(store.nativeCommitUnknown)})));
+    }));
    }
    const source=await this.projectionSource(p.projectId);
    if(source.controller)await source.store.serial;
@@ -1499,7 +1596,7 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
     // project never receives a stale frame's control decision.
     if(typeof p.expectedProjectInstanceId!=='string'||!p.expectedProjectInstanceId||p.expectedProjectInstanceId.length>128)throw new HostError('WORK_CONTROL_INVALID','人工控制需要项目实例绑定。');
     if(p.expectedProjectInstanceId!==project.instanceId)throw new HostError('WORK_CONTROL_INSTANCE_STALE','项目实例已变化，请刷新后重试。');
-    const result=await dispatchWorkControl(this,p);
+    const result=await this.host.storage.withProjectOperation(p.projectId,()=>this.withWorkspaceOperation(p.projectId,()=>dispatchWorkControl(this,p)));
     const current=(await this.host.requireRegisteredProject(p.projectId)).instanceId;
     if(current!==project.instanceId)throw new HostError('WORK_CONTROL_INSTANCE_STALE','项目实例在执行中变化；请核对当前状态。');
     return {...result,projectInstanceId:project.instanceId,workRevision:result?.workRevision??null};
@@ -1601,13 +1698,14 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
    });
   }
   if(action==='todo.manage'){
+   return this.host.storage.withProjectOperation(p.projectId,()=>this.withWorkspaceOperation(p.projectId,async()=>{
     const controller=this.controllers.get(p.projectId);
     if(controller)return controller.manageTodo(p);
     // Local reminder management never requires starting a Provider.
     const {manageTodoState}=await import('../domain/todo-management.mjs');
     const project=await this.host.requireProject(p.projectId);
-    const store=await Workspace.open(await managedRuntime(this.host.storage,p.projectId),project.root,{storage:this.host.storage,projectId:p.projectId,recoverStale:true});
-    try{return await store.mutate(()=>manageTodoState(store.state,p));}finally{await store.close();}
+    return this.withTemporaryWorkspace(p.projectId,project,store=>store.mutate(()=>manageTodoState(store.state,p)));
+   }));
   }
   if(action==='disposition')return this.disposition(p.projectId,p.workId);
   if(action==='work.progress.read')return this.workProgressRead(p.projectId,p.workId);
@@ -1679,7 +1777,13 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
    };
    assertModelCurrent();
    const role=worker?'worker':p.target,defaults=actionName==='inherit'?await this.piSource?.roleDefaultsFor?.(role):null;
-   const selected=actionName==='inherit'?(defaults?.selector?{model:defaults.selector,effort:defaults.effort??null}:null):{model:p.model??intent.desired?.model??intent.effective?.model??resident?.model,effort:p.effort??intent.desired?.effort??resident?.effort??null};
+   // Effort-only edits must not turn a native fallback (or the old model
+   // during a switch) into an explicit override of the saved selection.
+   const choice=intent.desired??intent.override;
+   const selected=actionName==='inherit'?(defaults?.selector?{model:defaults.selector,effort:defaults.effort??null}:null):{
+    model:p.model??choice?.model??session?.queuedModelIntent?.selector??session?.requiredRoleModel??this.serviceRoleModels.get(role)??intent.effective?.model??intent.recorded?.model??resident?.model,
+    effort:p.effort??choice?.effort??intent.effective?.effort??resident?.effort??null
+   };
    if(actionName==='set'&&(!selected?.model||!selected.model.includes('/')))throw new HostError('INVALID_PAYLOAD','缺少模型选择');
    if(actionName==='set'&&this.modelCatalog){const catalog=await this.modelCatalog();if(!catalog.some(model=>model.selector===selected.model||model.provider+'/'+model.id===selected.model))throw new HostError('PI_MODEL_UNAVAILABLE','模型不在当前可用目录中，未保存选择。');}
    const result=await this.modelIntents.request(p.projectId,p.target,{...p,action:actionName},{session,selection:selected,assertCurrent:assertModelCurrent});

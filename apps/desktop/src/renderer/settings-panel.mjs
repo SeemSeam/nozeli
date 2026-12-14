@@ -46,6 +46,7 @@ export function mountSettingsPanel({invoke,configuration,getProjectId=()=>null,i
   }
   authorship.onchange=()=>syncDisplay(true);
   window.nozeli.subscribe('workspace.control',event=>{
+    if(event.type==='provider-catalog-changed'&&dialog.open&&!isDemo()&&['settings-provider','settings-models'].includes(selected))void provider.handleCatalogChanged();
     if(event.type!=='authorship-visibility')return;
     authorship.checked=event.visible;
     if(!savingDisplay){authorshipRequest++;authorship.disabled=false;displayStatus.textContent='';}
