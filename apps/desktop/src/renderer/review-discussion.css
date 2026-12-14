@@ -6,3 +6,29 @@ html[data-workspace-role=review-discussion] .managed-review-discussion{display:f
 html[data-workspace-role=review-discussion] .tag-editor{box-sizing:border-box;width:100%;min-width:0;min-height:64px;color:var(--ink);background:var(--paper)}
 html[data-workspace-role=review-discussion] .managed-review-history{min-height:0;flex:1;overflow:auto}
 @media(max-height:480px){html[data-workspace-role=review-discussion] .local-window-body{overflow:auto}html[data-workspace-role=review-discussion] .managed-review-discussion{height:auto;min-height:100%;overflow:visible}html[data-workspace-role=review-discussion] .managed-review-discussion>.managed-review-history{flex:none;overflow:visible;min-height:auto}html[data-workspace-role=review-discussion] .managed-review-discussion>.tag-composer{padding:8px 12px}}
+
+/* The native client is only 36px tall. Keep the whole bar inside its border. */
+.local-window[data-review-discussion].is-collapsed:has(.discussion-strip){container-type:inline-size;border-color:var(--ui-control-focus)}
+.local-window[data-review-discussion].is-collapsed .local-window-header:has(.discussion-strip){flex:1;min-height:0;gap:4px;padding:0 4px 0 8px;background:var(--paper);cursor:grab}
+.local-window[data-review-discussion].is-collapsed .local-window-header:has(.discussion-strip):active{cursor:grabbing}
+.discussion-strip{display:flex;align-items:center;flex:1;min-width:0;height:100%;overflow:hidden;gap:6px;white-space:nowrap;font-size:13px;line-height:1.3}
+.discussion-strip::before{content:'';flex:0 0 8px;height:14px;background:radial-gradient(circle,var(--muted) 1px,transparent 1.2px) 0 0/4px 5px}
+.discussion-strip>.ui-icon{color:var(--green);width:16px;height:16px}
+.discussion-strip-kind{font-weight:600;flex:none}
+.discussion-strip-name{overflow:hidden;text-overflow:ellipsis;color:var(--muted);font-size:12px}
+.discussion-strip-state,.discussion-strip::after{flex:none;padding:2px 5px;border-radius:5px;background:var(--green-soft);color:var(--green);font-size:12px}
+.discussion-strip-state.needs-attention,.discussion-strip::after{color:var(--amber);background:var(--amber-soft)}
+.discussion-strip:not([hidden])~button[data-local-window-collapse]{height:28px;gap:2px;padding:0 7px;font-size:13px;font-weight:600;color:var(--ui-action-ink);background:var(--ui-action-bg)}
+.discussion-strip:not([hidden])~button[data-local-window-collapse]:hover{filter:brightness(1.12)}
+.discussion-strip:not([hidden])~button[data-local-window-hide]{width:28px;height:28px;flex-basis:28px;background:transparent}
+.discussion-strip:not([hidden])~button[data-local-window-hide]:hover{background:var(--ui-control-hover)}
+.discussion-strip:not([hidden])~button:focus-visible{outline-offset:0}
+/* Recovery controls are available on expansion, never tabbable below the bar. */
+.is-collapsed:has(.discussion-strip)>.local-window-error{display:none}
+.is-collapsed:has(>.local-window-error:not([hidden])) .discussion-strip-state{display:none}
+.is-collapsed:has(>.local-window-error:not([hidden])) .discussion-strip::after{content:'需处理'}
+@container (max-width:240px){.discussion-strip-name{display:none}}
+@container (max-width:220px){.discussion-strip{gap:4px}.discussion-strip>.ui-icon{display:none}}
+@container (max-width:200px){.discussion-strip~button[data-local-window-collapse] .ui-icon-text{display:none}.discussion-strip:not([hidden])~button[data-local-window-collapse]{width:28px;padding:0}}
+@container (max-width:184px){.discussion-strip-state,.is-collapsed .discussion-strip::after{display:none}}
+@container (max-width:142px){.discussion-strip-kind{display:none}.discussion-strip>.ui-icon{display:block}}

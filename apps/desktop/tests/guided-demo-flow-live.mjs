@@ -30,7 +30,7 @@ try {
   }, 'explanation waits for the first real action receipt', 30000);
   assert(await shell.$eval('[data-demo-guide-target]', node => node.dataset.demoGuideTarget === 'project'), 'interface region is highlighted before its explanation');
   await hint.screenshot({path: path.join(harness.root, 'hint-card.png')});
-  mark('one entry, direct start, explanation only after the real open', {reading: reading0.title});
+  mark('full tour selected, explanation only after the real open', {reading: reading0.title});
 
   await harness.until(async () => { const value = await harness.invoke(hint, 'workspace.bootstrap'); return value.model?.visible ? value : null; }, 'hint visible before pausing', 30000);
   await controls.click('[data-demo-control="play"]');

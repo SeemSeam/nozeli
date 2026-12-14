@@ -12,7 +12,8 @@ import {createGuidedDemo} from '../src/main/guided-demo.mjs';
 import {WorkspaceNative} from '../src/main/workspace-native.mjs';
 import {EventEmitter} from 'node:events';
 import {GuidedDemoControls,guidedDemoOverlayLayout} from '../src/main/guided-demo-controls.mjs';
-import {demoSteps,runDemoLayout} from '../src/domain/guided-demo.mjs';
+import {demoChapters,demoCommands,demoSteps,isDemoChapterId,runDemoLayout} from '../src/domain/guided-demo.mjs';
+import {createLayout,reduceLayout} from '../src/domain/workspace-layout.mjs';
 
 function assertOverlayGeometry(layout,width,height){
  for(const rect of Object.values(layout)){
@@ -232,14 +233,14 @@ class BoundaryContents extends EventEmitter{
  send(channel,payload){this.sent.push({channel,payload});this.onSend?.(channel,payload);}
  isDestroyed(){return false;}
 }
-async function demoFixture(t){
+async function demoFixture(t,chapterId='learn'){
  const directory=await scratch(t),userDataDir=path.join(directory,'profile'),examplesRoot=path.join(directory,'examples'),host=new DesktopHost(userDataDir);
  closers.get(directory).push(()=>host.storage.db.close());
  const workspace=new WorkspaceNative({host,userDataDir,origin:'http://127.0.0.1:9000/'});
  const events=[],manager=await createGuidedDemo({host,userDataDir,examplesRoot,appRoot,workspace,onEvent:event=>events.push(event)});
  workspace.guidedDemo=manager;host.guidedDemo=manager;
  manager.lifecycle=new ProjectLifecycle({host,workspace:{layouts:new Map(),closeProject:async()=>{throw Error('preview must never close a project');}},managed:{stopProject:async()=>{throw Error('preview must never stop writers');}},trashItem:async()=>{throw Error('preview must never trash files');}});
- const created=await manager.create({confirmed:true}),scope=workspace.register(new BoundaryContents(),{role:'shell',projectId:created.project.id,windowId:'main'});
+ const created=await manager.create({confirmed:true,chapterId}),scope=workspace.register(new BoundaryContents(),{role:'shell',projectId:created.project.id,windowId:'main'});
  scope.ready=true;
  return {directory,userDataDir,examplesRoot,host,workspace,manager,created,scope,events};
 }
@@ -253,6 +254,10 @@ test('published demo registry uncertainty retains receipts and blocks repeated e
 });
 
 const binding=value=>({projectId:value.project.id,sessionId:value.session.id,epoch:value.session.epoch});
+function currentAction(value){
+ const {chapterId,stepIndex}=value.session,step=demoChapters.find(item=>item.id===chapterId).steps[stepIndex];
+ return {...binding(value),chapterId,stepIndex,command:demoCommands[step.semantic],args:{semantic:step.semantic,stepId:step.id},relPath:step.relPath};
+}
 async function bounded(promise,label,ms=3000){
  let timer;
  try{return await Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(label+' timed out')),ms);})]);}
@@ -263,6 +268,58 @@ async function settlePending(f){
   await f.manager.result(pending.record,{projectId:pending.record.projectId,sessionId:pending.sessionId,epoch:pending.epoch,requestId,ok:false,error:{code:'QA_ABORTED',message:'Test cleanup'}});
  }
 }
+
+test('each independent chapter carries just its prerequisites and original native steps',()=>{
+ const expected={workspace:'map-project map-files map-workspace map-conversation map-todos',markdown:'open-notes md-preview human-edit',annotation:'open-notes local-note discuss-create discuss-send discuss-followup',drawing:'open-image draw-region',review:'frontdesk-ask task-a task-a-done review-open view-diff review-continue task-a-revised review-revised view-diff-revised review-accept',split:'layout-source split',window:'layout-source detach dock',materials:'open-pdf pdf-page open-docx open-pptx',settings:'settings-tour'};
+ assert.deepEqual(demoChapters.map(item=>item.id),['learn',...Object.keys(expected)]);
+ assert.equal(demoChapters[0].steps,demoSteps);assert.equal(demoSteps.at(-1).semantic,'ui.finish');
+ for(const {id,steps} of demoChapters.slice(1)){
+  assert.ok(isDemoChapterId(id));assert.deepEqual(steps.map(step=>step.id),expected[id].split(' '));
+  for(const step of steps)assert.equal(step,demoSteps.find(original=>original.id===step.id));
+ }
+ assert.equal(isDemoChapterId('constructor'),false);
+});
+
+test('chapter selection, seeking and completion respect the selected bounds and reject foreign actions',async t=>{
+ const f=await demoFixture(t,'settings'),{manager,created,scope}=f;
+ await assert.rejects(manager.create({confirmed:true,chapterId:'constructor'}),{code:'DEMO_CHAPTER_INVALID'});
+ const move=(value,action,extra={})=>manager.transition({...binding(value),action,...extra});
+ await assert.rejects(move(created,'chapter',{chapterId:'settings',stepIndex:1}),{code:'DEMO_STEP_INVALID'});
+ await assert.rejects(move(created,'chapter'),{code:'DEMO_CHAPTER_INVALID'});
+ await assert.rejects(move(created,'seek',{chapterId:'learn',stepIndex:0}),{code:'DEMO_CHAPTER_INVALID'});
+ for(const stepIndex of [-1,0.5,1])await assert.rejects(move(created,'seek',{stepIndex}),{code:'DEMO_STEP_INVALID'});
+ const playing=await move(created,'seek',{stepIndex:0,resume:true});assert.equal(playing.session.chapterId,'settings');
+ await assert.rejects(move(playing,'advance',{stepIndex:2}),{code:'DEMO_STEP_INVALID'});
+ await assert.rejects(move(playing,'advance',{stepId:'map-project'}),{code:'DEMO_STEP_INVALID'});
+ await assert.rejects(move(playing,'finish'),{code:'DEMO_STEP_INVALID'});
+ const ask={...currentAction(playing),command:'conversation.ask',args:{semantic:'frontdesk-ask',stepId:'frontdesk-ask'}};
+ await assert.rejects(manager.perform(scope,ask),{code:'DEMO_ARGUMENTS_INVALID'});
+ assert.deepEqual((await manager.state(binding(playing))).messages,[]);
+ const end=await move(playing,'advance',{stepId:'settings-tour',stepIndex:1});
+ await assert.rejects(move(end,'advance'),{code:'DEMO_STEP_INVALID'});
+ const finished=await move(end,'finish');assert.equal(finished.session.status,'finished');
+ const fresh=await move(finished,'chapter',{chapterId:'markdown'}),open=await move(fresh,'play'),action=currentAction(open);
+ await assert.rejects(manager.perform(scope,{...action,chapterId:'annotation'}),{code:'DEMO_CHAPTER_INVALID'});
+ await assert.rejects(manager.perform(scope,{...action,stepIndex:1}),{code:'DEMO_STEP_INVALID'});
+ await assert.rejects(manager.perform(scope,{...action,args:{...action.args,stepId:'layout-source'}}),{code:'DEMO_ARGUMENTS_INVALID'});
+ await assert.rejects(manager.perform(scope,{...action,relPath:'paper.pdf'}),{code:'DEMO_FILE_DENIED'});
+ await assert.rejects(manager.perform(scope,{...action,command:'document.edit'}),{code:'DEMO_ARGUMENTS_INVALID'});
+ await assert.rejects(manager.exit(binding(finished)),{code:'DEMO_SESSION_STALE'});
+});
+
+test('native seek rejects an old chapter model and offsets beyond the live chapter',async t=>{
+ const {workspace,scope,created,manager}=await demoFixture(t,'settings');
+ workspace.shell=scope;
+ const controls=workspace.demoControls,record={ready:true};
+ controls.owner=scope;controls.ownerGeneration=scope.generation;controls.record=record;
+ controls.model={...binding(created),visible:true,chapterId:'settings',stepTotal:demoSteps.length};
+ const seek=stepIndex=>controls.invoke(record,'workspace.demoControls.action',{...binding(created),controlId:'seek',stepIndex});
+ await assert.rejects(seek(1),{code:'DEMO_CONTROLS_DENIED'});
+ const playing=await manager.transition({...binding(created),action:'play'});
+ await seek(0);assert.equal(scope.wc.sent.at(-1).payload.epoch,playing.session.epoch);
+ await manager.transition({...binding(playing),action:'chapter',chapterId:'workspace'});
+ await assert.rejects(seek(0),{code:'DEMO_CONTROLS_DENIED'});
+});
 
 test('manager requires explicit creation, stores private ownership, and stopped manual sends stay fixed offline content',async t=>{
  const f=await demoFixture(t),id=f.created.project.id;
@@ -284,39 +341,61 @@ test('manager requires explicit creation, stores private ownership, and stopped 
  for(const op of ['managed.restart','managed.terminal.attach','managed.binding','managed.models'])await assert.rejects(f.manager.managed(op,{projectId:id}),{code:'DEMO_NATIVE_DISABLED'});
 });
 test('frontdesk ask, task completion and review decisions use the fixed fixture without real workers',async t=>{
- const f=await demoFixture(t);
+ const f=await demoFixture(t,'review');
  // Production wires the shell through registerShell (workspace.shell); the
  // fixture registers the same scope directly, so mirror that assignment or
  // shell-routed demo actions have no record and reject before acceptance.
  f.workspace.shell=f.scope;
- const playing=await f.manager.transition({...binding(f.created),action:'play'});
+ let playing=await f.manager.transition({...binding(f.created),action:'play'});
+ const seek=async id=>{playing=await f.manager.transition({...binding(playing),action:'seek',stepIndex:demoChapters.find(item=>item.id==='review').steps.findIndex(step=>step.id===id)});};
+ const perform=()=>f.manager.perform(f.scope,currentAction(playing));
  // The offline frontdesk reply commits (idempotent by step key), but the
  // step only settles after the real conversation surface shows it; without
  // one the action refuses instead of counting an unseen exchange as done.
- await assert.rejects(f.manager.perform(f.scope,{...binding(playing),command:'conversation.ask',args:{semantic:'frontdesk-ask',stepId:'frontdesk-ask'}}),{code:'DEMO_SURFACE_NOT_READY'});
+ await assert.rejects(perform(),{code:'DEMO_SURFACE_NOT_READY'});
  const askedState=await f.manager.state({projectId:f.created.project.id});
  assert.equal(askedState.messages.at(-2).text.includes('同一时段观测'),true);
  assert.equal(askedState.messages.at(-1).speaker,'agent');
- await assert.rejects(f.manager.perform(f.scope,{...binding(playing),command:'conversation.ask',args:{semantic:'frontdesk-ask',stepId:'frontdesk-ask'}}),{code:'DEMO_SURFACE_NOT_READY'});
+ await assert.rejects(perform(),{code:'DEMO_SURFACE_NOT_READY'});
  assert.equal((await f.manager.state({projectId:f.created.project.id})).messages.length,2,'the ask stays idempotent without a visible conversation');
- const action=(semantic,stepId=semantic)=>({...binding(playing),command:'notification.show',args:{semantic,stepId}});
- await assert.rejects(f.manager.perform(f.scope,action('task-a-done')),{code:'DEMO_TODO_MISSING'});
- await f.manager.mutate(()=>{f.manager.row(playing.project.id).demoWorkId='fixture-work';});
+ await seek('task-a-done');await assert.rejects(perform(),{code:'DEMO_TODO_MISSING'});
+ await seek('task-a');
+ const conversation=f.workspace.register(new BoundaryContents(),{role:'surface',kind:'conversation',projectId:playing.project.id,viewId:'chat',windowId:'main'});
+ conversation.ready=true;f.workspace.surfaces.set(conversation.viewId,conversation);
+ let dispatch;const received=new Promise(resolve=>{dispatch=resolve;});
+ conversation.wc.onSend=(_,payload)=>{if(payload.type==='demo-action')dispatch(payload);};
+ const operation=perform();operation.catch(()=>{});
+ try{
+  const request=await bounded(received,'task submission');
+  const sent=await f.manager.invoke(conversation,'demo.send',{...binding(playing),text:'请整理两种方法的测量数据，并生成一份方法比较报告。',context:{background:true},requestKey:'task'});
+  await f.manager.result(conversation,{...binding(playing),requestId:request.requestId,ok:true});
+  await bounded(operation,'task receipt');assert.equal(f.manager.row(playing.project.id).demoWorkId,sent.requestId);
+ }finally{await settlePending(f);}
+ await seek('task-a-done');
  // The seam replaces only the native-surface receipt, not publication or decisions.
  f.workspace.performDemoAction=async()=>({ok:false,error:{code:'DEMO_SURFACE_NOT_READY'}});
- await assert.rejects(f.manager.perform(f.scope,action('task-a-done')),{code:'DEMO_SURFACE_NOT_READY'});
+ await assert.rejects(perform(),{code:'DEMO_SURFACE_NOT_READY'});
  const {projectId}=binding(playing),call=(name,payload)=>f.manager.managed(name,{projectId,...payload});
  const v1=(await f.manager.state({projectId})).todos[0];assert.equal(v1.revision,1);
- await assert.rejects(f.manager.perform(f.scope,action('task-a-revised')),{code:'DEMO_TODO_MISSING'});
+ await seek('task-a-revised');await assert.rejects(perform(),{code:'DEMO_TODO_MISSING'});
  await assert.rejects(call('todo.manage',{todoId:v1.id,action:'demo-accept'}),{code:'DEMO_TODO_STALE'});
  await call('discussion.send',{todoId:v1.id,objectId:v1.objectId,text:'核对采样时段',requestKey:'discussion'});
- await assert.rejects(f.manager.perform(f.scope,action('task-a-revised')),{code:'DEMO_SURFACE_NOT_READY'});
+ await assert.rejects(perform(),{code:'DEMO_SURFACE_NOT_READY'});
  const [old,v2]=(await f.manager.state({projectId})).todos;assert.equal(old.status,'superseded');assert.equal(v2.workId,v1.workId);assert.equal(v2.revision,2);
- await assert.rejects(f.manager.perform(f.scope,action('decision-accept','review-accept')),{code:'DEMO_SURFACE_NOT_READY'});
+ await seek('review-accept');await assert.rejects(perform(),{code:'DEMO_SURFACE_NOT_READY'});
  const after=await f.manager.state({projectId});assert.equal(after.todos[1].status,'open');assert.ok(!after.messages.some(message=>message.requestId==='decision-accept'));
  const first=await call('review.read',{objectId:v1.objectId}),second=await call('review.read',{objectId:v2.objectId});
  const read=review=>call('changes.read',{changeSetId:review.changeSetId,fileId:review.files[0].changeFileId});
  const [a,b]=await Promise.all([read(first),read(second)]);assert.deepEqual(a.before,b.before);assert.notDeepEqual(a.after,b.after);
+ f.workspace.surfaces.delete(conversation.viewId);
+ const reset=await f.manager.transition({...binding(playing),action:'chapter',chapterId:'drawing'});
+ assert.notEqual(reset.session.id,playing.session.id);assert.equal(reset.session.status,'paused');
+ const state=await f.manager.state({projectId});assert.deepEqual(state.messages,[]);assert.deepEqual(state.todos,[]);
+ await assert.rejects(call('review.read',{objectId:v2.objectId}),{code:'DEMO_REPORT_MISSING'});
+ await assert.rejects(f.manager.send({...binding(playing),text:'late submission'}),{code:'DEMO_SESSION_STALE'});
+ const review=await f.manager.transition({...binding(reset),action:'chapter',chapterId:'review',stepIndex:2});
+ const active=await f.manager.transition({...binding(review),action:'play'});
+ await assert.rejects(f.manager.perform(f.scope,currentAction(active)),{code:'DEMO_TODO_MISSING'});
 });
 
 test('copying project metadata never copies private demo ownership or cleanup authority',async t=>{
@@ -382,6 +461,16 @@ test('restart persists paused status and invalidates previous epochs without rep
  assert.equal((await restarted.managed('managed.status',{projectId:playing.project.id})).state.messages.length,2);
 });
 
+test('the previous wording of the same course recovers the same paused step',async t=>{
+ const f=await demoFixture(t,'workspace'),id=f.created.project.id;
+ const before=await f.manager.transition({...binding(f.created),action:'seek',chapterId:'workspace',stepIndex:3});
+ await f.manager.mutate(()=>{f.manager.row(id).catalogDigest='dfcd38e2687e77b052a2ef2ec7989cdf8a6ca5dfb4b4634edb52101c8028411b';});
+ const restarted=await createGuidedDemo({host:f.host,userDataDir:f.userDataDir,examplesRoot:f.examplesRoot,appRoot,workspace:f.workspace});
+ const {session}=await restarted.state({projectId:id});
+ assert.equal(session.id,before.session.id);assert.equal(session.status,'paused');
+ assert.equal(session.chapterId,'workspace');assert.equal(session.stepIndex,3);
+});
+
 test('an older lesson catalog cannot resume its saved step index in the new course',async t=>{
  const f=await demoFixture(t),id=f.created.project.id,root=f.manager.row(id).root;
  const old=await f.manager.transition({...binding(f.created),action:'seek',chapterId:'learn',stepIndex:20});
@@ -409,13 +498,13 @@ test('replay and cleanup preserve simultaneous visible and hidden user changes i
 });
 
 test('real workspace relay binds sender and generation; paused late atomic save stays paused on original session',async t=>{
- const f=await demoFixture(t),playing=await f.manager.transition({...binding(f.created),action:'play'}),projectId=playing.project.id;
+ const f=await demoFixture(t,'markdown'),playing=await f.manager.transition({...binding(f.created),action:'seek',stepIndex:2,resume:true}),projectId=playing.project.id;
  const surface=f.workspace.register(new BoundaryContents(),{role:'surface',kind:'document',projectId,viewId:'notes',relPath:'research-notes.md',windowId:'main'});
  surface.ready=true;
  f.workspace.surfaces.set(surface.viewId,surface);
  let accept;const dispatched=new Promise(resolve=>{accept=resolve;});
  surface.wc.onSend=(channel,payload)=>{if(channel==='nozeli:workspace-control'&&payload.type==='demo-action')accept(payload);};
- const operation=f.manager.perform(f.scope,{...binding(playing),command:'document.edit',viewId:surface.viewId,relPath:surface.relPath});
+ const operation=f.manager.perform(f.scope,currentAction(playing));
  operation.catch(()=>{});
  try{
  const action=await bounded(Promise.race([dispatched,operation.then(()=>{throw Error('perform settled without a relay');})]),'relay dispatch');
@@ -431,6 +520,8 @@ test('real workspace relay binds sender and generation; paused late atomic save 
  const paused=await f.manager.transition({...binding(playing),action:'pause'});
  await assert.rejects(f.manager.perform(f.scope,{...binding(paused),command:'document.edit'}),{code:'DEMO_PAUSED'});
  await assert.rejects(f.manager.transition({...binding(paused),action:'advance'}),{code:'DEMO_PAUSED'});
+ await assert.rejects(f.manager.transition({...binding(paused),action:'seek',stepIndex:0}),{code:'DEMO_ACTION_PENDING'});
+ await assert.rejects(f.manager.create({confirmed:true,chapterId:'annotation'}),{code:'DEMO_ACTION_PENDING'});
  const file=await f.host.readFile(projectId,surface.relPath);
  const saved=await f.host.save(projectId,surface.relPath,file.digest,file.text+'\nAccepted atomic save\n');
  await f.manager.result(surface,{...receipt,value:{digest:saved.digest}});
@@ -467,6 +558,10 @@ test('an unconfirmed edit cannot be replayed after seeking away, returning, and 
   await assert.rejects(async()=>{const next=await restarted.transition({...binding(back),action:'play'});await restarted.perform(f.scope,action(next));},{code:'DEMO_ACTION_UNCONFIRMED'});
   assert.equal(surface.wc.sent.filter(event=>event.payload.type==='demo-action').length,1);
   assert.equal(away.session.stepIndex,0);
+  f.workspace.surfaces.delete(surface.viewId);
+  const chapter=await restarted.transition({...binding(await restarted.state({projectId:project.id})),action:'chapter',chapterId:'markdown',stepIndex:2});
+  const active=await restarted.transition({...binding(chapter),action:'play'});
+  await assert.rejects(restarted.perform(f.scope,currentAction(active)),{code:'DEMO_ACTION_UNCONFIRMED'});
  }finally{await settlePending(f);}
 });
 
@@ -479,6 +574,19 @@ test('concurrent same-key sends expose one accepted request and exactly one user
  assert.equal(page.entries.length,2);
  assert.deepEqual(page.entries.map(row=>row.speaker),['user','agent']);
  assert.equal(new Set(page.entries.map(row=>row.requestId)).size,1);
+});
+
+test('moving away from the player keeps playing, intentional input still pauses',async t=>{
+ const f=await demoFixture(t,'workspace');let value=f.created,x=0;
+ f.workspace.screen={getCursorScreenPoint:()=>({x,y:10})};
+ for(const reason of ['pointerdown','keydown','beforeinput','wheel']){
+  const playing=await f.manager.transition({...binding(value),action:'play'});
+  x+=200;
+  const moved=await f.manager.invoke(f.scope,'demo.interrupt',{...binding(playing),reason:'pointermove'});
+  assert.equal(moved.session.status,'playing');assert.equal(moved.session.epoch,playing.session.epoch);
+  value=await f.manager.invoke(f.scope,'demo.interrupt',{...binding(moved),reason});
+  assert.equal(value.session.status,'paused');assert.equal(value.session.reason,reason);
+ }
 });
 
 test('foreign-project sender cannot interrupt a known demo session',async t=>{
@@ -576,6 +684,47 @@ test('demo deletion defaults to retention and explicit whole-copy consent is inv
  assert.equal((await fs.stat(path.join(trash,path.basename(root),'my-empty-folder'))).isDirectory(),true);
  assert.equal((await f.manager.state({projectId})).session.status,'removed');
 });
+test('failed live owner retention prevents reentry from replacing the session or layout',async t=>{
+ const f=await demoFixture(t,'markdown'),projectId=f.created.project.id;
+ const layout=await f.workspace.layout(projectId);
+ const owner=f.workspace.register(new BoundaryContents(),{role:'surface',kind:'document',projectId,viewId:'editing',windowId:'main',relPath:'research-notes.md'});
+ owner.ready=true;f.workspace.surfaces.set(owner.viewId,owner);
+ owner.wc.onSend=(channel,detail)=>{
+  if(channel==='nozeli:flush')f.workspace.acknowledge(owner,{requestId:detail.requestId??detail,ok:false,error:{code:'UNSAVED'}});
+ };
+ await assert.rejects(f.manager.create({confirmed:true,chapterId:'drawing'}),{code:'PROJECT_FLUSH_FAILED'});
+ assert.equal(f.workspace.surfaces.get(owner.viewId),owner);assert.equal(await f.workspace.layout(projectId),layout);
+ assert.deepEqual((await f.manager.state({projectId})).session,f.created.session);
+});
+
+test('a retained copy starts with one fresh pane in memory and on disk without erasing user files',async t=>{
+ const f=await demoFixture(t,'split'),id=f.created.project.id,project=await f.host.requireProject(id);
+ const note=path.join(project.root,'private-note.txt');await fs.writeFile(note,'user exploration');
+ let layout=createLayout(id);
+ layout=reduceLayout(layout,{type:'open',groupId:layout.mainRoot.id,view:{kind:'document',relPath:'research-notes.md'}});
+ const viewId=layout.mainRoot.activeViewId;
+ layout=reduceLayout(layout,{type:'split',groupId:layout.mainRoot.id,axis:'x',side:'after'});
+ layout=reduceLayout(layout,{type:'open',groupId:layout.mainRoot.second.id,view:{kind:'conversation'}});
+ layout=reduceLayout(layout,{type:'detach',viewId,windowId:'old-window'});
+ await f.workspace.persist(layout);f.workspace.layouts.set(id,layout);
+ await f.manager.send({...binding(f.created),text:'previous chapter',requestKey:'repeat'});
+ const previous=(await f.manager.state({projectId:id})).messages.find(m=>m.speaker==='agent');
+ f.manager.lifecycle.workspace.closeProject=async()=>({closed:true});
+ f.manager.lifecycle.managed.stopProject=async()=>({confirmationComplete:true});
+ await f.manager.exit(binding(f.created));
+ const next=await f.manager.create({confirmed:true,chapterId:'window'});
+ assert.equal(next.project.id,id);assert.equal(next.session.chapterId,'window');assert.equal(next.session.stepIndex,0);
+ const fresh=await f.workspace.layout(id);assert.ok(fresh.revision>layout.revision);
+ assert.equal(fresh.mainRoot.kind,'group');assert.deepEqual(fresh.mainRoot.views,[]);assert.deepEqual(fresh.detached,[]);
+ assert.equal(fresh.views[viewId],undefined);assert.deepEqual(await f.host.storage.getLocal(id,'workspace:layout'),fresh);
+ await assert.rejects(f.manager.exit(binding(f.created)),{code:'DEMO_SESSION_STALE'});
+ await assert.rejects(f.manager.managed('managed.timeline.read',{projectId:id,id:previous.id}),{code:'DEMO_MESSAGE_MISSING'});
+ assert.deepEqual((await f.manager.managed('managed.timeline.request',{projectId:id,requestId:previous.requestId})).ids,[]);
+ await f.manager.send({...binding(next),text:'next chapter',requestKey:'repeat'});
+ const current=await f.manager.state({projectId:id});assert.deepEqual(current.messages.filter(m=>m.speaker==='user').map(m=>m.text),['next chapter']);
+ assert.equal(await fs.readFile(note,'utf8'),'user exploration');
+});
+
 test('exiting a recovered unknown action removes only the entry and reuses its preserved project',async t=>{
  const f=await demoFixture(t),id=f.created.project.id,project=await f.host.requireProject(id),note=path.join(project.root,'my-note.txt');
  await fs.writeFile(note,'PRESERVED EXPLORATION');

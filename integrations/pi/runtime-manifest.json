@@ -9,7 +9,7 @@
   "entry": "src/owner.mjs",
   "files": {
     "src/activity.mjs": "57d0669ad412479a88a960f5c6c1a9d0a7ebf5efd763f50a676dfdc8404d1e45",
-    "src/bridge.mjs": "c4147e06d8981307509757221a4fc1f73bee384c79392b11b3cd35523fcaa4fe",
+    "src/bridge.mjs": "0e81141fcff00211b54026d5480a279c7ce0638c2851c8cdd4fec4472a96fdaf",
     "src/catalog-memory.mjs": "32894625049686253231ba3de106a07a4607a929674dcef9d8d91ea3ecd647e4",
     "src/context-delivery.mjs": "fe2a9b9b302640ee84b55e5101edfa08532592ae6018661220753800eef0363d",
     "src/facts.mjs": "7b0bc81f015228545b73635de328bc4d124ae44991bdd7a294d4ec48056f6d1a",

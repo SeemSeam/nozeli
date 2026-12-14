@@ -45,4 +45,12 @@ test('native driver maps the shared CSS rectangle and collapsed 36px to DIP exac
  await environment.publishOcclusion({epoch:1,sequence:2,visible:true,rect:collapsed},frame);
  assert.deepEqual(requests.map(row=>row.rect),[{x:-725,y:150,width:650,height:550},{x:-725,y:150,width:650,height:45}]);
  assert.deepEqual(view.size,{width:520,height:440});
+ frame.defaultRect.collapsedWidth=288;
+ const compact=localWindowRect({...view,collapsed:true},frame);
+ await environment.publishOcclusion({epoch:1,sequence:3,visible:true,rect:compact,collapsed:true},frame);
+ assert.deepEqual(requests.at(-1).rect,{x:-725,y:150,width:360,height:45});
+ // In a short parent, an expanded client can clamp to the exact same rectangle.
+ await environment.publishOcclusion({epoch:1,sequence:4,visible:true,rect:compact,collapsed:false},frame);
+ assert.deepEqual(requests.slice(2).map(row=>row.collapsed),[true,false]);
+ assert.deepEqual(localWindowRect(view,frame),expanded);
 });

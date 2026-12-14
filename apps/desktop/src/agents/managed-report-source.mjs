@@ -14,7 +14,7 @@ const unavailable=()=>fail('REPORT_UNAVAILABLE','报告来源缺失、过大或�
 const invalid=()=>fail('REPORT_INVALID','历史报告快照损坏或不属于当前项目');
 const changed=()=>fail('REPORT_CHANGED','报告来源或历史快照已变化');
 const reportIdentity=row=>JSON.stringify([row.id,row.workId,row.revision,row.kind,row.report]);
-const sourceMoved=(identity)=>Object.assign(changed(),{sourceMoved:true,identity});
+const sourceMoved=(identity,projectInstanceId)=>Object.assign(changed(),{sourceMoved:true,identity,projectInstanceId});
 const readable=error=>{if(/^REPORT_/.test(error.code??''))error.message=error.message.replace(/，未另存。$/,'。');return error;};
 
 function receiptFor(state,project,objectId) {
@@ -48,15 +48,15 @@ export async function managedReportSource({project,storage,runtime,objectId,cont
   const identity=reportIdentity,frozenIdentity=identity(receipt);
   if(expectedIdentity!==undefined&&expectedIdentity!==frozenIdentity)throw changed();
   const source={mode:controller?'active':'offline',objectId,workId:receipt.workId,report,read:async()=>{
-    if(currentController()!==controller)throw sourceMoved(frozenIdentity);
+    if(currentController()!==controller)throw sourceMoved(frozenIdentity,project.instanceId);
     if(!controller&&identity(receiptFor(await readManagedState(storage,project.id),project,objectId))!==frozenIdentity)throw changed();
     checkRoot();
     if(identity(receiptFor(state(),project,objectId))!==frozenIdentity)throw changed();
     const bytes=await readManagedObject(storage,project.id,report.digest,{maxBytes:report.byteLength});
     if(bytes.length!==report.byteLength||createHash('sha256').update(bytes).digest('hex')!==report.digest)throw changed();
-    if(currentController()!==controller)throw sourceMoved(frozenIdentity);
+    if(currentController()!==controller)throw sourceMoved(frozenIdentity,project.instanceId);
     if(identity(receiptFor(controller?state():await readManagedState(storage,project.id),project,objectId))!==frozenIdentity)throw changed();
-    if(currentController()!==controller)throw sourceMoved(frozenIdentity);
+    if(currentController()!==controller)throw sourceMoved(frozenIdentity,project.instanceId);
     return bytes;
   },listArtifacts:async()=>managedArtifact({project,storage,runtime,controller,currentController},{objectId}),readEndMatter:async()=>{
     const manifest=await source.readManifest();
@@ -75,7 +75,9 @@ export async function managedReportSource({project,storage,runtime,objectId,cont
         for(const file of files.values()){file.change='unchanged';file.baselineDigest=file.candidateDigest;}
         for(const file of frozen){
           const baselineDigest=file.before?.object?.digest??null,candidateDigest=file.after?.object?.digest??null,baselineUnavailable=!file.before&&file.status!=='A';
-          files.set(file.path,{relPath:file.path,baselineDigest,candidateDigest,baselineUnavailable,binary:file.binary===true,availability:file.availability,reason:file.reason,change:baselineUnavailable?'unknown':({A:'added',D:'removed',R:'renamed',C:'copied',T:'type-changed',M:'modified'}[file.status]||'unknown')});
+          files.set(file.path,{relPath:file.path,baselineDigest,candidateDigest,baselineUnavailable,binary:file.binary===true,availability:file.availability,reason:file.reason,
+            oldPath:file.oldPath,added:file.added,deleted:file.deleted,
+            change:baselineUnavailable?'unknown':({A:'added',D:'removed',R:'renamed',C:'copied',T:'type-changed',M:'modified'}[file.status]||'unknown')});
         }
         result.metadataState='verified';
       }catch(error){result.metadataError=error.message;}
@@ -159,7 +161,7 @@ async function historySnapshot({project,storage,runtime,controller,currentContro
     if(row.snapshot?.reportDigest&&row.snapshot.reportDigest!==row.report.digest)throw invalid();
     objects.add(row.objectId);receipts.add(row.id);
   }
-  if(currentController()!==controller)throw objectId?sourceMoved(reportIdentity(receiptFor(state,project,objectId))):changed();
+  if(currentController()!==controller)throw objectId?sourceMoved(reportIdentity(receiptFor(state,project,objectId)),project.instanceId):changed();
   return {state,works,version:createHash('sha256').update(controller?'active\0':'offline\0').update(bytes).digest('hex')};
 }
 
@@ -214,7 +216,7 @@ async function readHistory(options,{objectId,version,offset,limit},expectedIdent
 // state CAS with history. Renderer paths never choose a filesystem root.
 export async function managedArtifact(options,{objectId,relPath}={}) {
   if(typeof objectId!=='string'||!OBJECT_ID.test(objectId))throw payloadError();
-  const snapshot=await historySnapshot(options);if(!snapshot.state)throw fail('REPORT_MISSING','当前项目没有这份历史报告');
+  const snapshot=await historySnapshot(options,relPath===undefined?objectId:undefined);if(!snapshot.state)throw fail('REPORT_MISSING','当前项目没有这份历史报告');
   const receipt=receiptFor(snapshot.state,options.project,objectId),files=receipt.snapshot?.files||[],seen=new Set();
   const safePath=value=>typeof value==='string'&&value.length>0&&value.length<=1024&&!value.includes('\\')&&!path.posix.isAbsolute(value)&&!value.split('/').some(part=>!part||part==='.'||part==='..');
   if(!Array.isArray(files))throw invalid();

@@ -19,17 +19,19 @@ await fs.writeFile(path.join(root,'.gitignore'),'/.nozeli/\n');
 for(const args of [['init','-b','main'],['config','user.name','Synthetic Restart'],['config','user.email','restart@localhost'],['add','--all'],['commit','-m','Synthetic baseline']])await runGit(root,args);
 const host=new DesktopHost(profile),source=createNozeliPiSource({root:config});
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-async function until(fn,label,timeout=60000){const end=Date.now()+timeout;while(Date.now()<end){const value=await fn();if(value)return value;const failed=controller()?.store.state.jobs.find(job=>job.status==='failed');if(failed)throw Error('Actual production job failed while waiting for '+label+': '+failed.error);await pause(25);}throw Error('Timed out: '+label);}
+async function until(fn,label,timeout=60000){const end=Date.now()+timeout;while(Date.now()<end){const value=await fn();if(value)return value;const failed=controller()?.store.state.jobs.find(job=>job.status==='failed'&&job.id!=='failed-connection');if(failed)throw Error('Actual production job failed while waiting for '+label+': '+failed.error);await pause(25);}throw Error('Timed out: '+label);}
 function barrier(){let open;const promise=new Promise(resolve=>{open=resolve;});return {promise,open};}
 const orchGate=barrier(),workerGate=barrier();let orchHeld=false,workerHeld=false,manager,projectId,runtime;
 const checks=[],diagnostics=[],result={ok:false,out,checks,scope:'Production ManagedProjects startup and localOnly promotion; real private native Pi/Git/files and scripted loopback provider only'};
 const controller=()=>manager?.controllers.get(projectId);
 function lastTool(request){return request.messages.findLast(row=>row.role==='tool');}
 function toolOkay(request){const row=lastTool(request);assert(row);assert(!/nozeli host rejected|"isError":true/.test(JSON.stringify(row.content)),JSON.stringify(row));return row;}
+const chatPrompts=[];
 const provider=await serve(async request=>{
  assert(provider.requests.length<30,'no runaway replay');
  const current=[...(controller()?.current.values()??[])].find(job=>!['frontdesk'].includes(job.target));
  const names=request.tools?.map(tool=>tool.function?.name)??[];
+ if(current?.chat){chatPrompts.push(current.id);return {text:'Discussion only. No files changed.'};}
  if(current?.type==='project-initialization'&&names.includes('nozeli_project_inventory')){
   const inventory=request.messages.findLast(row=>row.role==='tool'&&row.tool_call_id==='restart-inventory');
   return inventory?{id:'restart-map',tool:'nozeli_project_map',args:{expectedVersion:JSON.parse(inventory.content).map.expectedVersion,text:'Isolated restart fixture.'}}:{id:'restart-inventory',tool:'nozeli_project_inventory',args:{}};
@@ -103,6 +105,62 @@ try{
  assert.equal(review.threadId,workerIdentity.threadId);assert.equal(review.revision,workerIdentity.revision);assert.equal(third.store.state.jobs.find(job=>job.id===workerIdentity.jobId).status,'completed');
  assert.equal(attemptFor(third,workerIdentity.jobId).nativeEntryId,workerIdentity.entryId);assert.equal(users(third,workerIdentity.threadId).length,1);assert.equal(third.store.state.receipts.filter(row=>row.workId===review.id&&row.kind==='result').length,1);await oneEffect('worker');
  checks.push('Production restart resumes the exact Worker job/thread/journal without another user prompt or shell effect, then publishes one durable review result');
+ await stop();
+ const scope={projectId,workId:review.id,revision:review.revision};
+ const sendChat=(key,lane)=>manager.invoke('managed.work.chat.send',{...scope,requestKey:key,text:'Explain the result: '+key,lane});
+ async function drainChat(ids){
+  await until(()=>controller()?.store.find(review.id).status==='review'&&!controller().running.size&&ids.every(id=>controller().store.state.jobs.some(j=>j.id===id&&j.status==='completed')),'original conversation inputs complete');
+  assert.deepEqual(chatPrompts,ids);
+  for(const id of ids)assert.equal(users(controller(),workerIdentity.threadId,id).length,1);
+ }
+ manager=await makeManager();
+ const ordinary=await sendChat('cold-normal-input','normal');assert.equal(controller().started,false);
+ assert.equal((await host.storage.managedExecutionSummary(projectId)).pending,false);
+ const next=await sendChat('cold-next-input','next');await drainChat([next.jobId,ordinary.jobId]);
+ await stop();manager=await makeManager();
+ const dispatched=await sendChat('cold-dispatch-input','normal');assert.equal(controller().started,false);
+ await manager.invoke('managed.work.chat.dispatch',scope);await drainChat([next.jobId,ordinary.jobId,dispatched.jobId]);
+ await stop();manager=await makeManager();
+ // Simulate exit between durable acceptance and the host's connection step.
+ const offline=await manager.loadLocal(projectId,review.id),objectId=review.result.objectId;
+ const report=await offline.reviewDiscussionSend({workId:review.id,objectId,reviewVersion:(await offline.reviewRead({objectId})).reviewVersion,requestKey:'cold-report-restart',text:'Explain the same report',lane:'next'});
+ assert.equal(offline.started,false);await stop();manager=await makeManager();
+ assert.deepEqual((await manager.resumeUnfinishedProjects()).resumed,[projectId]);
+ await drainChat([next.jobId,ordinary.jobId,dispatched.jobId,report.jobId]);await oneEffect('worker');
+ checks.push('Cold send, next before normal, explicit dispatch and restart of ready report chat each deliver once on the original Worker thread');
+ await stop();manager=await makeManager();
+ const disconnected=await manager.loadLocal(projectId,review.id);
+ const normalCold=await sendChat('resident-offline-normal','normal');
+ const nextCold=await disconnected.workChatSend({...scope,requestKey:'resident-offline-next',lane:'next',text:'Explain the result offline'});
+ const unrelated=await disconnected.store.submit('Unrelated queue','Must not be activated by a partial connection',{name:'Held until full connection'});
+ const modelsFile=path.join(source.agentDir,'models.json'),originalCatalog=await fs.readFile(modelsFile,'utf8');
+ const changed=JSON.parse(originalCatalog);changed.providers['restart-local'].models[0].id='replacement';
+ const selection=await manager.invoke('managed.model.set',{projectId,target:review.id,workRevision:review.revision,expectedRevision:0,requestKey:'worker-choice-cold',model:'restart-local/replacement',effort:'off'});
+ assert.equal(selection.state,'saved');await stop();
+ await fs.writeFile(modelsFile,JSON.stringify(changed));manager=await makeManager();
+ const partial=await manager.resumeUnfinishedProjects();
+ assert.deepEqual(partial.blocked,[{projectId,code:'PI_NO_MODEL'}]);assert.equal((await manager.status(projectId)).ready,false);
+ await drainChat([next.jobId,ordinary.jobId,dispatched.jobId,report.jobId,nextCold.jobId,normalCold.jobId]);
+ assert.equal(controller().sessions.get(review.id).effective.model,'restart-local/replacement');
+ assert.equal(controller().store.find(unrelated.id).status,'queued');
+ const held=await sendChat('resident-offline-held','normal');
+ await controller().store.mutate(()=>{
+  const c=controller(),work=c.store.find(review.id);
+  work.status='paused';
+  c.store.state.jobs.push({id:'failed-connection',type:'manual',target:work.id,revision:work.revision,status:'failed',chatFault:'CHAT_EFFECT_UNKNOWN',nativeStopConfirmed:true});
+  c.store.state.todos.push({id:'offline-recovery',kind:'recovery',workId:work.id,revision:work.revision,sourceJobId:'failed-connection',status:'open'});
+ });
+ await stop();manager=await makeManager();
+ const confirmed=await manager.invoke('managed.recovery.resolve',{...scope,todoId:'offline-recovery',sourceJob:'failed-connection',confirmEffects:true,requestKey:'confirm-offline-effects'});
+ assert.equal(confirmed.status,'effects-reviewed');assert.equal(confirmed.automaticReplay,false);
+ assert.equal(controller().store.state.jobs.find(j=>j.id===held.jobId).chat.parked,true);
+ const resumedChat=await manager.invoke('managed.work.chat.dispatch',scope);
+ assert.equal(resumedChat.accepted,true);assert.equal(resumedChat.executionDisposition,undefined);
+ await drainChat([next.jobId,ordinary.jobId,dispatched.jobId,report.jobId,nextCold.jobId,normalCold.jobId,held.jobId]);
+ assert.equal(controller().store.state.jobs.find(j=>j.id==='failed-connection').status,'failed');
+ await controlApi.controllerControl(controller(),{workId:unrelated.id,action:'pause',requestKey:'pause-unrelated'});
+ await fs.writeFile(modelsFile,originalCatalog);
+ checks.push('Missing resident and journal models preserve connection failure; only the explicit saved Worker selection drains its original review queue');
  await stop();
  manager=await makeManager();const local=await manager.loadLocal(projectId),before=provider.requests.length;
  assert.equal(local.localOnly,true);assert.equal(local.started,false);

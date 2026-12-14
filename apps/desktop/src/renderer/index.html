@@ -116,6 +116,7 @@
         <button type="button" data-settings-section="settings-provider">AI 连接与模型</button>
         <button type="button" data-settings-section="settings-agents">Agent 资源</button>
         <button type="button" data-settings-section="settings-recovery">数据与恢复 <span class="badge" id="settings-recovery-count" hidden></span></button>
+        <button type="button" id="settings-open-demo" aria-haspopup="dialog" aria-controls="demo-library">体验演示</button>
         <button type="button" data-settings-section="settings-help">关于与帮助</button>
         <div class="settings-scope-label">当前项目设置 <small id="settings-project-name">未打开项目</small><details><summary>项目路径</summary><span id="settings-project-path"></span><button type="button" id="settings-copy-project-path">复制路径</button></details></div>
         <button type="button" data-settings-section="settings-project-reading">项目偏好</button>
@@ -145,7 +146,7 @@
         <section id="settings-help" aria-label="帮助与演示" hidden>
           <h3>帮助与演示</h3>
           <p class="settings-hint">用独立示例了解阅读、批注、编辑和工作区。回复为本地固定演示内容，不需要账号。</p>
-          <div class="settings-card"><h4>演示学习</h4><p>使用同一个专用演示项目，可随时结束，自动移出演示并回到原工作面。演示材料与个人编辑保留。</p><button type="button" id="settings-demo-help">演示学习</button></div>
+          <div class="settings-card"><h4>体验演示</h4><p>选择完整导览或单项演示。结束后回到原工作区，示例中的编辑会保留。</p><button type="button" id="settings-demo-help" aria-haspopup="dialog">选择演示</button></div>
           <div class="settings-card"><h4>管理助手与技能移植</h4><p>用离线样例练习管理对话、角色授权和技能首次使用。</p><button type="button" data-agent-lesson aria-haspopup="dialog">开始选修教学</button></div>
         </section>
         <section id="settings-project-reading" aria-label="当前项目阅读与对话" hidden></section>
@@ -165,6 +166,18 @@
           <div id="settings-recovery-list"></div>
         </section>
       </div>
+    </div>
+  </dialog>
+  <dialog id="demo-library" aria-labelledby="demo-library-title">
+    <header><h2 id="demo-library-title">体验演示</h2><button type="button" data-close-library></button></header>
+    <p>选择后自动播放，可随时暂停。离线示例无需账号。</p>
+    <div class="demo-full"></div>
+    <h3>单项演示</h3>
+    <div class="demo-topics"></div>
+    <h3>助手与技能演示</h3>
+    <div class="demo-practice">
+      <button type="button" data-agent-lesson="admin" aria-haspopup="dialog"><strong>管理助手</strong><span>观看配置检查与示例回复，也可自己试试</span></button>
+      <button type="button" data-agent-lesson="migration" aria-haspopup="dialog"><strong>技能移植</strong><span>观看角色授权、项目启用与首次试用</span></button>
     </div>
   </dialog>
   <dialog id="beside-dialog" aria-labelledby="beside-heading"><form id="beside-form"><header class="dialog-heading"><h2 id="beside-heading">文档对比</h2><button type="button" id="beside-cancel" aria-label="关闭文档对比设置" title="关闭文档对比设置">×</button></header><div class="comparison-source" role="group" aria-label="对比来源"><button id="beside-source-file" type="button" aria-pressed="true">其他文件</button><button id="beside-source-history" type="button" aria-pressed="false">历史版本</button></div><div id="beside-files"><label for="beside-file">选择项目文件</label><select id="beside-file"></select></div><div id="beside-history" hidden><label for="beside-version">当前文件的已记录版本</label><select id="beside-version"></select><button id="beside-more" type="button" hidden>加载更早版本</button></div><p id="beside-status" role="status"></p><p class="quiet">对比保留当前草稿；对照内容保持只读。</p><div class="dialog-actions"><button id="beside-open" type="submit">打开对照</button><button id="beside-diff" type="submit">比较差异</button></div></form></dialog>

@@ -1,5 +1,6 @@
 import {openTestController} from './project-storage.fixture.mjs';
 import {managedReviewTodos,managedInboxTodos} from '../src/domain/managed-work-records.mjs';
+import {workDisposition} from '../src/domain/work-disposition.mjs';
 import {ManagedProjects} from '../src/agents/managed-projects.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -18,7 +19,7 @@ const CANDIDATE_MD='# 阅读\n\nWorker 候选正文 v1。\n';
 const BASELINE_NOTES='原始备注。\n';
 
 // 真实Controller + 真实执行worktree + 冻结候选 + 已发布结果报告（markdown工件）。
-async function fixture(t,{request='整理阅读笔记并产出markdown',beforeAccept,prePublish,seed,noCommitInput=false}={}){
+async function fixture(t,{request='整理阅读笔记并产出markdown',beforeAccept,prePublish,seed,noCommitInput=false,revision=1}={}){
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'nozeli-review-')),content=path.join(root,'project');
   await fs.mkdir(content);
   await fs.writeFile(path.join(content,'reading.md'),BASELINE_MD);
@@ -26,6 +27,7 @@ async function fixture(t,{request='整理阅读笔记并产出markdown',beforeAc
   if(seed)await seed(content);
   const c=await openTestController({runtimeRoot:path.join(root,'runtime'),contentRoot:content,...(beforeAccept?{beforeAccept}:{})});
   const submitted=await c.store.submit(request,'worker brief',{name:'Review'});
+  if(revision!==1)await c.store.mutate(()=>{c.store.find(submitted.id).revision=revision-1;});
   if(noCommitInput)await c.store.mutate(()=>{c.store.find(submitted.id).inputs=[{sourceJobId:'input-job-1',sourceInputJobIds:[],text:'补充约束：这轮明确不要提交git。',context:{},at:new Date().toISOString(),userAction:'no-commit'}];});
   await c.store.activate(submitted.id);await c.execution.prepare(submitted.id);
   const dir=c.execution.directory(submitted.id);
@@ -33,19 +35,147 @@ async function fixture(t,{request='整理阅读笔记并产出markdown',beforeAc
   if(prePublish)await prePublish(dir);
   // 与真实nozeli_publish一致：结果发布冻结完整变更集证据（WorkChanges），
   // 回执携带changeSetId，供冻结历史清单/固定计数使用。
-  const publishResult=retainCandidate=>c.store.publish(submitted.id,1,'result',page('Candidate v1 with reading.md and notes.md'),'report-1',{jobId:'report-job',files:[{relPath:'reading.md'},{relPath:'notes.md'}],retainCandidate});
+  const publishResult=retainCandidate=>c.store.publish(submitted.id,revision,'result',page('Candidate v1 with reading.md and notes.md'),'report-1',{jobId:'report-job',files:[{relPath:'reading.md'},{relPath:'notes.md'}],retainCandidate});
   await c.execution.publish(c.store.find(submitted.id),{id:'report-job'},()=>true,async(manifest,candidate)=>{
-    const binding={projectId:c.store.projectId,workId:submitted.id,revision:1,jobId:'report-job',receiptId:'report-1',repo:manifest.repo,commonDir:manifest.commonDir,inputCommit:manifest.inputCommit,candidateCommit:candidate.commit};
+    const binding={projectId:c.store.projectId,workId:submitted.id,revision,jobId:'report-job',receiptId:'report-1',repo:manifest.repo,commonDir:manifest.commonDir,inputCommit:manifest.inputCommit,candidateCommit:candidate.commit};
     const receipt=await publishResult(async()=>{const retained=await c.changes.capture(binding);return {...retained,rollback:()=>c.changes.discardUnpublished(retained.changeSetId,binding)};});
     return {changeSetId:receipt.changeSetId};
   },{receiptId:'report-1'});
   await c.store.settle(submitted.id);
-  await c.store.mutate(()=>{c.store.state.jobs.push({id:'report-job',target:submitted.id,revision:1,type:'initial',status:'completed'});});
+  await c.store.mutate(()=>{c.store.state.jobs.push({id:'report-job',target:submitted.id,revision,type:'initial',status:'completed'});});
   t.after(async()=>{if(!c.store.closed)await c.stop().catch(()=>{});await fs.rm(root,{recursive:true,force:true});});
   const w=c.store.find(submitted.id);
   const receipt=c.store.state.receipts.find(r=>r.kind==='result'&&r.workId===w.id);
   return {c,w,content,root,dir,receipt,objectId:receipt.objectId};
 }
+
+async function providerGroup(t,revision=1){
+  const project=await fixture(t,{revision}),{c,w,receipt}=project,threadId='worker-thread';
+  const at=offset=>new Date(Date.parse(receipt.at)+offset*1000).toISOString();
+  function input(id,start,failed=false){
+    const requestId='prompt-'+id,status=failed?'unknown':'settled',reason=failed?'PI_PROVIDER_FAILED':undefined;
+    return {id,type:'manual',target:w.id,revision:w.revision,explicitInput:true,context:{boundWorkId:w.id},
+      chat:{kind:'work',lane:'next',revision:w.revision,claimedAt:at(start),objectId:'previous-report'},
+      startedAt:at(start),finishedAt:at(start+2),delivery:{phase:'native-record-confirmed',requestId},
+      collabAttempts:[{kind:'prompt',sessionId:threadId,requestId,status,everAdmitted:true,recordConfirmed:true,facts:[{status,reason}]}],
+      ...(failed?{status:'failed',errorCode:reason,chatFault:'CHAT_EFFECT_UNKNOWN',nativeStopConfirmed:true,chatFaultReleasedBy:'resume'}:{status:'completed',threadId})};
+  }
+  const first=input('first',-12,true),second=input('second',-9,true),resume=input('resume',-6),source=input('report-job',-2);
+  second.context.restrictedMode='worker-discussion';
+  const recovery={id:'review-failure',kind:'recovery',workId:w.id,revision:w.revision,sourceJobId:first.id,status:'resolved',
+    resolution:{accepted:true,status:'effects-reviewed',automaticReplay:false,supersededByNewInput:resume.id,threadId,
+      todoId:'review-failure',workId:w.id,revision:w.revision,sourceJob:first.id,sourceJobId:first.id}};
+  await c.store.mutate(()=>{
+    w.threadId=threadId;
+    const jobs=c.store.state.jobs;
+    jobs.splice(jobs.findIndex(j=>j.id===source.id),1,first,second,resume,source);
+  });
+  return {...project,first,second,resume,source,recovery,at};
+}
+
+test('reviewed history and a legacy group release restore chat without replaying a parked message',async t=>{
+  const {c,w,objectId,recovery,first,second,resume}=await providerGroup(t,3);
+  c.kick=()=>{};
+  const scope={workId:w.id,revision:w.revision},read=()=>c.workChatRead({workId:w.id});
+  const old=[1,2].map(revision=>({id:'old-'+revision,target:w.id,revision,status:'failed',chatFault:'CHAT_EFFECT_UNKNOWN',
+    ...(revision===2?{nativeStopConfirmed:true}:{})}));
+  const reviewed=old.map(job=>({id:'todo-'+job.id,kind:'recovery',workId:w.id,sourceJobId:job.id,revision:job.revision,status:'resolved',
+    resolution:{accepted:true,status:'effects-reviewed',automaticReplay:false,todoId:'todo-'+job.id,workId:w.id,revision:job.revision,
+      sourceJob:job.id,...(job.revision===2?{threadId:w.threadId}:{})}}));
+  await c.store.mutate(()=>{c.store.state.jobs.push(...old);c.store.state.todos.push(reviewed[1],recovery);});
+  const blocked=await read();
+  assert.equal(blocked.canSubmit,false);assert.equal(blocked.canQueue,true);assert.equal(blocked.fault,'CHAT_EFFECT_UNKNOWN');
+  const parked=await c.workChatSend({...scope,lane:'normal',requestKey:'parked-message',text:'保留的消息'});
+  assert.equal((await read()).canDispatch,false);
+  await c.store.mutate(()=>c.store.state.todos.push(reviewed[0]));
+  const recovered=await read();
+  assert.equal(recovered.fault,null);assert.equal(recovered.canSend,true);assert.equal(recovered.canSubmit,true);
+  assert.equal(recovered.canDispatch,true);assert.equal(recovered.queueItems[0].id,parked.jobId);
+  // A queued Work input still excludes a concurrent report-only discussion.
+  assert.deepEqual((await c.reviewDiscussionRead({workId:w.id,objectId})).reasons,['WORK_BUSY']);
+  for(const [row,key,value] of [
+    [reviewed[0].resolution,'sourceJob',old[1].id],[reviewed[0].resolution,'revision',w.revision],
+    [reviewed[0],'workId','other'],[reviewed[0],'origin','closure-review'],[reviewed[1].resolution,'threadId','other'],
+    [old[0],'nativeStopConfirmed',false],[old[0],'cleanupFailure',true],[old[1],'restartRecovery',{kind:'needs-reconciliation'}],
+    [resume.chat,'supersedes',[first.id]],[resume,'threadId','other'],[second.collabAttempts[0],'recordConfirmed',false],
+    [recovery.resolution,'supersededByNewInput','other'],[recovery,'origin','closure-review']
+  ]){
+    const prior=row[key];row[key]=value;
+    assert.equal((await read()).canDispatch,false,key);
+    if(prior===undefined)delete row[key];else row[key]=prior;
+  }
+  const calls=[];
+  c.session=async target=>({threadId:w.threadId,prompt:async text=>{
+    if(target===w.id)calls.push(text);
+    return {text:'已回复',threadId:w.threadId};
+  }});
+  const drain=async()=>{await c.pump();await c.running.get(w.id);};
+  await drain();assert.deepEqual(calls,[]);
+  const fresh=await c.workChatSend({...scope,lane:'next',requestKey:'new-round',text:'直接讨论'});
+  await drain();await drain();
+  const job=id=>c.store.state.jobs.find(j=>j.id===id);
+  assert.equal(job(fresh.jobId).status,'completed');assert.equal(job(parked.jobId).chat.parked,true);
+  assert.equal(calls.length,1);assert.match(calls[0],/直接讨论/);
+  await c.chatControl(scope,{work:true,dispatch:true});await drain();await drain();
+  assert.equal(job(parked.jobId).status,'completed');assert.equal(calls.length,2);assert.match(calls[1],/保留的消息/);
+  assert.equal((await read()).queued,0);
+  assert.equal((await c.reviewDiscussionRead({workId:w.id,objectId})).canSend,true);
+  for(const failed of [...old,first,second])assert.equal(job(failed.id).status,'failed');
+});
+
+test('only a verified new publication supersedes a stopped group of provider failures',async t=>{
+  const {c,w,receipt,objectId,content,first,second,resume,source,recovery,at}=await providerGroup(t);
+  assert.equal((await c.workChatRead({workId:w.id})).fault,'CHAT_EFFECT_UNKNOWN');
+  assert.equal((await c.reviewDiscussionRead({workId:w.id,objectId})).canSend,false);
+  const blocked=await c.reviewRead({objectId});
+  assert.equal(blocked.capabilities.canAccept,false);assert.equal(blocked.capabilities.canSave,true);assert.equal(blocked.capabilities.canContinue,true);
+  assert.equal(blocked.capabilities.reasons[0].code,'TURN_UNSETTLED');assert.match(blocked.capabilities.reasons[0].message,/执行失败.*重新发布/);
+  await assert.rejects(c.reviewAccept({objectId,reviewVersion:blocked.reviewVersion,requestKey:'blocked-recovery'}),{code:'TURN_UNSETTLED'});
+  await c.store.mutate(()=>c.store.state.todos.push(recovery));
+  assert.equal((await c.workChatRead({workId:w.id})).fault,null);
+  assert.equal((await c.reviewDiscussionRead({workId:w.id,objectId})).canSend,true);
+  const check=(change,allowed=false)=>{
+    const state=structuredClone({jobs:[first,second,resume,source],receipts:[receipt],todos:[recovery]});
+    change(...state.jobs,state.todos[0],state.receipts[0]);
+    const result=workDisposition(state,w);
+    assert.equal(result.accept.allowed,allowed,change.toString());assert.equal(result.discard.allowed,true);
+  };
+  check((a,b,next)=>next.chat.supersedes=[a.id,b.id],true);
+  check((a,b,next)=>next.chat.supersedes=[a.id]);
+  check((a,b)=>b.nativeStopConfirmed=false);
+  check((a,b)=>b.chatFaultReleasedBy='unrelated');
+  check((a,b)=>b.restartRecovery={kind:'needs-reconciliation'});
+  check((a,b)=>b.collabAttempts[0].recordConfirmed=false);
+  check((a,b)=>b.collabAttempts[0].facts[0].reason='transport-unknown');
+  check((a,b)=>b.delivery.requestId='unrelated');
+  check((a,b)=>b.collabAttempts.push({kind:'abort',status:'unknown'}));
+  check((a,b,next)=>next.revision++);
+  check((a,b,next)=>next.target='another-work');
+  check((a,b,next)=>next.status='running');
+  check((a,b,next)=>next.threadId='another-thread');
+  check((a,b,next,publish)=>publish.collabAttempts[0].status='unknown');
+  check((a,b,next,publish)=>publish.startedAt=at(-20));
+  check((a,b,next,publish,todo)=>todo.status='open');
+  check((a,b,next,publish,todo)=>todo.resolution.sourceJob='other');
+  check((a,b,next,publish,todo,report)=>report.at=at(-20));
+  check((a,b,next,publish,todo,report)=>next.chat.objectId=report.objectId);
+  check((a,b,next,publish,todo,report)=>report.snapshot.candidate.jobId=next.id);
+  assert.equal(workDisposition(c.store.state,{...w,execution:{}}).accept.reasonCode,'RESULT_BINDING_REQUIRED');
+  assert.equal(workDisposition(c.store.state,{...w,execution:{candidate:{...w.execution.candidate,jobId:'unrelated'}}}).accept.allowed,false);
+  const direct=structuredClone({jobs:[first,second,source],receipts:[receipt]});
+  for(const old of direct.jobs.slice(0,2))old.chatFaultReleasedBy=source.id;
+  direct.jobs[2].chat.supersedes=[first.id,second.id];
+  assert.equal(workDisposition(direct,w).accept.allowed,true);
+  direct.jobs[2].chat.claimedAt=at(-20);
+  assert.equal(workDisposition(direct,w).accept.allowed,false);
+  const fresh=await c.reviewRead({objectId});assert.equal(fresh.capabilities.canAccept,true);assert.deepEqual(fresh.capabilities.reasons,[]);
+  const result=await c.reviewAccept({objectId,reviewVersion:fresh.reviewVersion,requestKey:'accept-recovered-report'});
+  assert.equal(result.accepted,true);assert.equal(result.merge.status,'merged');
+  assert.equal(await fs.readFile(path.join(content,'reading.md'),'utf8'),CANDIDATE_MD);
+  for(const job of c.store.state.jobs.filter(j=>[first.id,second.id].includes(j.id))){
+    assert.equal(job.status,'failed');assert.equal(job.collabAttempts[0].status,'unknown');
+  }
+});
 
 test('review read exposes baseline, candidate and durable draft versions',async t=>{
   const {c,objectId}=await fixture(t);

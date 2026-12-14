@@ -123,6 +123,18 @@ test('artifact read uses verified report bytes, never original-root lookalikes',
  const objects=await host.storage.objects('p'),directory=objects.directory,file=objects.location(digest);
  await fs.writeFile(path.join(project.root,'result.txt'),'original-root lookalike');
  const m=new ManagedProjects({userDataDir:root,host,legacy:{}});m.controllers.set('p',{store});
+ m.controllers.set(project.id,{store});
+ const originalSource=await m.reportSource(project.id,objectId);
+ m.controllers.set(project.id,{store});
+ let binding;
+ await assert.rejects(originalSource.listArtifacts(),error=>{
+  binding={expectedIdentity:error.identity,projectInstanceId:error.projectInstanceId};
+  return error.code==='REPORT_CHANGED'&&error.sourceMoved&&!!error.identity&&error.projectInstanceId===project.instanceId;
+ });
+ assert.deepEqual(await (await m.reportSource(project.id,objectId,binding)).read(),reportBytes);
+ await assert.rejects(m.reportSource(project.id,objectId,{...binding,projectInstanceId:'different'}),{code:'REPORT_CHANGED'});
+ await assert.rejects(m.reportSource(project.id,objectId,{...binding,expectedIdentity:'different'}),{code:'REPORT_CHANGED'});
+ m.controllers.delete(project.id);
  const actual=await m.invoke('managed.artifact.read',{projectId:'p',objectId,relPath:'result.txt'});assert.equal(actual.text,'candidate bytes');assert.equal(actual.readOnly,true);
  const listed=await m.invoke('managed.artifact.list',{projectId:'p',objectId});
  assert.equal(listed.files[0].relPath,'result.txt');assert.equal(listed.endMatter.objectId,objectId);assert.equal(listed.endMatter.workId,workId);assert.equal(listed.endMatter.metadataState,'unverified');assert.equal(listed.endMatter.files[0].candidateDigest,digest);assert.deepEqual(listed.endMatter.references,[]);

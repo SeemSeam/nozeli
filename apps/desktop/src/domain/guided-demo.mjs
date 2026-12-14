@@ -1,54 +1,78 @@
 // Shared offline tutorial catalog and semantic transport; no DOM or native runtime.
-// One guided project, six learning sections. Every explanation follows a real visible action.
-const lesson=(section,rows)=>rows.map(([id,caption,hintTitle,hintDetail,semantic,relPath])=>({id,section,caption,hintTitle,hintDetail,semantic,readMs:Math.max(6500,Math.min(12000,2500+hintDetail.length*85)),...(relPath?{relPath}:{})}));
-export const demoChapters = [{id:'learn',title:'Nozeli 入门教学',steps:[
+// Each step also stands alone when a topic starts here or the player seeks to it.
+// The action caption precedes the reading phase; only the title and detail share its timer.
+const lesson=(section,rows)=>rows.map(([id,caption,hintTitle,hintDetail,semantic,relPath])=>{
+  const readMs=Math.max(6500,Math.min(12000,1500+(hintTitle.length+hintDetail.length)*150));
+  return {id,section,caption,hintTitle,hintDetail,semantic,readMs,...(relPath?{relPath}:{})};
+});
+export const demoSteps=[
  ...lesson('01 · 认识工作台',[
-  ['map-project','认识项目入口','先认识你所在的项目','左侧项目入口切换本地项目。现在是专用教学副本，接下来的编辑不会改动你的材料。','ui.map-project'],
-  ['map-files','认识文件导航','从文件树找到材料','用左侧文件树浏览目录，也可以搜索文件名或内容。下一节会打开一份 Markdown 笔记。','ui.map-files'],
-  ['map-workspace','认识中央工作区','阅读、编辑与成果共用一个工作区','中央是主要工作面：文件、报告和差异都在这里查看。关闭内容后会回到空工作台。','ui.map-workspace'],
-  ['map-conversation','认识对话入口','对话用于提问与明确交接','现在打开项目对话。输入问题后明确发送才调用 AI；本教学只使用标注的离线回复，不登录账号。','ui.map-conversation'],
-  ['map-todos','认识工作与待办','工作看进展，待办做决定','右侧工作目录告诉你在做什么；待办承接问题与成果。看到报告不等于已经接受修改。','ui.map-todos'],
+  ['map-project','查看项目栏','先确认当前项目','从左侧项目栏切换项目。演示使用独立的示例副本，不会改动你的项目。','ui.map-project'],
+  ['map-files','展开项目文件','按文件名或正文找材料','在左侧文件树里打开文件。只记得文中一句话时，把搜索范围切到「正文」。','ui.map-files'],
+  ['map-workspace','查看中央工作区','在工作区阅读和编辑','打开的文件会显示在中央。审核任务时，也在这里查看报告和文件差异。','ui.map-workspace'],
+  ['map-conversation','打开项目对话','写好问题再发送','在项目对话里输入问题，点「发送」才会提问。演示只用本地固定回复，不调用模型。','ui.map-conversation'],
+  ['map-todos','展开工作与待办','区分进度和待办','右侧「工作追踪」显示任务进度。「待你决定」列出需要你回答的问题和审核的成果。','ui.map-todos'],
  ]),
  ...lesson('02 · 从 Markdown 开始',[
-  ['open-notes','打开研究笔记.md','先打开一份有结构的材料','我们围绕同一份 Markdown 笔记学习。标题、段落与表格组织研究问题，不再从纯文本样本开始。','open','research-notes.md'],
-  ['md-preview','打开 Markdown 实时预览','边写边看排版','这是实际 Markdown 实时预览，和正在编辑的是同一份材料。','md-preview','research-notes.md'],
-  ['human-edit','演示编辑并保存','本地编辑无需派工','演示在笔记中补一句说明并保存。不启动 Agent，也不会产生待审核任务。','human-edit','research-notes.md'],
+  ['open-notes','打开示例笔记','从「研究问题」读起','这份笔记比较固定测点和移动测点。先看开头的问题：两种方法的观测时段一致吗？','open','research-notes.md'],
+  ['md-preview','打开实时预览','对照 Markdown 源码和排版','「实时预览」把标题和表格的排版显示在源码旁。打开预览不会改写笔记。','md-preview','research-notes.md'],
+  ['human-edit','在笔记末尾补写并保存','这次改的是示例文件','笔记末尾已写入「我的补充」。这次编辑保存在本地，没有发送消息或提交任务。','human-edit','research-notes.md'],
  ]),
  ...lesson('03 · 批注与就地讨论',[
-  ['local-note','保存原文批注','记下想法，不等于发送任务','在 Markdown 原文位置保存一条备注。批注留在本地；只有明确发送，才把材料交给 Agent。','point-note','research-notes.md'],
-  ['discuss-create','从选区创建问题','把“这里”变成明确的讨论来源','选中文字创建讨论草稿。先核对引用内容和位置，再发送；不用反复解释是哪份文档的哪一段。','discussion-create','research-notes.md'],
-  ['discuss-send','明确发送讨论','发送后再出现回复','本步发送当前标签引用，回复来自离线教学源。实际使用时，你的模型会读取明确交接的材料。','discussion-send','research-notes.md'],
-  ['discuss-followup','在标签内继续追问','同一位置，连续讨论','在同一标签追问为什么仍要检查样本量。新回复不替换原问题或批注。','discussion-followup','research-notes.md'],
-  ['open-image','打开观测示意图','图像也能成为讨论材料','需要指出图上位置时，打开示意图。下一步用画笔表达问题，而不是只写“这里不对”。','open','methods.png'],
-  ['draw-region','框选画面并涂鸦','用标记说明图上哪里','框选并画出关注区域，再保存笔迹。区域、原图与笔迹共同保留位置，保存本身不启动 AI。','drawing','methods.png'],
+  ['local-note','保存位置备注','只记想法，用本地备注','在原文位置右键选「在此备注」，写好后保存。备注留在本机，不会发给 AI。','point-note','research-notes.md'],
+  ['discuss-create','为选中文字创建讨论','先核对引用的原文','选中文字后点「讨论」，就能在原文旁写问题。此时只建了讨论标签，还没发送。','discussion-create','research-notes.md'],
+  ['discuss-send','发送选区问题','带着选区提问','点「发送讨论」才会把问题和引用一起发出。这里用本地固定回复，不调用模型。','discussion-send','research-notes.md'],
+  ['discuss-followup','在同一标签里追问','沿用原选区继续问','这次追问「为什么仍要检查样本量？」同一标签里保留了两轮问答。','discussion-followup','research-notes.md'],
+  ['open-image','打开观测示意图','用框选指出图中位置','要标出 methods.png 的一部分，可用「区域选择」拖出范围，再选画笔。','open','methods.png'],
+  ['draw-region','框选区域并保存涂鸦','笔迹保存在讨论标签里','完成涂鸦后，选区和笔迹一起保存在本地。原图没有改动，讨论也没有发送。','drawing','methods.png'],
  ]),
  ...lesson('04 · 从任务到审核闭环',[
-  ['frontdesk-ask','回到项目对话','简单问题先直接交流','普通发送交给前台；需要在后台持续处理的要求，可以用同一输入区的「后台任务」。两种动作都需明确触发。','frontdesk-ask'],
-  ['task-a','从输入区提交后台任务','用「后台任务」提交','现在提交一项离线方法核查。演示不会启动真实 Worker 或连接模型。','task-submit'],
-  ['task-a-done','查看第一版成果待办','有了报告，尚未采纳','同一任务交付 V1。成果待办是审核入口，不是修改已经应用的凭据。','task-a-done'],
-  ['review-open','打开 V1 报告','先看结论、依据和验证边界','从成果待办打开第一版报告，再核对它所绑定的文件差异。','report'],
-  ['view-diff','查看 V1 冻结交付 Diff','核对本次交付，而非当前文件','这里比较冻结输入和 V1 候选；不会用当前工作区的文件替换基线。','diff'],
-  ['review-continue','在报告中追加讨论','向原任务明确发送返工意见','打开「追加讨论」并发送补充要求。只打开讨论或留下草稿不会发送，也不等于采纳。','decision-continue'],
-  ['task-a-revised','查看同一任务的 V2','新交付不是新任务','离线示例为原任务交付 V2，V1 留作只读历史。','task-a-revised'],
-  ['review-revised','打开 V2 报告','确认正在审核的是第二版','从最新成果入口打开同一任务的 V2，先核对结论。','report-revised'],
-  ['view-diff-revised','复核 V2 冻结交付 Diff','确认补充要求已经反映在候选中','仍用同一条冻结基线比较；这次看到的是 V2 候选，不是 V1 或人工草稿。','diff'],
-  ['review-accept','采纳并结束示例任务','核对版本后再采纳','本次只记录离线 V2 的演示决定，不会把真实修改合入你的项目。真实任务还有应用完成或受阻的回执。','decision-accept'],
+  ['frontdesk-ask','在项目对话里提问','简短问题用「发送」','这里问的是观测时段是否一致。回复是本地固定示例，不是模型核查的结果。','frontdesk-ask'],
+  ['task-a','提交方法比较任务','后台处理用「提交任务」','写明要整理哪些数据、生成什么报告，再点「提交任务」。演示离线运行，不启动真实任务。','task-submit'],
+  ['task-a-done','从待办打开 V1 报告','收到报告不等于采纳','打开成果待办，就能查看《方法比较报告》V1。此时任务仍待审核，文件没有改动。','task-a-done'],
+  ['review-open','查看 V1 报告','对照结论和依据','V1 建议先对齐采样时段。看「依据」里的笔记和测量记录，判断它们能否支持结论。','report'],
+  ['view-diff','查看 V1 文件差异','核对 V1 的修改建议','「冻结交付 Diff」对比冻结的原文和 V1 候选稿。这里只看差异，不改当前文件。','diff'],
+  ['review-continue','发送补充要求','需要修改时用「追加讨论」','在报告中写明要补充采样时段，再点「发送」。只写草稿不会提交，发送也不等于采纳。','decision-continue'],
+  ['task-a-revised','从待办打开 V2 报告','认准同一任务的新版本','这份离线报告是原任务的 V2，不是新任务。V1 已转为只读历史。','task-a-revised'],
+  ['review-revised','查看 V2 报告','核对采样时段的补充说明','看 V2 的「采样时段补充」：两种方法要按同一时段对齐，无法对齐的记录单独标注。','report-revised'],
+  ['view-diff-revised','查看 V2 文件差异','检查候选稿末尾的「补充核对」','这里仍用同一份冻结的原文与 V2 对比，不是比较 V1 和 V2。','diff'],
+  ['review-accept','确认接受演示结论','演示只记录采纳决定','点「接受演示结论」并确认后，只在本机记录对 V2 的采纳，不会把候选稿写入项目。','decision-accept'],
  ]),
  ...lesson('05 · 分屏与独立窗口',[
-  ['layout-source','回到研究笔记','需要对照时再调整布局','回到一直使用的 Markdown 笔记。接下来将材料与对话并排，而不是在空白界面演示复杂布局。','open','research-notes.md'],
-  ['split','并排放置材料与对话','分屏：减少来回切换','在分区标题的「更多操作」选「向右拆分」，也可以把分区标题拖到边缘。这里将笔记与项目对话并排。','split'],
-  ['detach','脱离为独立窗口','把一个内容面移到另一块屏幕','点击笔记分区标题栏的「独立窗口」。移动的是原内容，不是复制文档或另开会话。','detach'],
-  ['dock','返回主工作区','回来后继续原来的现场','点击笔记独立窗口的「返回主工作区」，回嵌同一份笔记，保留批注和编辑现场。','dock'],
+  ['layout-source','打开示例笔记','从笔记的标题栏调整布局','先找到显示 research-notes.md 的分区。布局操作在这个分区的标题栏里。','open','research-notes.md'],
+  ['split','将笔记和项目对话并排','左边看笔记，右边看对话','在标题栏的「更多操作」里选「向右拆分」，再在右侧分区打开项目对话。','split'],
+  ['detach','把笔记移到独立窗口','移动窗口，不复制文件','用笔记标题栏的「独立窗口」移出笔记。可以把窗口拖到另一块屏幕上。','detach'],
+  ['dock','把笔记移回主工作区','在主窗口继续看同一份笔记','在独立窗口的标题栏点「返回主工作区」，就能移回笔记，不用重新打开文件。','dock'],
  ]),
  ...lesson('06 · 更多材料与自己的项目',[
-  ['open-pdf','阅读参考 PDF','同一工作台继续阅读论文','PDF 支持真实页面阅读、缩放和选区。它是主线材料的补充，不会把讨论与项目割裂。','open','paper.pdf'],
-  ['pdf-page','翻页查看参考内容','页面与批注位置相互对应','翻到第二页。阅读位置与原文绑定；扫描内容可使用区域讨论，而不是假装存在文字。','pdf-page','paper.pdf'],
-  ['open-docx','查看 Word 材料','按材料选择合适的编辑器','DOCX 使用原生文档驱动。不同格式的支持范围不同，不承诺任意 Office 内容都能无损编辑。','open','manuscript.docx'],
-  ['open-pptx','查看演示文稿','幻灯片也在同一项目中','PPTX 画布与文档共用材料工作流。这里仅展示打开后的真实画面，不增加另一套任务流程。','open','presentation.pptx'],
-  ['settings-tour','认识模型设置','准备好后再配置自己的 AI','设置中管理连接账号和默认模型。教学不替你登录、不保存凭据；不配置模型也可本地阅读编辑。','ui.settings'],
-  ['finish','结束教学并返回','从你自己的 Markdown 开始','你已经认识界面、完成批注讨论和成果审核，并学会分屏与窗口返回。示例与编辑保留，马上回到教学前的工作区。','ui.finish'],
+  ['open-pdf','打开示例 PDF','用页码定位内容','在 paper.pdf 中可以逐页翻看，也可以直接输入页码，跳到指定页面。','open','paper.pdf'],
+  ['pdf-page','翻到第 2 页并放大','放大看清文字','第 2 页对比了时间变化和地点差异。放大页面只改变显示大小，不改 PDF。','pdf-page','paper.pdf'],
+  ['open-docx','打开 Word 文稿','查看文稿的初稿结论','看「初稿结论」里对采样条件的说明。本步只展示 Word 文稿，没有修改。','open','manuscript.docx'],
+  ['open-pptx','打开演示文稿','查看幻灯片版面','看标题和正文在幻灯片上的位置。本步只展示版面，没有修改幻灯片。','open','presentation.pptx'],
+  ['settings-tour','查看 AI 连接与模型','查看各角色的默认模型','前台、主控和工作助手可分别设置模型。未指定时，新会话使用原生默认。演示中仅供查看。','ui.settings'],
+  ['finish','结束完整导览','示例和本地编辑会保留','导览结束后会自动返回原来的界面。要自己试试，可以打开项目文件夹，从一份笔记开始。','ui.finish'],
  ]),
-]}];
+];
+
+// Native receipts and replay protection use these original IDs, not chapter offsets.
+const byId=new Map(demoSteps.map(step=>[step.id,step]));
+const chapter=(id,title,ids)=>({id,title,steps:ids.map(key=>{
+  const step=byId.get(key);
+  if(!step)throw Error('未知演示步骤：'+key);
+  return step;
+})});
+export const demoChapters=[
+  {id:'learn',title:'Nozeli 入门教学',steps:demoSteps},
+  chapter('workspace','认识工作台',['map-project','map-files','map-workspace','map-conversation','map-todos']),
+  chapter('markdown','Markdown 编辑',['open-notes','md-preview','human-edit']),
+  chapter('annotation','批注与讨论',['open-notes','local-note','discuss-create','discuss-send','discuss-followup']),
+  chapter('drawing','图片涂鸦',['open-image','draw-region']),
+  chapter('review','任务与审核',['frontdesk-ask','task-a','task-a-done','review-open','view-diff','review-continue','task-a-revised','review-revised','view-diff-revised','review-accept']),
+  chapter('split','分屏对照',['layout-source','split']),
+  chapter('window','独立窗口',['layout-source','detach','dock']),
+  chapter('materials','PDF 与 Office',['open-pdf','pdf-page','open-docx','open-pptx']),
+  chapter('settings','模型设置',['settings-tour']),
+];
 
 // One accepted layout operation may settle after pause, never in another project.
 export async function runDemoLayout(groups,projectId,semantic){
@@ -77,7 +101,6 @@ export async function runDemoLayout(groups,projectId,semantic){
   }else throw Error('未知布局动作');
   return {layout:groups.snapshot()};
 }
-export const demoSteps=demoChapters[0].steps;
 const chapterIds=new Set(demoChapters.map(chapter=>chapter.id));
 export const isDemoChapterId=value=>chapterIds.has(value);
 

@@ -3,41 +3,76 @@
 #guided-agent-lesson{box-sizing:border-box;width:min(760px,calc(100vw - 32px));max-height:calc(100dvh - 48px);padding:0;border:1px solid var(--line);border-radius:12px;background:var(--paper);color:var(--ink);box-shadow:0 20px 80px #0004;overflow:hidden;font-family:var(--chrome-font-family,system-ui,sans-serif);font-size:var(--chrome-font-size,13px);line-height:1.6}
 #guided-agent-lesson[open]{display:flex;flex-direction:column}
 #guided-agent-lesson::backdrop{background:#0005}
+body:has(#guided-agent-lesson[open]) #demo-library[open]{opacity:0}
 #guided-agent-lesson *{box-sizing:border-box}
 #guided-agent-lesson [hidden]{display:none!important}
 #guided-agent-lesson .lesson-heading{display:flex;align-items:center;gap:12px;flex:none;padding:12px 18px;border-bottom:1px solid var(--line)}
 #guided-agent-lesson .lesson-heading h2{flex:1;min-width:0;margin:0;font-size:16px;font-weight:650;overflow-wrap:anywhere}
-#guided-agent-lesson .lesson-offline{flex:none;margin:0;padding:10px 18px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--amber) 12%,var(--paper));color:var(--amber);font-weight:600;overflow-wrap:anywhere}
+#guided-agent-lesson .lesson-offline{flex:none;margin:0;padding:8px 18px;border-bottom:1px solid var(--line);background:color-mix(in srgb,var(--amber) 12%,var(--paper));color:var(--ink);overflow-wrap:anywhere}
 #guided-agent-lesson .lesson-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
-#guided-agent-lesson .lesson-stage{display:grid;gap:10px;padding:16px 18px;border-bottom:1px solid var(--line)}
-#guided-agent-lesson .lesson-stage:last-of-type{border-bottom:0}
+#guided-agent-lesson .lesson-stage{display:grid;gap:10px;padding:16px 18px}
+#guided-agent-lesson .lesson-stage:not([hidden])+.lesson-stage{border-top:1px solid var(--line)}
+#guided-agent-lesson :is(.lesson-stage,.lesson-composer,.lesson-transcript,.store-import-panel fieldset){grid-template-columns:minmax(0,1fr)}
 #guided-agent-lesson h3{margin:0;font-size:14px;font-weight:650;overflow-wrap:anywhere}
-#guided-agent-lesson :is(.lesson-hint,.lesson-status){margin:0;color:var(--muted);overflow-wrap:anywhere}
+#guided-agent-lesson .lesson-hint{margin:0;color:var(--muted);overflow-wrap:anywhere}
 #guided-agent-lesson .lesson-composer{display:grid;gap:8px}
+#guided-agent-lesson .lesson-row{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
+#guided-agent-lesson .lesson-row .lesson-hint{flex:1;min-width:10em}
+#guided-agent-lesson .lesson-row button:last-child{margin-inline-start:auto}
+#guided-agent-lesson .lesson-material{margin:0;padding:8px 12px;background:var(--bg);border-inline-start:3px solid var(--green);overflow-wrap:anywhere}
 #guided-agent-lesson :is(.lesson-input,.lesson-select){width:100%;min-width:0;border:1px solid var(--line);border-radius:8px;background:var(--paper);color:var(--ink);font:inherit;padding:8px 10px}
-#guided-agent-lesson .lesson-input{min-height:72px;resize:vertical}
+#guided-agent-lesson .lesson-input{min-height:64px;resize:vertical}
 #guided-agent-lesson .lesson-select{min-height:34px}
-#guided-agent-lesson button{min-height:34px;padding:5px 12px;border:1px solid var(--line);border-radius:7px;background:var(--paper);color:var(--ink);font:inherit;cursor:pointer}
+#guided-agent-lesson button{min-height:34px;max-width:100%;padding:5px 12px;border:1px solid var(--line);border-radius:7px;background:var(--paper);color:var(--ink);font:inherit;cursor:pointer;white-space:normal;overflow-wrap:anywhere}
 #guided-agent-lesson button:not(:disabled):hover{background:var(--green-soft)}
 #guided-agent-lesson button:disabled{opacity:.55;cursor:not-allowed}
-#guided-agent-lesson :is(button,textarea,select):focus-visible{outline:2px solid var(--ui-control-focus,var(--green));outline-offset:2px}
-#guided-agent-lesson :is([data-agent-lesson-action="admin-send"],[data-agent-lesson-action="migration"],[data-agent-lesson-action="use-send"]){border-color:var(--green);background:var(--green-soft);color:var(--green);font-weight:650}
-#guided-agent-lesson :is([data-agent-lesson-action="admin-send"],[data-agent-lesson-action="migration"],[data-agent-lesson-action="use-send"]):not(:disabled):hover{border-color:var(--green)}
+#guided-agent-lesson :is(button,textarea,select,input,summary):focus-visible{outline:2px solid var(--ui-control-focus,var(--green));outline-offset:2px}
+#guided-agent-lesson :is([data-agent-lesson-action$="-send"],[data-agent-lesson-action="migration"],[data-import-action="sources"],[data-import-action="scan"],[data-import-action="analyze"],[data-import-action="install"],[data-import-action="enable"]){border-color:var(--green);background:var(--green-soft);color:var(--green);font-weight:650}
+#guided-agent-lesson [data-agent-lesson-action="migration"]{justify-self:end}
 #guided-agent-lesson .lesson-transcript{display:grid;gap:8px;align-content:start;max-height:230px;overflow:auto;overscroll-behavior:contain;border:1px solid var(--line);border-radius:8px;background:var(--bg);padding:10px 12px}
 #guided-agent-lesson .lesson-message strong{display:block;font-size:12px;color:var(--muted)}
 #guided-agent-lesson .lesson-message-body{white-space:pre-wrap;overflow-wrap:anywhere}
-#guided-agent-lesson .lesson-event{margin:0;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+#guided-agent-lesson .lesson-transcript:empty{display:none}
 #guided-agent-lesson .lesson-footer{display:flex;flex:none;align-items:center;gap:12px;padding:12px 18px;border-top:1px solid var(--line)}
 #guided-agent-lesson .lesson-progress{flex:1;min-width:0;margin:0;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
 /* Reused store-imports panel, scoped to the lesson dialog. */
 #guided-agent-lesson .store-import-panel{margin:0;color:var(--ink)}
 #guided-agent-lesson .store-import-panel fieldset{display:grid;gap:8px;min-width:0;margin:0;border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+#guided-agent-lesson .store-import-panel>.store-imports{padding:0;border:0}
+#guided-agent-lesson .store-import-panel>.store-imports>legend{padding:0 0 6px}
+#guided-agent-lesson .store-import-panel :is(legend,details){max-width:100%;min-width:0;overflow-wrap:anywhere}
 #guided-agent-lesson .store-import-panel legend{font-weight:600;padding-inline:4px}
 #guided-agent-lesson .store-import-panel :is(label,summary){cursor:pointer;overflow-wrap:anywhere}
 #guided-agent-lesson .store-import-panel fieldset>button{justify-self:start}
-#guided-agent-lesson .store-import-panel :is(p,pre){overflow-wrap:anywhere}
+#guided-agent-lesson .store-import-panel :is(p,pre){margin:0;overflow-wrap:anywhere}
+#guided-agent-lesson .store-import-panel p{color:var(--muted)}
+#guided-agent-lesson .store-import-panel [role=alert]{color:var(--ink)}
+#guided-agent-lesson .store-import-panel label{display:flex;align-items:baseline;gap:7px;padding-block:3px}
+#guided-agent-lesson .store-import-panel summary{color:var(--green);padding-block:3px}
 #guided-agent-lesson .store-import-panel pre{white-space:pre-wrap;max-height:18rem;overflow:auto;background:var(--surface,var(--bg));padding:8px;margin:0}
 #guided-agent-lesson .store-import-panel :is([role=status],[role=alert]){font-size:12px}
-#guided-agent-lesson .store-import-panel input[type=checkbox]{width:15px;height:15px;margin:0;accent-color:var(--green)}
-#guided-agent-lesson .store-import-panel .store-meta{display:flex;flex-wrap:wrap;gap:5px 8px;margin-top:6px}
+#guided-agent-lesson .store-import-panel input[type=checkbox]{flex:none;width:15px;height:15px;margin:0;accent-color:var(--green)}
+#guided-agent-lesson .store-import-panel :is(.store-meta,.store-step-summary){display:flex;align-items:center;flex-wrap:wrap;gap:5px 16px;margin:0;overflow-wrap:anywhere}
+#guided-agent-lesson .store-import-panel .store-meta button{margin-inline-start:auto}
 @media(max-width:600px){#guided-agent-lesson{width:calc(100vw - 16px);max-height:calc(100dvh - 16px)}#guided-agent-lesson .lesson-stage{padding:12px 14px}}
+@media(max-height:480px){#guided-agent-lesson[open]{display:block;overflow:auto;overscroll-behavior:contain}#guided-agent-lesson .lesson-body{overflow:visible}}
+#guided-agent-lesson[open]:has(.lesson-player:not([hidden])){display:flex;flex-direction:column;height:min(720px,calc(100dvh - 24px));overflow:hidden}
+#guided-agent-lesson .lesson-body:has([inert]){overflow:auto;scroll-padding-block:10px}
+#guided-agent-lesson [inert] :is(.lesson-hint,.lesson-row span){display:none}
+#guided-agent-lesson [data-lesson-target]{outline:2px solid var(--green);outline-offset:3px;border-radius:5px;box-shadow:0 0 0 6px color-mix(in srgb,var(--green) 10%,transparent)}
+#guided-agent-lesson .lesson-player{flex:none;display:grid;gap:8px;padding:12px 18px;border-top:1px solid var(--line);background:var(--bg)}
+#guided-agent-lesson .lesson-player strong{color:var(--green);font-size:14px}
+#guided-agent-lesson .lesson-player p{margin:3px 0 0;min-height:3.2em;overflow-wrap:anywhere}
+#guided-agent-lesson .lesson-player input{width:100%;margin:0;accent-color:var(--green);cursor:pointer}
+#guided-agent-lesson .lesson-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#guided-agent-lesson .lesson-controls span{font-variant-numeric:tabular-nums;color:var(--muted);font-size:12px}
+#guided-agent-lesson [data-lesson-control="play"]{background:var(--green);border-color:var(--green);color:var(--paper);min-width:5em}
+#guided-agent-lesson [data-lesson-control="play"]:not(:disabled):hover{background:var(--green);filter:brightness(1.08)}
+#guided-agent-lesson [data-lesson-control="practice"]{margin-left:auto}
+@media(max-width:520px),(max-height:540px){
+  #guided-agent-lesson .lesson-player{padding:8px 12px;gap:5px}
+  #guided-agent-lesson .lesson-controls{gap:5px}
+  #guided-agent-lesson .lesson-controls button{padding:4px 7px;min-width:0}
+  #guided-agent-lesson .lesson-controls span{order:1;width:100%}
+  #guided-agent-lesson .lesson-player p{min-height:0}
+}

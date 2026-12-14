@@ -119,6 +119,48 @@ browserTest('Worker chat keeps sending while report handback waits and rechecks 
 delete window.__workspaceScope;
 });
 
+browserTest('task chat restores Enter after recovery and leaves parked input for explicit dispatch',async t=>{
+ window.__workspaceScope={role:'review-discussion',viewId:'review-window',generation:1,geometry:{bounds:{x:0,y:0,width:innerWidth,height:innerHeight},origin:{x:0,y:0},zoomFactor:1,epoch:1}};
+ let blocked=true;
+ const f=report(t,{options:{discussionHost:true,workMode:true},handle:async(op,payload)=>{
+  if(op==='workspace.reviewDiscussion.bounds')return {ok:true,value:{sequence:payload.sequence}};
+  if(op==='managed.work.chat.read')return {ok:true,value:{...reviewReading(),revision:3,canSubmit:!blocked,canSend:!blocked,canQueue:true,canDispatch:!blocked,
+   queued:1,queueItems:[{id:'waiting',lane:'normal',text:'保留的输入'}],reasons:blocked?['CHAT_EFFECT_UNKNOWN']:[]}};
+  if(op==='managed.work.chat.send')return {ok:true,value:{accepted:true}};
+  return null;
+ }});
+ await f.surface.ready;await f.surface.show();await paintReview();
+ const root=f.surface.localWindow.node,input=root.querySelector('[data-review-instruction]'),status=root.querySelector('[data-review-queue]');
+ const dispatch=()=>root.querySelector('[data-review-action=queue-dispatch]');
+ assert.equal(dispatch(),null);assert.match(status.textContent,/上轮执行效果待核对/);assert.match(input.placeholder,/^(Enter|Return) 排队/);
+ blocked=false;await f.surface.refresh();await paintReview();
+ assert.equal(dispatch().disabled,false);assert.match(input.placeholder,/^(Enter|Return) 发送/);assert.match(input.placeholder,/Tab 排队/);
+ assert.equal(/待核对|任务恢复前/.test(status.textContent),false);
+ for(const key of ['Enter','Tab']){
+  input.value='输入 '+key;input.dispatchEvent(new Event('input',{bubbles:true}));
+  input.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+  for(let i=0;i<30&&input.value;i++)await paintReview();
+  assert.equal(input.value,'');
+ }
+ assert.deepEqual(f.calls.filter(([op])=>op==='managed.work.chat.send').map(([,p])=>[p.text,p.lane]),[['输入 Enter','next'],['输入 Tab','normal']]);
+ assert.equal(f.calls.some(([op])=>op==='managed.work.chat.dispatch'),false);
+ delete window.__workspaceScope;
+});
+
+browserTest('an accepted but disconnected queue reports the hold without suggesting a resend',async t=>{
+ window.__workspaceScope={role:'review-discussion',viewId:'review-window',generation:1,geometry:{bounds:{x:0,y:0,width:innerWidth,height:innerHeight},origin:{x:0,y:0},zoomFactor:1,epoch:1}};
+ const f=report(t,{options:{discussionHost:true,workMode:true},handle:async(op,payload)=>{
+  if(op==='workspace.reviewDiscussion.bounds')return {ok:true,value:{sequence:payload.sequence}};
+  if(op==='managed.work.chat.read')return {ok:true,value:{...reviewReading(),revision:3,canDispatch:true,queued:1,queueItems:[{id:'waiting',lane:'normal',text:'Waiting'}]}};
+  if(op==='managed.work.chat.dispatch')return {ok:true,value:{accepted:true,executionDisposition:{kind:'connection-required'}}};
+  return null;
+ }});
+ await f.surface.ready;await f.surface.show();await paintReview();
+ const root=f.surface.localWindow.node;await root.querySelector('[data-review-action=queue-dispatch]').onclick();await paintReview();
+ const status=root.querySelector('[data-review-instruction-status]');assert.equal(status.hidden,false);assert.match(status.textContent,/无需重新发送/);
+ assert.ok(root.querySelector('[data-review-action=queue-retract]'));delete window.__workspaceScope;
+});
+
 browserTest('task chat after a failed turn shows no review reminder and sends a new round directly',async t=>{
  window.__workspaceScope={role:'review-discussion',viewId:'review-window',generation:1,geometry:{bounds:{x:0,y:0,width:innerWidth,height:innerHeight},origin:{x:0,y:0},zoomFactor:1,epoch:1}};
  const f=report(t,{options:{discussionHost:true,workMode:true,confirm:async()=>true},handle:async(op,payload)=>{
@@ -134,6 +176,21 @@ browserTest('task chat after a failed turn shows no review reminder and sends a 
  await paintReview();
  assert.equal(all(root).find(node=>node.dataset.reviewAction==='send').disabled,false);
 delete window.__workspaceScope;
+});
+
+browserTest('Report footer explains disabled acceptance and clears the reason after recovery',async t=>{
+ const value={...review,capabilities:{canAccept:false,canContinue:true,reasons:[{code:'TURN_UNSETTLED',message:'执行失败，请核对后重新发布结果报告。'}]}};
+ let queued=0;
+ const f=report(t,{value,options:{onDiscard:async()=>{},getDiscardState:()=>({allowed:true})},handle:async op=>op==='managed.review.discussion.read'?{ok:true,value:{...reviewReading(),queued}}:null});
+ await f.surface.ready;f.root.style.width='320px';await paintReview();
+ const accept=f.root.querySelector('[data-review-action=accept]'),hint=document.getElementById(accept.getAttribute('aria-describedby'));
+ assert.equal(accept.disabled,true);assert.equal(f.root.querySelector('[data-review-action=discard]').disabled,false);
+ assert.ok(hint.getBoundingClientRect().height>0);assert.ok(hint.getBoundingClientRect().right<=f.root.getBoundingClientRect().right+1);
+ assert.match(hint.innerText,/采纳并结束暂不可用.*执行失败.*重新发布/);
+ value.capabilities=review.capabilities;queued=1;await f.surface.refresh();
+ assert.equal(accept.disabled,true);assert.match(hint.innerText,/排队/);
+ queued=0;await f.surface.refresh();assert.equal(accept.disabled,false);
+ assert.match(hint.innerText,/采纳后将申请写入项目/);assert.equal(hint.innerText.includes('暂不可用'),false);
 });
 
 browserTest('Report footer keeps discussion feedback and decisions separate at wide and narrow widths',async t=>{
@@ -711,15 +768,50 @@ browserTest('compact review footer keeps model and send on one row and exposes r
  blocked=true;await f.surface.refresh();await paintReview();
  input.value='故障期间的补充';input.dispatchEvent(new Event('input',{bubbles:true}));
  assert.equal(send.disabled,false);assert.equal(send.innerText,'排队');assert.equal(recovery.hidden,false);
+ assert.match(input.placeholder,/^(Enter|Return) 排队/);
  input.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
  for(let i=0;i<30&&input.value;i++)await paintReview();
  assert.deepEqual(f.calls.filter(([op])=>op==='managed.work.chat.send').map(([,p])=>[p.text,p.lane,p.revision]),[['待办期间先讨论方案','next',1],['故障期间的补充','normal',1]]);
 },{width:390,height:540});
 
+browserTest('compact discussion fits the parent, retains the draft and recovers a rejected resize',async t=>{
+ document.documentElement.dataset.workspaceRole='review-discussion';
+ const bounds={x:0,y:0,width:720,height:600};
+ window.__workspaceScope={role:'review-discussion',viewId:'review-window',generation:1,geometry:{bounds,origin:{x:0,y:0},zoomFactor:1,epoch:1}};
+ let refuse=false;
+ const f=report(t,{options:{discussionHost:true,workName:'A very long task name '.repeat(8)},handle:async(op,p)=>{
+  if(op==='workspace.reviewDiscussion.bounds')return refuse?{ok:false,error:{message:'resize rejected'}}:{ok:true,value:{sequence:p.sequence}};
+  return null;
+ }});
+ await f.surface.ready;await f.surface.show();await paintReview();
+ const win=f.surface.localWindow,root=win.node,header=win.header,fold=root.querySelector('[data-local-window-collapse]'),input=root.querySelector('textarea');
+ const expanded=root.getBoundingClientRect(),preferred=win.snapshot().size;
+ input.value='Private draft';input.dispatchEvent(new Event('input'));input.setSelectionRange(2,6);
+ refuse=true;await assert.rejects(win.collapse());refuse=false;
+ assert.equal(root.querySelector('.local-window-body').hidden,false);assert.equal(win.snapshot().collapsed,false);
+ assert.equal(root.getBoundingClientRect().height,expanded.height);
+ fold.click();await paintReview();await win.flush();
+ const bar=root.getBoundingClientRect();assert.equal(bar.height,36);assert.ok(bar.width<expanded.width);
+ assert.equal(fold.getAttribute('aria-expanded'),'false');assert.equal(fold.innerText.trim(),'展开');
+ assert.match(header.innerText,/追加讨论/);assert.match(header.innerText,/草稿/);assert.equal(header.innerText.includes(input.value),false);
+ assert.equal(root.querySelector('.local-window-body').hidden,true);assert.equal(root.querySelector('[data-local-window-resize]').hidden,true);
+ assert.deepEqual(win.snapshot().size,preferred);
+ bounds.width=176;win.update();await win.flush();
+ const narrow=root.getBoundingClientRect();assert.ok(narrow.width<=160);
+ for(const control of header.querySelectorAll('button')){
+  const r=control.getBoundingClientRect();assert.ok(r.width>=26&&r.height>=26&&r.left>=narrow.left&&r.right<=narrow.right&&r.top>=narrow.top&&r.bottom<=narrow.bottom);
+ }
+ bounds.width=720;header.focus();header.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));await paintReview();await win.flush();
+ assert.equal(root.getBoundingClientRect().width,expanded.width);assert.equal(root.getBoundingClientRect().height,expanded.height);
+ assert.equal(root.querySelector('textarea'),input);assert.equal(input.value,'Private draft');assert.equal(input.selectionStart,2);assert.equal(input.selectionEnd,6);
+ assert.equal(f.calls.some(([op])=>op.endsWith('.send')),false);
+});
+
 browserTest('short-window hide and reopen preserve the active outer single scroller',async t=>{
  document.documentElement.dataset.workspaceRole='review-discussion';const entry={id:'long-input',jobId:'root',taskRequestId:'root',sequence:1,speaker:'user',source:'host',target:'frontdesk',text:'Long original paragraph. '.repeat(300)};
  const f=report(t,{options:{discussionHost:true},handle:async op=>op==='managed.review.discussion.read'?{ok:true,value:reviewReading([entry])}:null});await f.surface.ready;await f.surface.show();await paintReview();const root=f.surface.localWindow.node,history=root.querySelector('.managed-review-history'),outer=root.querySelector('.local-window-body');
  assert.equal(getComputedStyle(history).overflowY,'visible');assert.ok(outer.scrollHeight>outer.clientHeight);outer.scrollTop=80;const retained=outer.scrollTop;assert.ok(retained>0);await f.surface.hide();await f.surface.show();await paintReview();assert.equal(outer.scrollTop,retained);assert.equal(history.scrollTop,0,'short window does not maintain a second nested scroll position');
+ await f.surface.localWindow.collapse();await f.surface.localWindow.collapse(false);await paintReview();assert.equal(outer.scrollTop,retained);
  outer.scrollTop=outer.scrollHeight;assert.ok(root.querySelector('[data-review-action="send"]').getBoundingClientRect().bottom<=outer.getBoundingClientRect().bottom+1,'the existing composer remains reachable as the last single-scroll segment');
 },{width:390,height:400});
 
@@ -735,6 +827,8 @@ browserTest('the first report scroll uses the committed publication, while warm 
  assert.ok(history.scrollTop+100<history.scrollHeight-history.clientHeight,'first show did not follow the tail');
  const input=win.querySelector('textarea');input.value='Keep this draft';input.dispatchEvent(new Event('input'));input.setSelectionRange(3,8);
  history.scrollTop+=90;const before=target.getBoundingClientRect().top-history.getBoundingClientRect().top;
+ await f.surface.localWindow.collapse();await f.surface.show();await paintReview();
+ assert.equal(win.querySelector('.local-window-body').hidden,false);assert.ok(Math.abs(target.getBoundingClientRect().top-history.getBoundingClientRect().top-before)<=1);
  await f.surface.hide();await f.surface.show();
  assert.ok(Math.abs(target.getBoundingClientRect().top-history.getBoundingClientRect().top-before)<=1);
  assert.equal(input.value,'Keep this draft');assert.equal(input.selectionStart,3);assert.equal(input.selectionEnd,8);

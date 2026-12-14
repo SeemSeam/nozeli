@@ -10,7 +10,7 @@ const $ = (id) => document.getElementById(id);
 
 
 import {mountSettingsPanel} from './settings-panel.mjs';
-export function mountAgent({ invoke, toast, attachment, getProjectId, openManaged, openProjectFile, openExternal, openFrozenChange, onMessages = () => {}, subscribe = window.nozeli.subscribe }) {
+export function mountAgent({ invoke, toast, attachment, getProjectId, isDemoProject, openManaged, openProjectFile, openExternal, openFrozenChange, onMessages = () => {}, subscribe = window.nozeli.subscribe }) {
   // Selection-menu tools and the composer send button are unified actions here;
   // later hint/disabled updates only carry state and never rewrite the icon.
   for(const [id,action] of [['selection-draw','draw'],['selection-note','note'],['selection-discuss','discuss'],['selection-explain','explain'],['send-message','send']]){
@@ -22,7 +22,7 @@ export function mountAgent({ invoke, toast, attachment, getProjectId, openManage
   let projectId = null;
   let generation = 0;
   let restoredInput;
-  const demo=mountDemoConversation({invoke,getProjectId:()=>projectId,onMessages,subscribe});
+  const demo=mountDemoConversation({invoke,getProjectId:()=>projectId,onMessages,subscribe,toast});
   const skillPickers=new Map();
   const skillDialog=ownsConversation?document.createElement('dialog'):null;
   if(skillDialog){
@@ -135,7 +135,8 @@ export function mountAgent({ invoke, toast, attachment, getProjectId, openManage
     if (scope) { scope.draftOnly = false; scope.viewState = {...scope.viewState, draftOnly:false}; }
     void loadProjectSettings(projectId, generation);
   });
-  const settingsPanel=mountSettingsPanel({invoke,getProjectId,configuration,isDemo:()=>demo.active});
+  // The project is already known while its offline conversation is still binding.
+  const settingsPanel=mountSettingsPanel({invoke,getProjectId,configuration,isDemo:()=>isDemoProject()||demo.active});
   window.__setProjectView = view => { if (view !== 'reading') window.dispatchEvent(new CustomEvent('project-view-change',{detail:'reading'})); };
   $('quit-stay').addEventListener('click', async () => {
     $('quit-choice').close();

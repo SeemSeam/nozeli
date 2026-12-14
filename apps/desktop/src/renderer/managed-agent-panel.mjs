@@ -381,7 +381,10 @@ async function openWorkReport(workId){
   const act=async(method,args={})=>{
    if(!current()||view.busy)return;
    view.busy=true;paintFrontdesk();
-   try{await call('chat.'+method,args,id);}
+   try{
+    const receipt=await call('chat.'+method,args,id);
+    if(current()&&receipt?.executionDisposition?.kind==='connection-required')toast('队列已保留，请在「连接与历史」中恢复连接，无需重新发送。');
+   }
    finally{
     if(current())await refresh().catch(error=>toast('前台状态刷新失败：'+error.message));
     view.busy=false;if(current())paintFrontdesk();
@@ -789,17 +792,26 @@ let coldRecoveryContext=null;
   try{
    const result=await call('artifact.list',{objectId},sourceProject);if(!current()||!section.isConnected)return;
    const metadata=result.endMatter;
-   note('打开时的冻结清单／人工稿核验快照'+(metadata?.generatedAt?'（'+metadata.generatedAt+'）':'')+'；后续变化不会自动刷新，当前未保存等风险见审核栏。');
-   const files=new Map((result.files||[]).map(file=>[file.relPath,file]));for(const file of metadata?.files||[])files.set(file.relPath,{...files.get(file.relPath),...file});
-   if(metadata?.metadataState!=='verified'||metadata.metadataError)note('文件修改类型或人工稿状态未完全核实'+(metadata?.metadataError?'：'+metadata.metadataError:'；不会以当前项目文件替代。'));
+   const files=new Map((result.files||[]).map(file=>[file.relPath,file]));
+   for(const file of metadata?.files||[]){
+    const original=files.get(file.relPath);
+    if(original?original.digest===file.candidateDigest:metadata.metadataState==='verified')files.set(file.relPath,{...original,...file});
+   }
+   if(files.size){const label=document.createElement('h4');label.textContent='成果文件（'+files.size+'）';section.append(label);}
+   if(metadata?.metadataError||files.size&&metadata?.metadataState!=='verified')note('文件变更或人工稿状态未完全核实。');
    if(!files.size)note('本报告没有单独交付成果文件。');
    if(files.size)mountReviewFiles(section,{
     openMaterial:file=>current()&&reportEndAction(doc,{action:'file',relPath:file.relPath}),
     openFile:file=>current()&&reportEndAction(doc,{action:'diff',relPath:file.relPath}),
     onError:error=>{if(current())reportFailure(error.message);}
    }).update([...files.values()]);
-   note('相关方法：未单独提供已分类的方法材料；以报告原文及冻结引用为准。');note('相关数据：未单独提供已分类的数据材料；以报告原文及冻结引用为准。');note('冻结交付 Diff 为冻结输入 → 本次发布候选，不包含人工改稿。');
-   if(metadata?.references?.length){const label=document.createElement('h4');label.textContent='报告已有冻结引用（未分类）';section.append(label);for(const ref of metadata.references)note(ref.href||ref.relPath||ref.url||ref.id);}
+   if(files.size){
+    note('差异范围：冻结输入 → 本次发布候选，不含人工稿。');
+    note('清单和人工稿状态不会自动刷新，未保存的改动请看审核栏。');
+   }
+   if(metadata?.references?.length){const label=document.createElement('h4');label.textContent='正文引用（未分类）';section.append(label);for(const ref of metadata.references)note((ref.kind==='external'?'外部链接：':'冻结文件：')+(ref.href||ref.relPath||ref.url||ref.id));}
+   note('未单独提供方法材料或数据材料，请参阅正文。');
+   if(Number.isSafeInteger(metadata?.publicationNumber))note('报告 V'+metadata.publicationNumber+(metadata.historical?' · 历史版本':' · 打开时为当前版本'));
    const details=document.createElement('a');details.href='#report-details';details.textContent='版本与技术详情';details.onclick=event=>{event.preventDefault();if(current())void reportEndAction(doc,{action:'details'}).catch(error=>reportFailure(error.message));};section.append(details);
   }catch(error){if(current())note('冻结成果列表不可用：'+error.message+'；报告原文保留。');}
  }

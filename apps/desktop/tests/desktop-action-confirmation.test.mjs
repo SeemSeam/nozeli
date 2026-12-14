@@ -40,13 +40,29 @@ try {
   await prepareReading(shell);
   const launch = '#start-page .guided-start-actions';
   await shell.waitForSelector(launch, {visible:true});
-  assert.deepEqual(await shell.$$eval(launch+' button',buttons=>buttons.map(n=>n.textContent)),['打开本地项目','体验演示','管理助手与技能移植教学','从管理助手开始']);
-  assert.equal(await shell.$$eval('#start-page .guided-start-picture img',images=>images.length),4);
+  assert.deepEqual(await shell.$$eval(launch+' button',buttons=>buttons.map(n=>n.textContent)),['打开本地项目','体验演示']);
+  const choices=await shell.$$('.guided-start-features button');
+  assert.equal(choices.length,4);
+  for(const choice of choices){
+    await choice.click();
+    const label=await choice.$eval('strong',node=>node.textContent);
+    await shell.waitForFunction(label=>{const image=document.querySelector('.guided-start-picture img');return image.alt.startsWith(label)&&image.complete&&image.naturalWidth>0;},{},label);
+    assert.equal(await choice.evaluate(n=>n.getAttribute('aria-pressed')),'true');
+  }
+  await shell.click('.guided-start-picture');
+  await shell.click('.guided-start-viewer[open] nav button:last-child');
+  assert.equal(await shell.$eval('.guided-start-image-scroll img',n=>n.width),1536);
+  await shell.keyboard.press('Escape');
+  await shell.waitForSelector('.guided-start-viewer[open]',{hidden:true});
   await shell.bringToFront();
   await shell.click('#start-page .guided-start-ideals');
   await shell.waitForFunction(()=>document.hasFocus()&&document.visibilityState==='visible'&&!document.querySelector(':modal'));
   await shell.focus('#start-demo-entry');
   await shell.waitForFunction(()=>document.activeElement?.id==='start-demo-entry');
+  await shell.keyboard.press('Enter');
+  await shell.waitForSelector('#demo-library[open] [data-demo-chapter="learn"]',{visible:true});
+  await shell.keyboard.press('Escape');
+  await shell.waitForSelector('#start-demo-entry:focus');
   await shell.keyboard.down('Shift');await shell.keyboard.press('Tab');await shell.keyboard.up('Shift');
   await shell.waitForSelector(launch+' .guided-start-primary:focus',{timeout:3000}).catch(async error=>{
     throw Error(JSON.stringify(await shell.evaluate(()=>({active:document.activeElement?.outerHTML.slice(0,220),focused:document.hasFocus(),modal:document.querySelector(':modal')?.id}))),{cause:error});
@@ -64,8 +80,14 @@ try {
   const original = '# Confirm me\n\nKeep this source.\n';
   assert.equal(await readFile(path.join(project,'sample.md'),'utf8'),original);
   await contentToolForPage(page, ['history', 'compareFile']);
-  await page.waitForSelector('#beside-dialog[open]');
-  await page.select('#beside-file', 'other.md'); await page.click('#beside-open');
+  await page.waitForSelector('#beside-dialog[open] #beside-file option[value="other.md"]');
+  assert.deepEqual(await page.select('#beside-file', 'other.md'),['other.md']);
+  await page.locator('#beside-open').click();
+  await page.waitForSelector('#documents.dual #secondary-pane:not([hidden])',{visible:true,timeout:10000}).catch(async error=>{
+    const state=await page.evaluate(()=>({dialog:document.querySelector('#beside-dialog').open,status:document.querySelector('#beside-status').textContent,focused:document.activeElement?.id,selected:document.querySelector('#beside-file').value,viewport:[innerWidth,innerHeight]}));
+    throw Error('Comparison did not open: '+JSON.stringify(state),{cause:error});
+  });
+  assert.equal(await page.$eval('#secondary-path',node=>node.textContent),'other.md');
   await page.waitForSelector('#secondary-close',{visible:true});
   await page.click('#secondary-close');
   await page.waitForSelector('#secondary-pane[hidden]');

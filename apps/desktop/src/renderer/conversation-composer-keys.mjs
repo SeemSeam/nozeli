@@ -6,9 +6,9 @@ export function isPlainComposerKey(event, composing) {
 }
 
 // The hint names only what this input really does.
-export function composerShortcutHint(queue, history = false) {
+export function composerShortcutHint(queue, history = false, action = '发送') {
   const enter = menuShortcut('CmdOrCtrl') === '⌘' ? 'Return' : 'Enter';
-  return `${enter} 发送 · Shift + ${enter} 换行${history ? ' · ↑↓ 历史' : ''}${queue ? ' · Tab 排队 · Esc 后按 Tab 移焦' : ''}`;
+  return `${enter} ${action} · Shift + ${enter} 换行${history ? ' · ↑↓ 历史' : ''}${queue ? ' · Tab 排队 · Esc 后按 Tab 移焦' : ''}`;
 }
 
 // CLI-style recall for one composer: ↑ shows an earlier sent text, ↓ a later

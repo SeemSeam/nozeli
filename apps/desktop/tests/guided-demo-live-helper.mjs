@@ -178,10 +178,11 @@ export async function createGuidedDemoHarness({kind}) {
     }, label);
   }
 
-  async function startLearning(page) {
-    await page.click('#start-demo-entry');
+  async function startLearning(page,chapterId='learn',entry='#start-demo-entry') {
+    await page.locator(entry).click();
+    await page.locator(`#demo-library[open] [data-demo-chapter="${chapterId}"]`).click();
     const {page:controls}=await scope(value=>value.role==='demo-controls','native learning controls');
-    await until(async()=>{const value=await invoke(controls,'workspace.bootstrap');return value.visible&&value.model.status==='playing';},'learning starts directly');
+    await until(async()=>{const value=await invoke(controls,'workspace.bootstrap');return value.visible&&value.model.chapterId===chapterId&&value.model.status==='playing';},`start selected demo: ${chapterId}`);
     return controls;
   }
 

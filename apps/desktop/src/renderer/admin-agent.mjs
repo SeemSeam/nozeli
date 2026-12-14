@@ -244,14 +244,9 @@ export function mountAdminAgent({invoke,onOpenProject,document=window.document})
   return message=>{skillStatus.textContent=message;};
  }
  const openEvent=()=>void open().catch(report);window.addEventListener('nozeli-open-admin',openEvent);
- // The start page is replaced on project close. Observe only that host, not the
- // conversation DOM; opening remains the same application singleton.
- const home=document.getElementById('workspace-groups');
- const addHome=()=>{for(const row of home?.querySelectorAll('.guided-start-welcome .guided-start-actions')||[]){if(row.querySelector('[data-admin-start]'))continue;const b=button(row,'从管理助手开始',null,async()=>open());b.dataset.adminStart='';}};
- const observer=new MutationObserver(addHome);if(home)observer.observe(home,{childList:true,subtree:true});addHome();
  async function flushDraft(){if(composing)return {ok:false,composing:true,error:{code:'COMPOSING',message:'管理助手输入法组合尚未结束，草稿未完成保存。'}};try{await saveDraft();await queue;if(dirty||submitting||working)return {ok:false,error:{code:'ADMIN_SAVE_PENDING',message:'管理助手操作或草稿保存尚未完成，请稍后重试。'}};return {ok:true};}catch(e){report(e);return {ok:false,error:{code:e.code||'ADMIN_DRAFT_SAVE_FAILED',message:'管理助手草稿未保存：'+e.message}};}}
  async function flush(){const result=await flushDraft();if(!result.ok)return result;try{await localWindow.flush();return {ok:true};}catch(e){report(e);return {ok:false,error:{code:e.code||'ADMIN_VIEW_SAVE_FAILED',message:e.message}};}}
- function dispose(){disposed=true;stopPoll();observer.disconnect();window.removeEventListener('nozeli-open-admin',openEvent);window.removeEventListener('pagehide',dispose);return localWindow.dispose().catch(report);}
+ function dispose(){disposed=true;stopPoll();window.removeEventListener('nozeli-open-admin',openEvent);window.removeEventListener('pagehide',dispose);return localWindow.dispose().catch(report);}
  window.addEventListener('pagehide',dispose,{once:true});
  return {open,openSkillAnalysis,close:hide,dispose,flush,getState:()=>({dirty:Boolean(dirty||saveFlight||composing||submitting||working),blocked:Boolean(dirty&&error.textContent)})};
 }

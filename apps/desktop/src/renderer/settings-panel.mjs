@@ -155,7 +155,9 @@ export function mountSettingsPanel({invoke,configuration,getProjectId=()=>null,i
   dialog.addEventListener('click',event=>{if(event.target===dialog){const r=dialog.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)dialog.close();}});
   $('settings-initialize').onclick=()=>{if(!configuration.initialized&&!isDemo()){dialog.close();configuration.open();}};
   $('settings-open-admin').onclick=admin;
-  $('settings-demo-help').onclick=()=>{dialog.close();window.dispatchEvent(new Event('nozeli-demo-start'));};
+  const openDemo=()=>{dialog.close();window.dispatchEvent(new Event('nozeli-demo-start'));};
+  $('settings-open-demo').onclick=openDemo;
+  $('settings-demo-help').onclick=openDemo;
   window.addEventListener('nozeli-open-settings',event=>{
     const detail=event.detail;
     void open(typeof detail==='string'?detail:detail?.section,detail?.projectId);

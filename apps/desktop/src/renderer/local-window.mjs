@@ -1,4 +1,5 @@
 import {setActionButton} from './ui-actions.mjs';
+import {setUiHint} from './ui-tooltip.mjs';
 const registries = new WeakMap();
 function registry(doc) { let value = registries.get(doc); if (!value) registries.set(doc, value = { rows: new Map(), listeners: new Set(), z: 10 }); return value; }
 export function localWindowOcclusions(doc = document) { return [...registry(doc).rows.values()].map(value => structuredClone(value)); }
@@ -69,14 +70,16 @@ function avoidSource(rect, bounds, source) {
 
 export function localWindowRect(state, measured) {
   const b = measured.bounds, d = measured.defaultRect;
-  const width = Math.max(0,Math.min(b.width,state.size?.width ?? d.width)), height = Math.max(0,Math.min(b.height,state.collapsed ? 36 : state.size?.height ?? d.height));
+  // The compact width is a projection, never the user's preferred size.
+  const width = Math.max(0,Math.min(b.width,state.size?.width ?? d.width,state.collapsed ? d.collapsedWidth ?? Infinity : Infinity));
+  const height = Math.max(0,Math.min(b.height,state.collapsed ? 36 : state.size?.height ?? d.height));
   const x = state.placement.mode === 'manual' ? state.placement.x : d.x, y = state.placement.mode === 'manual' ? state.placement.y : d.y;
   const rect = {x:Math.max(b.x,Math.min(x,b.x+b.width-width)),y:Math.max(b.y,Math.min(y,b.y+b.height-height)),width,height};
   const source = autoSource(state, measured);
   if (source) avoidSource(rect, b, source);
   return rect;
 }
-export function mountLocalWindow({layer,key,title,body,actions,state=defaultLocalWindowView(),environment=viewportWindowEnvironment(layer),commitView,beforeHide,requestClose,onError=()=>{}}) {
+export function mountLocalWindow({layer,key,title,body,actions,compact,state=defaultLocalWindowView(),environment=viewportWindowEnvironment(layer),commitView,beforeHide,requestClose,onError=()=>{}}) {
   const doc = layer.ownerDocument, win = doc.defaultView, reg = registry(doc), token = Symbol(), cleanups = [];
   let view = validLocalWindowView(state) ? structuredClone(state) : defaultLocalWindowView(), durable = structuredClone(view), measured, rect, confirmed = null;
   let gesture = null, frame = 0, sequence = 0, disposed = false, composing = false, entry = null, dirty = false, conflict = null, failure = null, operationFailure = null, keyboardTimer = 0;
@@ -90,14 +93,29 @@ export function mountLocalWindow({layer,key,title,body,actions,state=defaultLoca
   const requestHide=()=>requestClose?.()??api.hide();
   const fold = button('收起',()=>api.collapse(!view.collapsed)), close = button('关闭',requestHide);
   fold.dataset.localWindowCollapse='';close.dataset.localWindowHide='';
-  setActionButton(close,'close-view',{label:'关闭窗口'});
-  header.append(caption,fold,close);
+  setActionButton(close,'close-view',{label:compact?'关闭'+compact.name:'关闭窗口'});
+  header.append(caption);
+  if(compact){header.append(compact.title);header.setAttribute('role','group');}
+  header.append(fold,close);
   const content = doc.createElement('div'); content.className='local-window-body'; if(body)content.append(body); if(actions)content.append(actions);
   const notice = doc.createElement('div'); notice.className='local-window-error'; notice.hidden=true; notice.setAttribute('role','alert');
   const errorText=doc.createElement('span'), reload=button('重新载入位置',()=>{if(!conflict)return;view=structuredClone(conflict);durable=structuredClone(view);dirty=false;conflict=null;failure=null;saves=Promise.resolve();notice.hidden=true;return paint();}), retry=button('保存本次位置',async()=>{if(conflict){view.revision=conflict.revision;durable=structuredClone(conflict);conflict=null;}failure=null;await paint();return persist('move');}); notice.append(errorText,reload,retry);
   const resize=doc.createElement('button'); resize.type='button'; resize.className='local-window-resize'; resize.setAttribute('aria-label','调整窗口大小：方向键，Shift微调');
   resize.dataset.localWindowResize='';
   node.append(header,content,notice,resize); layer.append(node);
+  let paintedFold;
+  function paintFold(collapsed) {
+    if(paintedFold===collapsed)return;
+    paintedFold=collapsed;
+    node.classList.toggle('is-collapsed',collapsed);content.hidden=collapsed;resize.hidden=collapsed;
+    if(compact){
+      caption.hidden=collapsed;compact.title.hidden=!collapsed;
+      header.setAttribute('aria-label',(collapsed?'点击或按回车、空格展开'+compact.name+'，拖动移动。':'')+'移动窗口：方向键移动，Shift微调，Home恢复默认位置');
+      setActionButton(fold,collapsed?'expand-window':'collapse-window',{label:(collapsed?'展开':'收起')+compact.name,text:collapsed?'展开':''});
+      if(collapsed)setUiHint(fold,null);
+    }else setActionButton(fold,collapsed?'expand-window':'collapse-window');
+    fold.setAttribute('aria-expanded',String(!collapsed));
+  }
   function paintNotice() {const error=failure||operationFailure;notice.hidden=!error;errorText.textContent=error?.message||'';reload.hidden=!conflict;retry.hidden=!failure;}
   function report(error) {failure=error;paintNotice();onError(error);}
   function reportOperation(error) {if(error===failure||error===operationFailure)return;operationFailure=error;paintNotice();onError(error);}
@@ -111,11 +129,28 @@ export function mountLocalWindow({layer,key,title,body,actions,state=defaultLoca
   }
   function publish(geometryRetries=0) {
     const current=++sequence, frame=measured, epoch=frame.epoch, row={key,epoch,sequence:current,rect:{...rect}};
+    if(compact)row.collapsed=view.collapsed;
     const visible=!view.hidden&&!disposed&&node.isConnected&&win.getComputedStyle(node).visibility!=='hidden'&&node.getClientRects().length>0;
     if(!visible)reg.rows.delete(token);else reg.rows.set(token,{...row,rect:{...paintedRect}});
     const rows=localWindowOcclusions(doc);
     const run=Promise.all([...reg.listeners].map(listener=>Promise.resolve().then(()=>listener(rows))).concat(environment.publishOcclusion ? [Promise.resolve().then(()=>environment.publishOcclusion({...row,visible},frame))] : []));
-    publications=run.then(()=>{if(current===sequence&&!disposed&&epoch===measured.epoch)confirmed={rect:{...row.rect},hidden:node.hidden};},error=>{if(disposed)return;if(current!==sequence||epoch!==measured.epoch)return publications;if(error.code==='REVIEW_GEOMETRY_STALE'&&geometryRetries===0&&environment.measure().epoch>epoch)return paint(1);cancel(false);if(confirmed){rect={...confirmed.rect};paintRect(rect);node.hidden=confirmed.hidden;if(confirmed.hidden)reg.rows.delete(token);else reg.rows.set(token,{...row,rect:{...paintedRect}});}report(error);throw error;});
+    publications=run.then(()=>{
+      if(current===sequence&&!disposed&&epoch===measured.epoch)confirmed={rect:{...row.rect},hidden:node.hidden,collapsed:row.collapsed};
+    },error=>{
+      if(disposed)return;
+      if(current!==sequence||epoch!==measured.epoch)return publications;
+      if(error.code==='REVIEW_GEOMETRY_STALE'&&geometryRetries===0&&environment.measure().epoch>epoch)return paint(1);
+      cancel(false);
+      if(confirmed){
+        rect={...confirmed.rect};paintRect(rect);node.hidden=confirmed.hidden;
+        if(compact&&view.collapsed!==confirmed.collapsed){
+          view.collapsed=row.collapsed=confirmed.collapsed;paintFold(view.collapsed);
+          if(!view.collapsed&&!node.hidden)compact.afterExpand();
+        }
+        if(confirmed.hidden)reg.rows.delete(token);else reg.rows.set(token,{...row,rect:{...paintedRect}});
+      }
+      report(error);throw error;
+    });
     publications.catch(()=>{}); return publications;
   }
   function paint(geometryRetries=0) {
@@ -125,9 +160,7 @@ export function mountLocalWindow({layer,key,title,body,actions,state=defaultLoca
     measured=next;rect=localWindowRect(view,measured);
     paintRect(rect);
     node.classList.toggle('has-auto-source', Boolean(autoSource(view, measured)));
-    node.hidden=view.hidden||next.visible===false;node.classList.toggle('is-collapsed',view.collapsed);content.hidden=view.collapsed;resize.hidden=view.collapsed;
-    setActionButton(fold,view.collapsed?'expand-window':'collapse-window');
-    fold.setAttribute('aria-expanded',String(!view.collapsed));
+    node.hidden=view.hidden||next.visible===false;paintFold(view.collapsed);
     const publication=publish(geometryRetries);if(migrated)void persist('reset').catch(()=>{});return publication;
   }
   function schedule() { if(!frame)frame=win.requestAnimationFrame(()=>{frame=0;paint();}); }
@@ -196,9 +229,13 @@ export function mountLocalWindow({layer,key,title,body,actions,state=defaultLoca
     track(g,event);release();
     if(frame){win.cancelAnimationFrame(frame);frame=0;}
     if(g.moved){paint();void persist(g.mode).catch(()=>{});}
+    else if(compact&&view.collapsed&&g.mode==='move'&&!composing)void api.collapse(false).catch(reportOperation);
   }
   function keys(event,mode) {
     if(event.target!==event.currentTarget||event.isComposing||composing)return;
+    if(compact&&view.collapsed&&mode==='move'&&(event.key==='Enter'||event.key===' ')){
+      event.preventDefault();void api.collapse(false).catch(reportOperation);return;
+    }
     if(event.key==='Home'){event.preventDefault();void api.reset().catch(()=>{});return;}
     if(!event.key.startsWith('Arrow'))return;
     event.preventDefault();
@@ -223,7 +260,15 @@ export function mountLocalWindow({layer,key,title,body,actions,state=defaultLoca
   async function flushStable() {cancel();if(keyboardTimer){clearTimeout(keyboardTimer);keyboardTimer=0;await persist('move');}await saves;await publications;if(failure)throw failure;}
   const api={node,header,snapshot:()=>structuredClone(view),
     show(opener) {return transition(async()=>{entry=opener?.focus?opener:doc.activeElement;node.style.zIndex=String(++reg.z);view.hidden=false;view.collapsed=false;await paint();return persist('hide');});},
-    async collapse(value=true) {cancel();view.collapsed=value;await paint();return persist('collapse');},
+    async collapse(value=true) {
+      if(compact&&composing)throw Object.assign(Error('请先完成输入法组合，草稿仍保留。'),{code:'COMPOSING'});
+      cancel();
+      const changed=view.collapsed!==value;
+      if(changed&&value)compact?.beforeCollapse();
+      view.collapsed=value;await paint();
+      if(changed&&!value&&!view.collapsed&&!node.hidden)compact?.afterExpand();
+      return persist('collapse');
+    },
     hide() {return transition(async()=>{try{if(composing)throw Error('请先完成输入法组合，草稿仍保留。');await beforeHide?.();}catch(error){reportOperation(error);throw error;}operationFailure=null;paintNotice();await flushStable();cancel();view.hidden=true;await paint();try{await persist('hide');}catch(error){view.hidden=false;paint();throw error;}entry?.focus?.({preventScroll:true});});},
     async reset() {cancel();view.placement=placement('auto');view.size=null;await paint();return persist('reset');},
     update(value={}) {if(value.title!==undefined){caption.replaceChildren();if(typeof value.title==='string')caption.textContent=value.title;else caption.append(value.title);}if(value.state&&validLocalWindowView(value.state)&&!gesture&&!dirty){view=structuredClone(value.state);durable=structuredClone(view);}if(value.environment){cancel();unsubscribe?.();environment=value.environment;unsubscribe=environment.subscribe?.(schedule);}if(value.error)report(value.error);paint();},

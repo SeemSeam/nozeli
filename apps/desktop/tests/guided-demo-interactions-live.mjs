@@ -24,7 +24,7 @@ async function playUntil(predicate, label, timeout = 90000) {
   await act('pause');
   return paused();
 }
-async function startFromSettings(){await shell.click('#open-settings');await shell.click('[data-settings-section="settings-help"]');await shell.click('#settings-demo-help');({page:controls}=await h.scope(s=>s.role==='demo-controls'));await h.until(async()=>{const value=await h.invoke(controls,'workspace.bootstrap');return value.visible&&value.model.status==='playing';},'learning starts from settings');return controls;}
+async function startFromSettings(){await shell.click('#open-settings');await shell.click('[data-settings-section="settings-help"]');controls=await h.startLearning(shell,'learn','#settings-demo-help');return controls;}
 async function launch() { await h.launch(); ({page: shell} = await h.scope(s => s.role === 'shell')); if (await shell.$eval('#configuration-setup', e => e.open).catch(() => false)) await shell.click('#configuration-cancel'); }
 
 try {

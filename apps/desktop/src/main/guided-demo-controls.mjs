@@ -1,3 +1,4 @@
+import {demoChapters} from '../domain/guided-demo.mjs';
 const fail=(message)=>Object.assign(Error(message),{code:'DEMO_CONTROLS_DENIED'});
 const controlsUrl=workspace=>workspace.origin+'guided-demo-controls.html';
 const hintUrl=workspace=>workspace.origin+'guided-demo-hint.html';
@@ -99,6 +100,12 @@ export class GuidedDemoControls {
     const visible=record=>Boolean(record&&!record.dead&&record.ready&&this.ownerValid()&&this.owner.ready);
     const controlsVisible=Boolean(this.model?.visible&&visible(this.record)),hintVisible=Boolean(this.hint?.visible&&visible(this.hintRecord));
     const layout=guidedDemoOverlayLayout({width,height,controlsHeight:this.height,hintHeight:this.hintHeight,position:this.position,controlsVisible,hintVisible});
+    // The conversation launcher is at the foot of the left rail. Keep its
+    // outline visible by moving the explanation up, not by covering the button.
+    if(hintVisible&&this.hint.region==='conversation'){
+      const upper={...layout.hint,y:8};
+      if(upper.y+upper.height<=height&&(!controlsVisible||separated(upper,layout.controls,8)))layout.hint=upper;
+    }
     for(const [record,bounds,shown] of [[this.record,layout.controls,controlsVisible],[this.hintRecord,layout.hint,hintVisible]]){
       if(!record||record.dead)continue;
       const before=record.view.getBounds();
@@ -143,7 +150,11 @@ export class GuidedDemoControls {
         // The published model copy can lag a just-committed transition; the
         // shell still enforces exact epoch equality, so forward the live one.
         const live=this.workspace.guidedDemo?await this.workspace.guidedDemo.state({projectId:model.projectId}):null;
-        const epoch=live?.session?.id===model.sessionId?live.session.epoch:model.epoch;
+        if(this.workspace.guidedDemo){
+          const chapter=demoChapters.find(item=>item.id===live?.session?.chapterId);
+          if(!chapter||live.session.id!==model.sessionId||chapter.id!==model.chapterId||payload.stepIndex>=chapter.steps.length||!this.ownerValid()||this.model?.sessionId!==model.sessionId)throw fail('演示章节已变化或位置无效');
+        }
+        const epoch=live?.session?.epoch??model.epoch;
         this.owner.wc.send('nozeli:workspace-control',{type:'demo-controls-action',sessionId:model.sessionId,epoch,controlId:'seek',stepIndex:payload.stepIndex,resume:payload.resume===true});
         return {queued:true};
       }

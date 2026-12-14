@@ -43,3 +43,17 @@ test('host-interrupted Orchestrator intake is discoverable before any Work exist
   const db=fixture(child,{jobs:[{id:'intake',target:'orchestrator',status:'interrupted',interruptionReason,promptStartedAt:1}]});assert.equal(managedExecutionSummary(db).pending,expected);
  });
 });
+
+test('review startup selects only ready, current, unclaimed Worker conversation inputs',t=>{
+ const pending=({work={},job={},chat={},peers=[]}={})=>managedExecutionSummary(fixture(t,{
+  works:[{id:'w',status:'review',revision:3,result:{objectId:'result',revision:3},...work}],
+  jobs:[{id:'input',status:'queued',target:'w',explicitInput:true,chat:{kind:'work',lane:'next',ready:true,revision:3,objectId:'result',...chat},...job},...peers]
+ })).pending;
+ assert.equal(pending(),true);assert.equal(pending({chat:{lane:'normal'}}),true);
+ const chat={kind:'review',objectId:undefined};
+ for(const objectId of ['result','old'])assert.equal(pending({chat,job:{context:{boundWorkId:'w',reviewDiscussion:{objectId}}}}),objectId==='result');
+ for(const options of [{chat:{ready:false,lane:'normal'}},{chat:{parked:true}},{chat:{revision:2}},{chat:{objectId:'old'}},
+  {chat:{bindingInvalid:true}},{job:{promptStartedAt:1}},{job:{delivery:{phase:'native-record-confirmed'}}},
+  {work:{manualControl:{pause:{at:1}}}},{work:{needsReconciliation:true}},{work:{recoveryRequiresExplicitInput:true}},
+  {peers:[{id:'held',target:'w',status:'interrupted',recoveryRequiresExplicitInput:true}]}])assert.equal(pending(options),false,JSON.stringify(options));
+});

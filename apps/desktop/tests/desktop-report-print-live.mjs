@@ -3,11 +3,12 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import os from 'node:os';
 import {spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
 import {createHash} from 'node:crypto';
 import {withReportReaderStyle,upgradeReportReaderStyle,reportReaderStyleTag} from '../src/agents/managed/report-reader-style.mjs';
-const out=await fs.mkdtemp('/home/bfly/.cache/nozeli-smokes/report-print-review-');
+const out=await fs.mkdtemp(path.join(os.tmpdir(),'report-print-review-'));
 const body='<h1>PRINT-REVIEW-482</h1><p>Report paragraph.</p><pre>const answer = 42;</pre><p><code>inline</code> <kbd>Enter</kbd></p><table><tr><th>Table heading</th></tr><tr><td>Cell text</td></tr></table>';
 const versions=[['none',''],['legacy','<style id="nozeli-reader-style">body{color:light-dark(#212934,#d9e0e8)}</style>'],['v2','<style id="nozeli-reader-style">/* nozeli-reader-baseline v2 */:root{color-scheme:light dark}pre{background:light-dark(#f2f5f9,#18202a)}</style>'],['v3','<style id="nozeli-reader-style">/* nozeli-reader-baseline v3 */:root{color-scheme:light dark}body{max-width:74ch}pre{background:light-dark(#f2f5f9,#18202a)}</style>'],['current',reportReaderStyleTag()],['author',reportReaderStyleTag()+'<style>pre{background:rgb(255,0,0);color:black}</style>']];
 const hashes=[];

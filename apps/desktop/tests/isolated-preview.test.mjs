@@ -279,7 +279,8 @@ test('document-end appendix is expanded and routes frozen file/diff/details with
  h.manager.managedAgents.reportSource=async()=>({report:{format:'html-static'},read:async()=>Buffer.from(original),readManifest:async()=>({references:[{id:'0',href:'method.csv',kind:'artifact',relPath:'method.csv'}]}),listArtifacts:async()=>({files:[{relPath,digest}]}),readEndMatter:async()=>({projectId:'p',objectId:'object',generatedAt:'2026-11-06T12:00:00.000Z',publicationNumber:3,historical:true,metadataState:'verified',files:[{relPath,candidateDigest:digest,change:'modified',draftRevision:2,draftDigest:'b'.repeat(64)}]})});
  await h.manager.invoke(h.scope,'isolated-preview.open',{...h.payload,endMatter:true});const slot=[...h.manager.slots.values()][0],wc=h.views[0].webContents;
  const served=await(await h.sessions[0].handler({url:wc.url,method:'GET'})).text();assert(served.indexOf('Final paragraph')<served.indexOf('data-nozeli-report-endmatter'));assert(served.includes('source&lt;&amp;&gt;.txt'));assert.equal(slot.files.get('report.html').bytes.toString(),original);assert.equal(h.views[0].options.webPreferences.javascript,false);
- for(const content of ['成果文件（1）','冻结交付 Diff','有已保存人工稿','未单独提供方法材料','未单独提供数据材料','报告已有冻结引用（未分类）','报告 V3 · 历史版本','打开时的冻结清单／人工稿核验快照','2026-11-06T12:00:00.000Z','当前未保存等风险见审核栏'])assert.ok(served.includes(content),content);
+ for(const content of ['成果文件（1）','冻结输入 → 本次发布候选，不含人工稿','有已保存人工稿','未单独提供方法材料或数据材料','正文引用（未分类）','报告 V3 · 历史版本','不会自动刷新','datetime="2026-11-06T12:00:00.000Z"','未保存的改动请看审核栏'])assert.ok(served.includes(content),content);
+ assert.doesNotMatch(served,/>[^<]*2026-11-06T12:/);
  assert.equal(served.includes('<details'),false);assert.equal(served.includes('action="review"'),false);
  const event={isMainFrame:true,preventDefault(){}};for(const action of ['file/0','diff/0','details'])wc.emit('will-frame-navigate',event,slot.endBase+action);
  assert.deepEqual(h.calls.filter(row=>row[1]?.type==='end-matter').map(row=>({action:row[1].action,...(row[1].relPath?{relPath:row[1].relPath}:{})})),[{action:'file',relPath},{action:'diff',relPath},{action:'details'}]);
@@ -320,6 +321,17 @@ test('appendix refuses cross-object metadata and never infers classification or 
  await assert.rejects(h.manager.invoke(h.scope,'isolated-preview.open',{...h.payload,endMatter:true}),/附录来源/);
  source.readEndMatter=async()=>({projectId:'p',objectId:'object',metadataState:'verified',files:[{relPath:'method.csv',candidateDigest:'wrong',draftRevision:1,draftDigest:'b'.repeat(64),change:'added'}]});
  await h.manager.invoke(h.scope,'isolated-preview.open',{...h.payload,generation:2,endMatter:true});const wc=h.views[0].webContents,served=await(await h.sessions.at(-1).handler({url:wc.url,method:'GET'})).text();assert.ok(served.includes('修改类型未核实'));assert.ok(served.includes('未单独提供方法材料'));assert.equal(served.includes('有已保存人工稿'),false);
+});
+
+test('empty appendix keeps external links distinct from frozen evidence and omits file-only guidance',async()=>{
+ const h=harness(),source=await h.manager.managedAgents.reportSource();
+ source.listArtifacts=async()=>({files:[]});
+ source.readEndMatter=async()=>({metadataState:'unverified',files:[],generatedAt:'invalid'});
+ source.readManifest=async()=>({references:[{id:'1',kind:'external',url:'https://example.org/?a=1&b=2'}]});
+ await h.manager.invoke(h.scope,'isolated-preview.open',{...h.payload,endMatter:true});
+ const served=await(await h.sessions[0].handler({url:h.views[0].webContents.url,method:'GET'})).text();
+ assert.match(served,/未提供独立成果文件/);assert.match(served,/外部链接.*__nozeli_report_reference__\/1.*a=1&amp;b=2/);
+ assert.doesNotMatch(served,/冻结文件|无效日期|Invalid Date|差异范围|状态未完全核实|<time |<a data-nozeli-endmatter-action="file"/);
 });
 
 test('review document capture freezes the source-scoped buffer and frozen dependencies, never project disk',async()=>{
@@ -375,14 +387,17 @@ test('layout stale sequences and changed owner epochs reject visibly rather than
 test('appendix includes unreferenced added modified deleted and binary targets from verified frozen review metadata',async()=>{
  const h=harness(),source=await h.manager.managedAgents.reportSource();source.listArtifacts=async()=>({files:[]});
  source.readEndMatter=async()=>({projectId:'p',objectId:'object',metadataState:'verified',files:[
-  {relPath:'新增.txt',change:'added',candidateDigest:'a'.repeat(64)},
+  {relPath:'新增.txt',change:'added',candidateDigest:'a'.repeat(64),added:34,deleted:0},
   {relPath:'changed.txt',change:'modified',candidateDigest:'b'.repeat(64),baselineUnavailable:true},
   {relPath:'deleted.txt',change:'removed',candidateDigest:null,baselineDigest:'c'.repeat(64)},
-  {relPath:'binary.bin',change:'modified',candidateDigest:'d'.repeat(64),binary:true}
+  {relPath:'binary.bin',change:'modified',candidateDigest:'d'.repeat(64),binary:true,availability:'unsupported',reason:'binary'},
+  {relPath:'renamed.txt',change:'renamed',candidateDigest:'e'.repeat(64),oldPath:'old<path>&.txt',availability:'unsupported',reason:'special-file'}
  ]});
  await h.manager.invoke(h.scope,'isolated-preview.open',{...h.payload,endMatter:true});const slot=[...h.manager.slots.values()][0],wc=h.views[0].webContents;
  const served=await(await h.sessions[0].handler({url:wc.url,method:'GET'})).text();
- for(const label of ['成果文件（4）','新增.txt','删除 · 查看成果显示冻结基线','冻结基线不可用','二进制，不支持文本比较'])assert.ok(served.includes(label),label);
+ for(const label of ['成果文件（5）','新增.txt','新增 34 行','删除 0 行','查看成果显示删除前的基线','输入基线未冻结，无法比较','原路径：old&lt;path&gt;&amp;.txt','特殊文件，不支持文本比较'])assert.ok(served.includes(label),label);
+ assert.equal(served.match(/二进制文件，不支持文本比较/g)?.length,1);
+ assert.doesNotMatch(served,/预览不可用|special-file|：binary(?:<|\s)|<path>/);
  wc.emit('will-frame-navigate',{isMainFrame:true,preventDefault(){}},slot.endBase+'diff/2');
  assert.equal(h.calls.find(row=>row[1]?.type==='end-matter')[1].relPath,'deleted.txt');
 });

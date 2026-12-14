@@ -91,5 +91,6 @@
 [data-role-default-row]{grid-template-columns:minmax(0,1.25fr) minmax(0,2fr) minmax(0,1fr)}
 .role-default-row>.management-field{margin:0;min-width:0}.settings-content .role-default-row label{margin:0;color:var(--muted)}
 .role-default-row select{width:100%;min-width:0;max-width:100%;text-overflow:ellipsis}
+#settings-models[inert] .role-default-row>.management-field{grid-template-columns:minmax(0,1fr);gap:4px}
 [data-admin-default-form]{margin-top:20px;border-top:1px solid var(--line);padding-top:16px}
 @media(max-width:720px){.role-default-row{grid-template-columns:minmax(0,1fr)}.role-default-row select{min-height:40px}}

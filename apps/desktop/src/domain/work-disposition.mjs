@@ -64,15 +64,87 @@ export function mergeConsentState(work){
   };
 }
 
+const settledAttempt=attempt=>attempt.definitiveRejection===true||attempt.status==='settled';
+const transportSettled=job=>(job.collabAttempts??[]).every(settledAttempt);
+
+// A persisted prompt proves delivery, not success. Only a later publication can
+// replace a stopped provider failure for acceptance; never settle or replay it.
+function confirmedPrompt(job,threadId){
+ const attempt=job.collabAttempts?.at(-1);
+ return attempt?.kind==='prompt'&&attempt.sessionId===threadId&&attempt.everAdmitted===true&&attempt.recordConfirmed===true&&
+   !attempt.definitiveRejection&&attempt.requestId&&job.delivery?.phase==='native-record-confirmed'&&job.delivery.requestId===attempt.requestId?attempt:null;
+}
+
+function completedWorkerInput(job,work,revision=work.revision){
+ return job?.type==='manual'&&job.status==='completed'&&job.explicitInput===true&&job.context?.boundWorkId===work.id&&
+   !job.context.restrictedMode&&!job.context.effectSourceJobId&&!job.restartRecovery&&!job.chatFault&&!job.cleanupFailure&&
+   job.target===work.id&&job.revision===revision&&job.threadId===work.threadId&&job.chat?.kind==='work'&&job.chat.lane==='next'&&job.chat.revision===revision&&
+   Date.parse(job.chat.claimedAt)<=Date.parse(job.startedAt)&&Date.parse(job.startedAt)<=Date.parse(job.finishedAt)&&
+   confirmedPrompt(job,work.threadId)?.status==='settled'&&transportSettled(job);
+}
+
+function releaseBound(state,work,jobs,failed,next){
+ const recovery=state.todos??[];
+ if(recovery.some(t=>t.kind==='recovery'&&t.workId===work.id&&t.revision===failed.revision&&
+   (t.status==='open'||t.sourceJobId===failed.id&&(t.origin==='closure-review'||work.closureHistory?.some(h=>h.reviewTodoId===t.id)))))return false;
+ if(Object.hasOwn(next.chat,'supersedes'))return Array.isArray(next.chat.supersedes)&&next.chat.supersedes.includes(failed.id);
+ // Older releases recorded one reviewed recovery for a whole group of failed
+ // inputs. Every member must independently point to the same claimed round.
+ return recovery.some(t=>{
+  const r=t.resolution;
+  if(t.kind!=='recovery'||t.workId!==work.id||t.revision!==failed.revision||t.status!=='resolved'||t.origin==='closure-review'||
+    work.closureHistory?.some(h=>h.reviewTodoId===t.id)||
+    r?.accepted!==true||r.status!=='effects-reviewed'||r.automaticReplay!==false||r.supersededByNewInput!==next.id||
+    r.todoId!==t.id||r.workId!==work.id||r.revision!==failed.revision||r.threadId!==work.threadId||r.sourceJob!==t.sourceJobId)return false;
+  const anchor=jobs.find(j=>j.id===t.sourceJobId);
+  return anchor===failed||anchor&&stoppedProviderFailure(anchor,work,next);
+ });
+}
+
+function stoppedProviderFailure(failed,work,next){
+ if(failed.status!=='failed'||failed.errorCode!=='PI_PROVIDER_FAILED'||failed.chatFault!=='CHAT_EFFECT_UNKNOWN'||
+   !failed.chatFaultReleasedBy||failed.nativeStopConfirmed!==true||failed.cleanupFailure||failed.restartRecovery||
+   failed.target!==work.id||failed.revision!==next.revision||failed.chatFaultReleasedBy!==next.id||
+   failed.threadId&&failed.threadId!==work.threadId||!(Date.parse(failed.finishedAt)<=Date.parse(next.chat.claimedAt))||
+   failed.type!=='manual'||failed.explicitInput!==true||failed.chat?.kind!=='work'||failed.chat.revision!==failed.revision||
+   failed.context?.boundWorkId!==work.id||failed.context.effectSourceJobId)return false;
+ const attempt=confirmedPrompt(failed,work.threadId),last=attempt?.facts?.at(-1);
+ return attempt?.status==='unknown'&&last?.status==='unknown'&&last.reason===failed.errorCode&&
+   failed.collabAttempts.every(a=>a===attempt||settledAttempt(a));
+}
+
+// Taking over a stopped turn allows conversation, not acceptance of a report.
+export function providerFailureTakenOver(state,work,jobs,failed,next){
+ return Boolean(work?.threadId&&!work.restartRecovery&&!work.needsReconciliation&&
+   Number.isSafeInteger(failed.revision)&&failed.revision>0&&failed.revision<=work.revision&&
+   completedWorkerInput(next,work,failed.revision)&&stoppedProviderFailure(failed,work,next)&&
+   releaseBound(state,work,jobs,failed,next));
+}
+
+function replacedProviderFailure(state,work,jobs,failed,source,receipt){
+ if(work.status!=='review'||!failed.chatFaultReleasedBy)return false;
+ const next=jobs.find(j=>j.id===failed.chatFaultReleasedBy);
+ if(!providerFailureTakenOver(state,work,jobs,failed,next))return false;
+ if(source!==next&&(!completedWorkerInput(source,work)||!(Date.parse(next.finishedAt)<=Date.parse(source.startedAt))))return false;
+ const published=Date.parse(receipt.at);
+ return !receipt.stale&&receipt.origin!=='host-diagnostic'&&Boolean(receipt.snapshot.candidate.tree)&&work.execution?.candidate?.jobId===source.id&&
+   next.chat.objectId!==receipt.objectId&&source.chat.objectId!==receipt.objectId&&
+   Date.parse(source.startedAt)<=published&&published<=Date.parse(source.finishedAt)&&
+   !state.receipts.some(r=>r.kind==='result'&&(r.sourceJobId??r.jobId)===failed.id);
+}
+
 export function workDisposition(state,work,{localState='available',sessionState='notStarted'}={}){
  const binding=dispositionBinding(work),gate=(allowed,reasonCode,message)=>({allowed,reasonCode,message});
  const legacyUndecided=Boolean(work.needsReconciliation&&!work.outcome&&!work.closure?.decision&&!work.closure?.git?.complete&&!work.closure?.workerHome?.cleaned&&work.closure?.phase!=='complete');
  const ended=['closing','ended'].includes(work.status)&&!legacyUndecided,blocked=work.readOnly===true||Boolean(work.needsReconciliation&&!legacyUndecided);
  const jobs=(state.jobs??[]).filter(j=>j.target===work.id&&j.revision===work.revision),receipt=(state.receipts??[]).find(r=>r.workId===work.id&&r.revision===work.revision&&r.objectId===binding.objectId&&r.kind==='result');
  const sourceId=receipt?.sourceJobId??receipt?.jobId,source=jobs.find(job=>job.id===sourceId);
- const transportSettled=job=>(job.collabAttempts??[]).every(attempt=>attempt.definitiveRejection===true||attempt.status==='settled');
- const settled=Boolean(sourceId&&source?.status==='completed'&&receipt?.snapshot?.candidate?.jobId===sourceId&&jobs.every(j=>['completed','cancelled'].includes(j.status)&&transportSettled(j)));
- const accept=blocked?gate(false,'HISTORICAL_SESSION_READ_ONLY','历史执行资源只读'):ended?gate(false,'WORK_ENDED','决定已记录'):!receipt||!binding.candidateCommit||receipt.snapshot?.candidate?.commit!==binding.candidateCommit?gate(false,'RESULT_BINDING_REQUIRED','需要当前版本与冻结候选一致的结果报告'):!settled?gate(false,'TURN_UNSETTLED','执行回合尚未明确成功结算'):gate(true,'LOCAL_VERIFICATION_REQUIRED','可发起接受；宿主将核实来源、进程与Git');
+ const current=Boolean(sourceId&&source?.status==='completed'&&receipt.snapshot?.candidate?.jobId===sourceId);
+ const unsettled=current&&jobs.find(j=>['completed','cancelled'].includes(j.status)?!transportSettled(j):!replacedProviderFailure(state,work,jobs,j,source,receipt));
+ const turnMessage=!current?'发布报告的回合尚未成功结算，请核对任务状态并查看最新结果报告。':
+   unsettled?.status==='failed'?'本版有执行失败的回合尚未结算。请在任务对话中核对上轮执行，恢复后让助手重新发布结果报告。':
+   '执行回合或消息交付尚未结算，请在任务对话中核对执行状态。';
+ const accept=blocked?gate(false,'HISTORICAL_SESSION_READ_ONLY','历史执行资源只读'):ended?gate(false,'WORK_ENDED','决定已记录'):!receipt||!binding.candidateCommit||receipt.snapshot?.candidate?.commit!==binding.candidateCommit?gate(false,'RESULT_BINDING_REQUIRED','需要当前版本与冻结候选一致的结果报告'):!current||unsettled?gate(false,'TURN_UNSETTLED',turnMessage):gate(true,'LOCAL_VERIFICATION_REQUIRED','可发起接受；宿主将核实来源、进程与Git');
  const discard=blocked?gate(false,'HISTORICAL_SESSION_READ_ONLY','历史执行资源只读'):ended?gate(false,'WORK_ENDED','决定已记录'):gate(true,'LOCAL_VERIFICATION_REQUIRED','可发起丢弃；宿主将核实资源身份与进程');
  const pending=work.status==='closing'&&['accept','discard'].includes(work.closure?.decision)&&work.closure.phase!=='complete';
  const retryClosure=work.needsReconciliation||pending&&(!work.closure.binding||!work.closure.requestKey)?gate(false,'LEGACY_CONFIRMATION_UNVERIFIED','旧版决定缺少原始确认绑定；决定、证据和资源已保留，不能猜测当前报告后重试'):pending?gate(true,'LOCAL_VERIFICATION_REQUIRED','可重试原决定的技术收尾'):gate(false,'NO_RETRYABLE_CLOSURE','没有待收尾决定');

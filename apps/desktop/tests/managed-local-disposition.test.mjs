@@ -98,6 +98,20 @@ test('explicit upgrade retains Controller and original unended thread without re
  c.sessionFactory=(spec,target)=>({threadId:null,closed:false,toolsDigest:'fixture-tools',on(){},async start(id){this.threadId=id??'new-'+target;starts.push({target,id});return this;},async stop(){this.closed=true;return {confirmationComplete:true};}});
  f.service.initializeResources=async()=>{};const jobs=structuredClone(c.store.state.jobs);await f.service.connect(f.id);await new Promise(resolve=>setImmediate(resolve));assert.equal(f.service.controllers.get(f.id),c);assert.equal(c.started,true);assert(starts.some(s=>s.target==='frontdesk'&&s.id==='original-frontdesk'));assert.equal(c.store.find(f.queuedId).status,'queued');assert.deepEqual(c.store.state.jobs,jobs);assert.equal(c.store.find(f.workId).status,'review');
 });
+for(const kind of ['work','review','dispatch'])test('cold '+kind+' preserves one accepted queue item on connection failure',async t=>{
+ const {id:projectId,workId,service}=await fixture(t),c=await service.loadLocal(projectId,workId);
+ const w=c.store.find(workId),objectId=w.result.objectId,base={projectId,workId},p={...base,requestKey:'cold-queue-entry',text:'Explain this result',lane:kind==='dispatch'?'normal':'next'};
+ const review=kind==='review',send=review?'managed.review.discussion.send':'managed.work.chat.send';
+ if(review)Object.assign(p,{objectId,reviewVersion:(await c.reviewRead({objectId})).reviewVersion});else p.revision=w.revision;
+ let attempts=0;service.initializeResources=async()=>{attempts++;throw Object.assign(Error('offline'),{code:'TEST_OFFLINE'});};
+ const sent=await service.invoke(send,p);assert.equal(sent.accepted,true);
+ if(kind==='dispatch')assert.equal(attempts,0);
+ const receipt=kind==='dispatch'?await service.invoke('managed.work.chat.dispatch',{...base,revision:w.revision}):sent;
+ assert.equal(receipt.executionDisposition.kind,'connection-required');assert.equal(receipt.executionDisposition.reason,'TEST_OFFLINE');
+ assert.equal((await service.invoke(send,p)).jobId,sent.jobId);assert.equal(attempts,1);
+ const queue=await service.invoke('managed.work.chat.read',base);assert.deepEqual(queue.queueItems.map(item=>item.id),[sent.jobId]);
+ await service.invoke('managed.work.chat.retract',{...base,revision:w.revision,queueId:sent.jobId});assert.equal(attempts,1);
+});
 for(const decision of ['accept','discard'])test('disabled Agent binding permits existing Work local '+decision+' without enabling sessions',async t=>{const f=await fixture(t),original={enabled:false};await f.storage.putLocal(f.id,'managed:binding',original);const cap=await f.service.disposition(f.id,f.workId);const result=await f.service.invoke('managed.end',{projectId:f.id,workId:f.workId,revision:1,decision,binding:cap.binding,requestKey:'disabled-'+decision});assert.equal(result.closure.phase,'complete',result.closure.error);assert.deepEqual(await f.storage.getLocal(f.id,'managed:binding'),original);assert.equal(f.service.controllers.get(f.id).sessions.size,0);});
 test('local action rejects absent work without creating an execution ledger',async t=>{const root=await fs.mkdtemp(path.join(os.tmpdir(),'missing-local-runtime-')),content=path.join(root,'project');await fs.mkdir(content);const host=new DesktopHost(root),id=(await host.pick(content)).project.id,service=new ManagedProjects({userDataDir:root,host,legacy:{projects:new Map()}}),runtime=await managedRuntime(host.storage,id);t.after(async()=>{await service.stop();await host.storage.db.close();await fs.rm(root,{recursive:true,force:true});});await assert.rejects(service.loadLocal(id,'no-work'),error=>error.code==='WORK_NOT_FOUND');await assert.rejects(fs.stat(runtime),{code:'ENOENT'});});
 test('retired Git lock RPCs reject before any controller or repository mutation',async t=>{

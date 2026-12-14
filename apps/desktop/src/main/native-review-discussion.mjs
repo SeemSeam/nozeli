@@ -422,7 +422,7 @@ export class NativeReviewDiscussionManager {
    row.sequence=p.sequence;
    const rect=Object.fromEntries(Object.entries(r).map(([k,v])=>[k,Math.round(v)])),signature=JSON.stringify(rect);
    if(signature!==row.appliedGeometry){row.win.setContentBounds(rect);row.appliedGeometry=signature;}
-   row.appliedEpoch=p.epoch;row.boundsVisible=p.visible===true;
+   row.appliedEpoch=p.epoch;row.boundsVisible=p.visible===true;row.collapsed=p.collapsed===true;
    this.refreshRow(row);
    return {sequence:p.sequence,contentBounds:row.win.getContentBounds()};
   }
@@ -507,7 +507,8 @@ export class NativeReviewDiscussionManager {
    return deferred(inactive?'inactive':'launcher-hidden');
   }
   const sameVisible=same&&this.visible(row);
-  const alreadyShown=sameVisible&&row.boundsVisible&&row.appliedEpoch===row.epoch;
+  // A compact child is visible, but an explicit launcher request must expand it.
+  const alreadyShown=sameVisible&&!row.collapsed&&row.boundsVisible&&row.appliedEpoch===row.epoch;
   const wasRequested=row.requested;
   if(!alreadyShown){
    // Renderer readiness/bounds alone never open a native window. Disable

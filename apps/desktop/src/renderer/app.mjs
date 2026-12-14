@@ -589,7 +589,7 @@ if(workspaceScope.role==='shell'){
   const agentLesson=mountGuidedAgentLesson();
   document.addEventListener('click',event=>{const opener=event.target.closest('[data-agent-lesson]');if(opener)agentLesson.open(opener);});
   guidedDemo=mountGuidedDemo({invoke,subscribe:window.nozeli.subscribe,openProject:id=>requireProjectSwitch(activateProject(id)),openFile:relPath=>openFile(relPath),getProjectId:()=>ui.project?.id,captureReturn:async()=>{const retained=await retainWorkspace();if(!retained.ok)throw Error(retained.error?.message||'当前编辑尚未保留');await writeView();return {projectId:ui.project?.id};},restoreReturn:async saved=>{if(saved?.projectId)await requireProjectSwitch(activateProject(saved.projectId));else if(ui.project?.demo){const id=ui.project.id,result=await invoke('workspace.closeProject',{projectId:id});if(!result.ok)throw Error(result.error.message);await clearProjectPage(id);}},onExit:async()=>{await renderRecent();},onError:message=>workspace.toast(message)});
-  window.addEventListener('nozeli-demo-start',()=>void guidedDemo.start().catch(error=>workspace.toast(error.message)));
+  window.addEventListener('nozeli-demo-start',()=>guidedDemo.openLibrary());
   window.addEventListener('nozeli-demo-settings-close',()=>{const dialog=$('settings-dialog');if(dialog.open)dialog.close();});
 }
 const composerMaterials = isConversation ? mountComposerMaterials({
@@ -3315,7 +3315,7 @@ function renderEmptyState() {
   const project = ui.project;
   $('empty-title').textContent = project ? '工作区暂无打开的文件' : '从一份材料开始';
   $('empty-desc').textContent = project ? '从左侧选择文件继续阅读，或打开对话讨论。关闭文件不会结束后台任务。' : '打开项目，阅读论文，留下想法。';
-  if(!$('empty-demo-entry')){const demoEntry=document.createElement('button');demoEntry.id='empty-demo-entry';demoEntry.type='button';demoEntry.textContent='演示学习';demoEntry.onclick=()=>window.dispatchEvent(new Event('nozeli-demo-start'));$('empty').append(demoEntry);}
+  if(!$('empty-demo-entry')){const demoEntry=document.createElement('button');demoEntry.id='empty-demo-entry';demoEntry.type='button';demoEntry.textContent='体验演示';demoEntry.setAttribute('aria-haspopup','dialog');demoEntry.onclick=()=>window.dispatchEvent(new Event('nozeli-demo-start'));$('empty').append(demoEntry);}
   // The workspace start page owns the no-project surface; keep the in-reader
   // empty card for project-with-no-content and surface roles only.
   if(!project&&!isSurface&&workspaceGroups)$('empty').hidden=true;
@@ -3374,7 +3374,7 @@ document.addEventListener('keydown',event=>{if(!(event.ctrlKey||event.metaKey)||
 document.addEventListener('keydown', event => {
   if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return;
   event.preventDefault();
-  if ($('guided-agent-lesson')?.open) return;
+  if ($('guided-agent-lesson')?.open || $('demo-library')?.open) return;
   if (ui.file?.kind === 'text') textSaves.request();
   else flushCurrent();
 });
@@ -3488,7 +3488,7 @@ async function openBesideSnapshot(file, diff=false, left=null) {
       showSelectionMenu(rect);
     },
   });
-  mountDemoSurface({invoke,subscribe:window.nozeli.subscribe,scope:workspaceScope,getCurrent:()=>({project:ui.project,file:ui.file,editor:ui.editor,pdf:ui.pdf,office:ui.word,officeRevision:ui.wordRevision||0,tags:[...ui.threads.values()]}),setTextMode,flush:flushCurrent,beginNote,addTag,persistTag,tagActions,regionDrawing,startDrawing,workspaceGroups:()=>workspaceGroups});
+  mountDemoSurface({invoke,subscribe:window.nozeli.subscribe,scope:workspaceScope,getCurrent:()=>({project:ui.project,file:ui.file,editor:ui.editor,pdf:ui.pdf,office:ui.word,officeRevision:ui.wordRevision||0,annotations:ui.annotations??[],tags:[...ui.threads.values()]}),setTextMode,flush:flushCurrent,beginNote,addTag,persistTag,tagActions,regionDrawing,startDrawing,workspaceGroups:()=>workspaceGroups});
   window.nozeli.subscribe('session.flush', detail => textSaves.retain(async () => {
     // The global assistant retains its own draft across project bindings.
     if(adminAgent&&detail?.purpose!=='project-switch'){const saved=await adminAgent.flush();if(!saved.ok)return saved;}
@@ -3692,7 +3692,7 @@ async function openBesideSnapshot(file, diff=false, left=null) {
       $('save-status').textContent = report.attention ? '不修改主对话草稿' : report.historyError ? '读取失败 · 原记录保留' : report.history ? '只读 · 可另存到项目目录' : report.objectId ? '可另存到项目目录' : report.writtenBack === false ? '未写回源文件' : report.writtenBack === true ? '源文件有变化' : '写回未核验';
     });
   }
-  if(workspaceScope.role!=='detached')agentPanel=mountAgent({invoke,getProjectId:()=>ui.project?.id??null,toast:text=>workspace.toast(text),attachment:()=>ui.managedReport || ui.file?.kind!=='text'?null:ui.file.relPath,openManaged,openFrozenChange,onMessages:applyAgentMessages,
+  if(workspaceScope.role!=='detached')agentPanel=mountAgent({invoke,getProjectId:()=>ui.project?.id??null,isDemoProject:()=>ui.project?.demo||ui.project?.source==='demo-fixture',toast:text=>workspace.toast(text),attachment:()=>ui.managedReport || ui.file?.kind!=='text'?null:ui.file.relPath,openManaged,openFrozenChange,onMessages:applyAgentMessages,
     openProjectFile:target=>target.projectId===ui.project?.id?openMarkdownTarget(target):null,
     openExternal:url=>invoke('links.openExternal',{url}).then(result=>{if(!result.ok)workspace.toast(result.error.message);}),
   });

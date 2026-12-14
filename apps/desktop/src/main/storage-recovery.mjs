@@ -132,8 +132,27 @@ export function managedExecutionSummary(db){
  const paused=body=>`json_type(${body},'$.manualControl.pause') IS NOT NULL AND json_type(${body},'$.manualControl.pause')!='null'`;
  const recoveryHeld=body=>`coalesce(json_extract(${body},'$.recoveryRequiresExplicitInput'),0)=1`;
  const interrupted=`(json_extract(j.body,'$.status')='interrupted' AND (json_extract(j.body,'$.interruptionReason')='host-stopped' OR json_extract(j.body,'$.restartRecovery.kind')='needs-reconciliation' OR json_extract(j.body,'$.error') IN ('Cold start never replays accepted inputs','宿主退出，未自动重放')))`;
+ // Review itself is idle. A ready conversation bound to its current result
+ // is independent execution intent; the Controller checks the frozen token.
+ const reviewInput=`json_extract(w.body,'$.status')='review'
+  AND json_extract(j.body,'$.target')=w.id AND json_extract(j.body,'$.status')='queued'
+  AND json_extract(j.body,'$.explicitInput')=1 AND json_extract(j.body,'$.chat.ready')=1
+  AND coalesce(json_extract(j.body,'$.chat.parked'),0)=0 AND coalesce(json_extract(j.body,'$.chat.bindingInvalid'),0)=0
+  AND json_extract(j.body,'$.chat.claimedAt') IS NULL AND json_extract(j.body,'$.promptStartedAt') IS NULL
+  AND coalesce(json_extract(j.body,'$.delivery.phase'),'')!='native-record-confirmed'
+  AND coalesce(json_extract(w.body,'$.needsReconciliation'),0)=0 AND coalesce(json_extract(w.body,'$.restartRecovery.kind'),'')!='needs-reconciliation'
+  AND json_extract(j.body,'$.chat.revision')=json_extract(w.body,'$.revision')
+  AND json_extract(w.body,'$.result.revision')=json_extract(w.body,'$.revision')
+  AND json_extract(w.body,'$.result.objectId')=CASE json_extract(j.body,'$.chat.kind')
+   WHEN 'work' THEN json_extract(j.body,'$.chat.objectId')
+   WHEN 'review' THEN json_extract(j.body,'$.context.reviewDiscussion.objectId') END`;
  const row=db.prepare(`WITH works AS (${works}),jobs AS (${jobs}) SELECT
   EXISTS(SELECT 1 FROM works w WHERE NOT (${paused('w.body')}) AND NOT (${recoveryHeld('w.body')}) AND NOT EXISTS(SELECT 1 FROM jobs held WHERE (json_extract(held.body,'$.target')=w.id OR json_extract(held.body,'$.context.boundWorkId')=w.id OR json_extract(held.body,'$.context.workId')=w.id) AND ${recoveryHeld('held.body')}) AND (json_extract(w.body,'$.status') IN ('queued','running','closing') OR (json_extract(w.body,'$.status')='ended' AND json_extract(w.body,'$.closure.decision') IN ('accept','discard') AND coalesce(json_extract(w.body,'$.closure.phase'),'')!='complete'))) AS unfinishedWork,
-  EXISTS(SELECT 1 FROM jobs j LEFT JOIN works w ON w.id=coalesce(json_extract(j.body,'$.context.boundWorkId'),json_extract(j.body,'$.context.workId'),json_extract(j.body,'$.target')) WHERE json_extract(j.body,'$.target')!='frontdesk' AND (json_extract(j.body,'$.status') IN ('queued','running') OR ${interrupted}) AND NOT (${paused('j.body')}) AND NOT (${recoveryHeld('j.body')}) AND NOT EXISTS(SELECT 1 FROM jobs held WHERE (json_extract(held.body,'$.target')=json_extract(j.body,'$.target') OR json_extract(held.body,'$.target')=w.id OR json_extract(held.body,'$.context.boundWorkId')=w.id OR json_extract(held.body,'$.context.workId')=w.id) AND ${recoveryHeld('held.body')}) AND (w.id IS NULL OR (NOT (${paused('w.body')}) AND NOT (${recoveryHeld('w.body')}) AND json_extract(w.body,'$.status') NOT IN ('review','closing','ended')))) AS unfinishedInput`).get();
+  EXISTS(SELECT 1 FROM jobs j LEFT JOIN works w ON w.id=coalesce(json_extract(j.body,'$.context.boundWorkId'),json_extract(j.body,'$.context.workId'),json_extract(j.body,'$.target'))
+   WHERE json_extract(j.body,'$.target')!='frontdesk' AND (json_extract(j.body,'$.status') IN ('queued','running') OR ${interrupted})
+   AND NOT (${paused('j.body')}) AND NOT (${recoveryHeld('j.body')})
+   AND NOT EXISTS(SELECT 1 FROM jobs held WHERE (json_extract(held.body,'$.target')=json_extract(j.body,'$.target') OR json_extract(held.body,'$.target')=w.id OR json_extract(held.body,'$.context.boundWorkId')=w.id OR json_extract(held.body,'$.context.workId')=w.id) AND ${recoveryHeld('held.body')})
+   AND (w.id IS NULL OR (NOT (${paused('w.body')}) AND NOT (${recoveryHeld('w.body')})
+    AND (json_extract(w.body,'$.status') NOT IN ('review','closing','ended') OR (${reviewInput}))))) AS unfinishedInput`).get();
  return {pending:row.unfinishedWork===1||row.unfinishedInput===1};
 }

@@ -121,9 +121,9 @@ body[data-managed-agents=true] #managed-doc{overflow-wrap:anywhere;line-height:1
 #managed-doc>.managed-report-body:not(:has(>.isolated-report)){padding:24px clamp(16px,4vw,48px);font-size:var(--reader-font,16px);line-height:1.85;scroll-padding-bottom:24px}
 #managed-doc .managed-frozen-artifacts{margin:32px 0 8px;padding:20px 0 0;border-top:1px solid var(--line);font:14px/1.7 var(--chrome-font-family,system-ui,sans-serif)}
 #managed-doc .managed-frozen-artifacts h3{font-size:17px;margin:0 0 14px}
-#managed-doc .managed-frozen-artifacts .managed-review-file-header{display:flex;flex-wrap:wrap;gap:6px 16px;align-items:baseline;padding:12px 0;border-bottom:1px solid var(--line)}
-#managed-doc .managed-frozen-artifacts .managed-review-file-header strong{flex-basis:100%;overflow-wrap:anywhere;font-size:14px}
-#managed-doc .managed-frozen-artifacts p{margin:8px 0;overflow-wrap:anywhere}
+#managed-doc .managed-frozen-artifacts h4{font-size:15px;margin:16px 0 8px}
+#managed-doc .managed-frozen-artifacts .managed-review-file-header{gap:6px 10px;padding:8px 0}
+#managed-doc .managed-frozen-artifacts p{margin:6px 0;overflow-wrap:anywhere;font-size:13px;color:var(--muted)}
 #managed-doc .managed-frozen-artifacts a,#managed-doc .managed-review-closure a{color:var(--accent);text-decoration:underline;text-underline-offset:3px;cursor:pointer}
 #managed-doc .managed-review-closure{padding:8px 12px;font:13px/1.6 var(--chrome-font-family,system-ui,sans-serif)}
 #managed-doc .managed-review-closure a{display:inline-block;margin:4px 16px 4px 0}

@@ -10,7 +10,8 @@ export function appendReviewFileIdentity(entry,relPath,description){
 
 export function reviewDiffUnavailable(file){
  const reason=file.baselineUnavailable?'baseline-unavailable':file.binary?'binary':file.unsupportedReason&&file.unsupportedReason!=='change-set-unavailable'?file.unsupportedReason:file.textOmitted||file.baselineOmitted||file.candidateOmitted;
- return ({binary:'二进制文件，不能显示文本差异',size:'文件列表未载入完整正文；可打开只读 Diff 核对可用范围','byte-budget':'冻结文件超过文本大小限制','line-budget':'冻结文件超过文本行数限制','non-utf8':'文件不是 UTF-8 文本','special-file':'特殊文件不能显示文本差异','baseline-unavailable':'输入基线未冻结，无法比较'})[reason]||(reason?'冻结差异不可用：'+reason:'');
+ const issue=reason||(file.availability&&file.availability!=='available'&&(file.reason||file.availability));
+ return ({binary:'二进制文件，不能显示文本差异',size:'文件列表未载入完整正文；可打开只读 Diff 核对可用范围','byte-budget':'冻结文件超过文本大小限制','line-budget':'冻结文件超过文本行数限制','non-utf8':'文件不是 UTF-8 文本','special-file':'特殊文件不能显示文本差异','baseline-unavailable':'输入基线未冻结，无法比较'})[issue]||(issue?'冻结差异不可用':'');
 }
 
 // Keyed rows keep keyboard focus across host observations.
@@ -52,7 +53,7 @@ export function mountReviewFiles(parent,{openFile,openMaterial,onError}){
     if(human)row.meta.textContent+=' · 已保存人工稿；冻结差异不含人工改动';
     row.meta.title=(file.oldPath?'原路径：'+file.oldPath+' · ':'')+(human?'有已保存人工稿；计数不含人工稿':'Worker 冻结候选');
     row.meta.dataset.humanDraft=String(human);
-    row.reason.textContent=[reviewDiffUnavailable(file),file.availability&&file.availability!=='available'?'预览不可用：'+(file.reason||file.availability):'',file.change==='removed'?'查看成果显示冻结基线':''].filter(Boolean).join(' · ');
+    row.reason.textContent=[reviewDiffUnavailable(file),file.change==='removed'?'查看成果显示删除前的基线':''].filter(Boolean).join(' · ');
     row.reason.hidden=!row.reason.textContent;
     row.counts.title='只读差异 · 输入基线 → 发布冻结候选；不含人工稿';
     row.counts.replaceChildren();

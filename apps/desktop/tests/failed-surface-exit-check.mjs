@@ -140,6 +140,7 @@ try {
   // Run 1: fresh demo, paused, opens sample.tex through a real layout command.
   await launch();
   await shell.click('#start-demo-entry');
+  await shell.click('#demo-library [data-demo-chapter="learn"]');
   ({ page: controls } = await scope(scope => scope.role === 'demo-controls', 'demo controls'));
   await until(async () => (await controlsState()).model?.status === 'playing', 'learning starts playing');
   const oldId = (await controlsState()).model.projectId;
@@ -202,6 +203,7 @@ try {
   await shell.click('#open-settings');
   await shell.click('[data-settings-section="settings-help"]');
   await shell.click('#settings-demo-help');
+  await shell.click('#demo-library [data-demo-chapter="learn"]');
   ({ page: controls } = await scope(scope => scope.role === 'demo-controls', 'new demo controls'));
   const fresh = await until(async () => {
     const model = (await controlsState()).model;

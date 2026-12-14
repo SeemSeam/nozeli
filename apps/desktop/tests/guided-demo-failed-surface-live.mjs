@@ -103,6 +103,7 @@ try {
   await shell.waitForSelector('#settings-dialog[open]', { visible: true });
   await shell.locator('#settings-dialog[open] [data-settings-section="settings-help"]').click();
   await shell.locator('#settings-dialog[open] #settings-help:not([hidden]) #settings-demo-help').click();
+  await shell.locator('#demo-library[open] [data-demo-chapter="learn"]').click();
   ({ page: controls } = await h.scope(scope => scope.role === 'demo-controls'));
   const fresh = await h.until(async () => {
     const model = (await controlsState()).model;

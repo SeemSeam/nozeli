@@ -9,6 +9,7 @@ import {mountLocalWindow,ensureLocalWindowLayer,viewportWindowEnvironment} from 
 import {createLocalWindowView} from './local-window-view.mjs';
 import {mountFrozenMaterialViewer} from './frozen-material-viewer.mjs';
 import { setActionButton } from './ui-actions.mjs';
+import {uiIcon} from './ui-icons.mjs';
 import {mountCollaborationStatus} from './collaboration-status.mjs';
 import {mountWorkControl} from './managed-work-control.mjs';
 
@@ -70,6 +71,14 @@ export function mountManagedReview(parent,{invoke,projectId,workId,sourceJobId,o
  root.append(heading,outdated,warning,actions,versions);parent.append(root);
  const discussionBody=node('div','note-projection tag-chat-window managed-review-discussion');
  const caption=node('span','tag-window-title',taskName);caption.title=taskName;
+ const compactTitle=discussionHost&&!sourceJobId?node('span','discussion-strip'):null;
+ const compactKind=compactTitle&&node('span','discussion-strip-kind');
+ const compactState=compactTitle&&node('span','discussion-strip-state');
+ if(compactTitle){
+  const name=node('span','discussion-strip-name',taskName.trim());
+  name.hidden=!name.textContent||['当前工作','任务对话','审核讨论','追加讨论'].includes(name.textContent);
+  compactTitle.append(uiIcon('message-square'),compactKind,name,compactState);
+ }
  const discussionMeta=node('p','managed-review-discussion-meta','追加讨论');
  if(discussionHost)discussionBody.append(discussionMeta,retryReview);else heading.append(retryReview);
  const latestChat=button('查看最新报告','latest-discussion',()=>onOpenLatest?.());latestChat.hidden=true;latestChat.className='managed-review-latest';
@@ -155,7 +164,7 @@ export function mountManagedReview(parent,{invoke,projectId,workId,sourceJobId,o
  const accept=button('采纳并结束','accept',acceptReview);setActionButton(accept,'accept',{text:'采纳并结束',label:'采纳并结束'});
  const discard=button('放弃并结束','discard',discardReview);
  const discardReason=node('p','managed-review-discard-reason');discardReason.dataset.reviewDiscardReason='';discardReason.setAttribute('role','status');discardReason.hidden=true;
- const decisionHint=node('p','managed-review-accept-hint','采纳后将申请写入项目并结束任务。关闭报告不会采纳或放弃。');
+ const decisionHint=node('p','managed-review-accept-hint');decisionHint.id=inputId+'-accept';decisionHint.setAttribute('role','status');accept.setAttribute('aria-describedby',decisionHint.id);
  const decisionStatus=node('p','managed-review-decision-status');decisionStatus.setAttribute('role','alert');decisionStatus.hidden=true;
  decisionStatus.dataset.reviewDecisionStatus='';
  accept.onclick=()=>acceptReview().catch(failDecision);discard.onclick=()=>discardReview().catch(failDecision);
@@ -208,6 +217,11 @@ export function mountManagedReview(parent,{invoke,projectId,workId,sourceJobId,o
   if(!resume)actions.append(button('交给主控','scope-replan',()=>choose('replan','交给主控重新规划')));
  }
  let waitingSignature='',queueOperation=false;
+ function showConnectionHold(receipt){
+  if(receipt?.executionDisposition?.kind!=='connection-required'||!live())return;
+  instructionStatus.hidden=false;instructionStatus.dataset.state='error';
+  instructionStatus.textContent='请求已登记，尚未启动。请在「连接与历史」中恢复连接，无需重新发送。';
+ }
  function paintWaiting(historical,closed){
   if(!workMode)return;
   const items=discussion?.queueItems||[],total=discussion?.queued??items.length,revision=discussion?.workRevision??discussion?.revision;
@@ -216,7 +230,12 @@ export function mountManagedReview(parent,{invoke,projectId,workId,sourceJobId,o
   const signature=JSON.stringify([items,total,locked,startAllowed,revision]);if(signature===waitingSignature)return;waitingSignature=signature;
   const focused=waiting.contains(document.activeElement),focusId=document.activeElement?.dataset.queueId;
   waiting.hidden=!items.length;waiting.replaceChildren();if(!items.length){if(focused)instruction.focus({preventScroll:true});return;}
-  const change=async (method,args)=>{if(locked||queueOperation||(method==='dispatch'&&!startAllowed))return;queueOperation=true;try{await workCall(method,{revision,...args});await refresh();}finally{queueOperation=false;paint();}};
+  const change=async (method,args)=>{
+   if(locked||queueOperation||(method==='dispatch'&&!startAllowed))return;
+   queueOperation=true;
+   try{const receipt=await workCall(method,{revision,...args});await refresh();showConnectionHold(receipt);}
+   finally{queueOperation=false;paint();}
+  };
   const list=node('ol');
   for(const item of items){
    const label=item.bindingStale?'待重新确认':item.lane==='normal'?'普通':'下一回合';
@@ -297,6 +316,15 @@ export function mountManagedReview(parent,{invoke,projectId,workId,sourceJobId,o
  // same body node keeps transcript, draft and selection identity across
  // show/hide/collapse — only geometry ever changes.
  async function nativeCall(action,args={}){const binding=action==='intakeRead'?{projectId,workId}:{projectId,workId,objectId,workName:taskName};const result=await invoke('workspace.reviewDiscussion.'+action,{...binding,...args});if(!result.ok)throw Object.assign(Error(result.error?.message||'讨论窗口操作失败'),{code:result.error?.code});return result.value;}
+ function retainReading(){
+  ++scrollGeneration;
+  if(history.getClientRects().length)retainedView=captureReading();
+ }
+ function restoreExpandedReading(intent){
+  applyScroll(intent);
+  // The native resize can change the short-window scroller after the IPC reply.
+  window.requestAnimationFrame(()=>applyScroll(intent));
+ }
  function ensureDiscussionWindow(){
   if(reviewWindowReady)return reviewWindowReady;
   if(!discussionHost){reviewWindow={show:()=>nativeCall('show'),hide:()=>nativeCall('hide'),flush:()=>nativeCall('flush'),dispose:()=>nativeCall('release')};reviewWindowReady=Promise.resolve(reviewWindow);return reviewWindowReady;}
@@ -306,10 +334,14 @@ export function mountManagedReview(parent,{invoke,projectId,workId,sourceJobId,o
   const store=createLocalWindowView({invoke,key:windowKey,initial});
   reviewWindowReady=(async()=>{
    const state=await store.load();if(disposed)return null;
-   const defaultRect=b=>({x:b.x+b.width-432,y:b.y+b.height-512,width:420,height:460});
+   const compact=compactTitle?{name:'讨论',title:compactTitle,beforeCollapse:retainReading,afterExpand(){
+    if(transitioning)return;
+    restoreExpandedReading({generation:++scrollGeneration,interaction,view:retainedView});retainedView=null;
+   }}:null;
+   const defaultRect=b=>({x:b.x+b.width-432,y:b.y+b.height-512,width:420,height:460,collapsedWidth:compact?288:undefined});
    const environment=window.__workspaceScope?.role==='review-discussion'?nativeDiscussionEnvironment({invoke,scope:window.__workspaceScope,defaultRect,measureBounds:b=>({x:b.x+8,y:b.y+8,width:Math.max(0,b.width-16),height:Math.max(0,b.height-16)})}):viewportWindowEnvironment(layer,{defaultRect:()=>defaultRect({x:0,y:0,width:window.innerWidth,height:window.innerHeight})});
    const requestClose=window.__workspaceScope?.role==='review-discussion'?async()=>{const result=await invoke('workspace.reviewDiscussion.requestHide',{});if(!result.ok)throw Error(result.error?.message||'讨论窗口未能关闭');}:undefined;
-   const win=mountLocalWindow({layer,key:windowKey,title:caption,body:discussionBody,state:{...state,hidden:true},environment,commitView:store.commitView,requestClose,beforeHide:async()=>{await saveAll();++scrollGeneration;if(history.getClientRects().length)retainedView=captureReading();},onError:fail});
+   const win=mountLocalWindow({layer,key:windowKey,title:caption,compact,body:discussionBody,state:{...state,hidden:true},environment,commitView:store.commitView,requestClose,beforeHide:async()=>{await saveAll();retainReading();},onError:fail});
    win.node.addEventListener('scroll',presentVisibleMessages,true);
    win.node.dataset.reviewDiscussion='';win.node.setAttribute('role','region');win.node.setAttribute('aria-label',caption.textContent);
    discussionBody.hidden=false;reviewWindow=win;return win;
@@ -350,8 +382,9 @@ export function mountManagedReview(parent,{invoke,projectId,workId,sourceJobId,o
   try{
    await ready;
    const win=await ensureDiscussionWindow();if(!live()||!win)throw Error('讨论窗口已失效');
-   const shown=!win.node.hidden&&!win.snapshot().hidden;
+   const state=win.snapshot(),shown=!win.node.hidden&&!state.hidden,folded=Boolean(compactTitle&&state.collapsed);
    if(!shown||showFailed)await win.show();
+   else if(folded)await win.collapse(false);
    else if(window.__workspaceScope?.role==='review-discussion'){
     // The host bypasses this command for a pure activation. A delivered
     // command may require geometry for a new viewport epoch, even when the
@@ -359,9 +392,11 @@ export function mountManagedReview(parent,{invoke,projectId,workId,sourceJobId,o
     win.update();await win.flush();
    }
    showFailed=false;
-   if(intent.publication){locationStatus.hidden=true;applyScroll(intent);}
+   if(intent.publication)locationStatus.hidden=true;
+   if(folded)restoreExpandedReading({...intent,view:retainedView,latest:!opened&&!retainedView});
+   else if(intent.publication)applyScroll(intent);
    else if(!shown)applyScroll({...intent,view:retainedView,latest:!opened&&!retainedView});
-   if(!shown)retainedView=null;
+   if(!shown||folded)retainedView=null;
    opened=true;
    modelShown=true;agentModel?.update();
    if(earlyDiscussion&&objectId&&!data)void refresh(false).catch(fail);
@@ -394,7 +429,16 @@ export function mountManagedReview(parent,{invoke,projectId,workId,sourceJobId,o
   const canSubmit=taskChat?discussion?.canSubmit??discussion?.canSend:discussion?.canSend;
   const queueOnly=workMode&&!canSubmit&&discussion?.canQueue;
   send.disabled=chatReadOnly||Boolean(persistenceError)||busy||held||composing||!draft||Boolean(state?.error)||(!pendingSend&&(closed||!(canSubmit||queueOnly)||!instruction.value.trim()));
-  accept.disabled=discussionHost||Boolean(persistenceError||pendingSend)||busy||held||composing||Boolean(state?.error)||unavailable||historical||closed||!data?.capabilities?.canAccept||!discussion||discussion.active||discussion.queued>0;
+  const hostBlock=!data?.capabilities?.canAccept&&data?.capabilities?.reasons?.find(reason=>reason.message)?.message;
+  const acceptBlock=persistenceError?'无法读取发送凭据，请先在追加讨论中核对上次发送。':
+   pendingSend?'上次发送尚无回执，请在追加讨论中点「核对上次发送」。':
+   busy||held?'正在处理审核操作，请等待完成。':composing?'请先完成输入法输入。':
+   state?.error?'审核意见未保存，请先重试保存。':
+   discussion?.active?'讨论正在进行，请等本轮结束后再决定。':discussion?.queued>0?'讨论消息正在排队，请等队列处理完毕。':
+   hostBlock?hostBlock:unavailable?'无法读取审核版本，请重试读取。':!discussion?'尚未取得讨论状态，请稍后重新打开报告。':
+   !data?.capabilities?.canAccept?'请在任务对话中核对执行状态，并打开最新结果报告。':'';
+  accept.disabled=discussionHost||historical||closed||Boolean(acceptBlock);
+  decisionHint.textContent=acceptBlock?'采纳并结束暂不可用：'+acceptBlock:'采纳后将申请写入项目并结束任务。关闭报告不会采纳或放弃。';
   const discardState=getDiscardState();discard.disabled=discussionHost||!onDiscard||!discardState?.allowed||busy||held||historical||closed||unavailable;discard.title=discardState?.message||'';
   decisionButtons.hidden=!data||historical||Boolean(closed);
   decisionHint.hidden=decisionButtons.hidden;
@@ -410,6 +454,13 @@ export function mountManagedReview(parent,{invoke,projectId,workId,sourceJobId,o
   const versionLabel=data?.publicationNumber?`报告 V${data.publicationNumber} · 工作修订 ${data.revision}`:`工作修订 ${data?.revision}`;
   discussionMeta.textContent=sourceJobId?'主控 Orchestrator · 此请求的只读对话':unbound()?'原 Worker · 任务对话':data?`当前查看：${versionLabel} · ${historical?'历史只读':closed?'审核已决定':'当前候选'}`:reviewReadError?readStatus+'：'+reviewReadError:'正在读取固定报告版本…';
   if(reviewWindow?.node)reviewWindow.node.setAttribute('aria-label',taskName+' · '+discussionMeta.textContent);
+  if(compactTitle){
+   compactKind.textContent=objectId?'追加讨论':'任务对话';
+   const issue=state?.error||persistenceError||pendingSend;
+   compactState.textContent=issue?'待核对':instruction.value.trim()?'草稿':discussion?.active?'进行中':'';
+   compactState.hidden=!compactState.textContent;
+   compactState.classList.toggle('needs-attention',Boolean(issue));
+  }
   readingResult.hidden=!objectId;
   readingResult.textContent=data?.publicationNumber?`查看报告 V${data.publicationNumber}`:'查看此版成果';sources.hidden=!objectId;
   versionText.textContent=data?`${versionLabel}\n审核版本：${data.reviewVersion||'不可用'}\n目标引用：${data.candidate?.targetRef||'项目目标分支'}\n文件差异基于冻结候选；人工稿保留在文档工作区。\nAI助手：原 Worker（原工作线程）；任务安排：主控交接。采用后由主控完成合入与收尾。`:'';
@@ -418,7 +469,7 @@ export function mountManagedReview(parent,{invoke,projectId,workId,sourceJobId,o
   const needsReport=reasons.some(reason=>(typeof reason==='string'?reason:reason?.code)==='REVIEW_BINDING_REQUIRED');
   const visibleReasons=reasons.map(reason=>{
    const code=typeof reason==='string'?reason:reason?.code;
-   return ['REVIEW_BINDING_REQUIRED'].includes(code)||taskChat&&code==='CHAT_EFFECT_UNKNOWN'?null:typeof reason==='string'?(discussionReasons[reason]||reason):reason?.message;
+   return code==='REVIEW_BINDING_REQUIRED'||taskChat&&canSubmit&&code==='CHAT_EFFECT_UNKNOWN'?null:typeof reason==='string'?(discussionReasons[reason]||reason):reason?.message;
   }).filter(Boolean);
   queue.textContent=sourceJobId?(discussion?.phase||'正在读取主控对话…'):discussion?[discussion.active?'AI助手正在处理':'',...visibleReasons].filter(Boolean).join(' · '):reviewReadError?'原报告和未发送意见保留。':'正在读取原始工作记录…';
   if(queueOnly)queue.textContent+=(queue.textContent?' · ':'')+'新消息可排队，任务恢复前不会执行';
@@ -450,6 +501,10 @@ export function mountManagedReview(parent,{invoke,projectId,workId,sourceJobId,o
   }
   const onlyDiscuss=discussion?.discussionOnly===true;
   const sendLabel=pendingSend?'核对上次发送':queueOnly?'排队':onlyDiscuss?'仅讨论':'发送';
+  if(workMode){
+    const hint=composerShortcutHint(!pendingSend,true,sendLabel);
+    if(instruction.placeholder!==hint)instruction.placeholder=hint;
+  }
   setActionButton(send,'send',{text:sendLabel,label:pendingSend?'核对或重试上次发送':queueOnly?'排队等待任务恢复':onlyDiscuss?'仅讨论，修改与发布等待待办决定':'发送给原 Worker，可按意见修改和发布成果'});
   if(objectId&&!send.disabled&&!pendingSend&&!queueOnly&&!onlyDiscuss&&!historical&&!closed)queue.textContent+=(queue.textContent?' · ':'')+'原 Worker 可按意见修改并发布新版，不会自动采纳。';
   sendReason.textContent=!send.disabled?'':busy?'正在发送…':held?'正在保存或核对审核决定，请等待':composing?'请先完成输入法组合':persistenceError?'发送凭据无法读取，已暂停发送':state?.error?'草稿保存失败，请先重试保存':!draft?'正在读取本地草稿':discussionReadOnly||historical?'当前历史版本只读':closed?'审核已决定，不能继续发送':!pendingSend&&unavailable?'当前审核版本不可用':!pendingSend&&!discussion?.canSend&&!visibleReasons.length&&!needsReport&&!queueOnly?'当前线程暂不可发送':'';
@@ -601,6 +656,7 @@ export function mountManagedReview(parent,{invoke,projectId,workId,sourceJobId,o
    }
    await persistSend(null);
    busy=false;paint();await onChanged();await refresh();
+   showConnectionHold(receipt);
   }catch(error){
    const stale=['WORK_REVISION_STALE','REVIEW_TOKEN_CHANGED','REVIEW_VERSION_STALE','REVIEW_CANDIDATE_STALE'].includes(error.code);
    const rejected=stale||['HOST_MAINTENANCE','WORK_CONTROL_HELD','NATIVE_DRAFT_PENDING','SERVICE_FAULT_HELD','REVIEW_BINDING_REQUIRED','WORK_PROBLEM_PENDING','RECOVERY_REQUIRED','WORK_DEVIATION_HELD','REVIEW_CONTINUE_PENDING'].includes(error.code)||/^(INVALID_|BAD_|CHAT_|WORK_BUSY$|WORK_STATE$|WORK_ENDED$|CANDIDATE_REQUIRED$|IPC_DENIED$)/.test(error.code||'')||/_DENIED$|_PAUSED$/.test(error.code||'');

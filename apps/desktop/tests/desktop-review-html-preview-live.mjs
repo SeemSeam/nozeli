@@ -11,7 +11,11 @@ import puppeteer from 'puppeteer-core';
 import {MainObserver} from './post-install-startup-recovery-fixture.mjs';
 import {prepareFrozenWorkflow} from './desktop-frozen-workflow.fixture.mjs';
 import {Controller} from '../src/agents/managed/controller.mjs';
-import {staticReport} from './static-report.fixture.mjs';
+const publication=`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>交互页面修订报告</title></head><body><main>
+<h1>交互页面修订报告</h1><p class="report-lead">计数器已改为本地运行。候选页面和配套脚本已提交审核，尚未替换项目中的原文件。</p>
+<section class="report-conclusion"><h2>审核建议</h2><p>先打开候选页面，点击「计算」核对计数器，再确认是否保留旧版说明和插图。两份旧文件在本次候选中已删除。</p></section>
+<h2>变更与核验</h2><table tabindex="0"><caption>交互行为对照</caption><thead><tr><th>操作</th><th class="report-number">预期结果</th><th>核验状态</th></tr></thead><tbody><tr><td>首次点击计算</td><td class="report-number">1</td><td>待运行核验</td></tr><tr><td>连续点击两次</td><td class="report-number">2</td><td>待运行核验</td></tr></tbody></table>
+<p>已核对脚本中的初始值和递增逻辑，尚未在其他平台验证显示效果。</p></main></body></html>`;
 
 const app=path.resolve(import.meta.dirname,'..'),require=createRequire(import.meta.url),exec=promisify(execFile),out=await fs.mkdtemp(path.join(os.tmpdir(),'nozeli-review-html-'));
 const fixture=await prepareFrozenWorkflow(out),report={ok:false,out,checks:[],screenshots:[],scope:'Actual Electron, real frozen HTML/JS/text/deleted/binary files and report footer navigation; prepared real ledger, no model run or user project.'};
@@ -32,18 +36,19 @@ try{
  await fs.rm(path.join(directory,'old.md'));await fs.rm(path.join(directory,'old.png'));
  const job={id:'review-html-job',revision:work.revision},receiptId='review-html-result',files=[{relPath:'candidate.html'},{relPath:'candidate.js'},{relPath:'added.txt'}];
  for(let i=6;i<=13;i++){
-  const relPath='supplement-'+String(i).padStart(2,'0')+'.txt';
+  const relPath=i===6?'supplement-'+('measurement-'.repeat(9))+'06.txt':'supplement-'+String(i).padStart(2,'0')+'.txt';
   await fs.writeFile(path.join(directory,relPath),'FROZEN '+relPath);files.push({relPath});
  }
  await c.execution.publish(work,job,()=>true,async(manifest,candidate)=>{
   const binding={projectId:fixture.a.id,workId:work.id,revision:job.revision,jobId:job.id,receiptId,repo:manifest.repo,commonDir:manifest.commonDir,inputCommit:manifest.inputCommit,candidateCommit:candidate.commit};
-  receipt=await c.store.publish(work.id,job.revision,'result',staticReport('报告仍是阅读主体；交付物在底部逐文件查看，并能打开输入→候选冻结Diff。'),receiptId,{jobId:job.id,files,retainCandidate:async()=>{
+  receipt=await c.store.publish(work.id,job.revision,'result',publication,receiptId,{jobId:job.id,files,retainCandidate:async()=>{
    const retained=await c.changes.capture(binding);return {...retained,rollback:()=>c.changes.discardUnpublished(retained.changeSetId,binding)};
   }});
   assert(receipt.changeSetId,'this exact publication must retain its own frozen change set');
   frozenFiles=await c.changes.list({changeSetId:receipt.changeSetId,expectedBinding:binding});
   return {changeSetId:receipt.changeSetId};
  },{receiptId,explicitFiles:files.map(file=>file.relPath)});
+ await c.store.mutate(()=>c.store.state.jobs.push({...job,target:work.id,type:'work',status:'completed',text:'Synthetic publication without a model',context:{},completedAt:new Date().toISOString()}));
  await c.store.settle(work.id);todo=c.store.state.todos.find(t=>t.workId===work.id&&t.objectId===receipt.objectId&&t.kind==='result');assert(todo);
 }finally{await c.stop();}
 // Reopen an existing review without scheduling first-use inventory alongside it.
@@ -121,6 +126,33 @@ try{
  }
  report.checks.push('Report appendix renders added/modified/deleted paths with change semantics from this exact Work publication archive, not another Work or live project');
  await shot(review,'02-报告guest正文末尾真实成果附录');
+ const reader=initialAppendix.page;
+ for(const theme of ['light','dark']){
+  await call('settings.appearance.save',{theme,palette:'sage',font:'system',size:14});
+  await reader.waitForFunction(t=>getComputedStyle(document.documentElement).colorScheme===t,{},theme);
+  await reader.evaluate(()=>scrollTo(0,0));await reader.screenshot({path:path.join(out,'body-'+theme+'.png')});
+  for(const width of [800,320]){
+   await reader.setViewport({width,height:780});
+   await reader.$eval('[data-nozeli-report-endmatter]',node=>node.scrollIntoView({block:'start'}));
+   const layout=await reader.$$eval('.nozeli-end-files>li',rows=>rows.map(row=>{
+    const rect=selector=>row.querySelector(selector).getBoundingClientRect();
+    const diff=rect('a>span'),file=rect('[data-nozeli-endmatter-action=file]'),name=rect('code');
+    return {path:row.querySelector('code').textContent,added:row.querySelector('ins')?.textContent,deleted:row.querySelector('del')?.textContent,
+     height:row.getBoundingClientRect().height,overflow:row.scrollWidth>row.clientWidth+1||row.getBoundingClientRect().right>innerWidth,
+     separate:diff.width>0&&diff.right<=file.left&&file.right<=innerWidth&&(name.right<=diff.left||name.bottom<=diff.top)};
+   }));
+   for(const row of layout){
+    assert(!row.overflow&&row.separate,JSON.stringify({theme,width,row}));
+    const frozen=frozenFiles.files.find(file=>file.path===row.path);
+    if(frozen.binary){assert(!row.added&&!row.deleted);continue;}
+    assert.equal(row.added,'+'+frozen.added);assert.equal(row.deleted,'−'+frozen.deleted);
+   }
+   if(width===800)assert(layout.filter(row=>row.path.length<30).every(row=>row.height<90),'short file rows should fit five entries in one reading viewport');
+   await reader.screenshot({path:path.join(out,`files-${theme}-${width}.png`)});
+  }
+  await reader.setViewport(null);
+ }
+ report.checks.push('Wide and narrow light/dark report layouts retain full paths, accurate frozen line counts and separate actions');
  await openAppendix('file','candidate.html');doc=await active('document','candidate.html');await doc.waitForSelector('#web-preview-toolbar:not([hidden])');await doc.waitForSelector('#web-preview-pane .isolated-status[data-state="ready"]');let guest=await preview();
  const candidateSource=await doc.evaluate(()=>({projectId:window.__workspaceScope.projectId,...window.__workspaceScope.documentSource}));assert.equal(candidateSource.projectId,fixture.a.id);assert.equal(candidateSource.workId,work.id);assert.equal(candidateSource.objectId,receipt.objectId);
  await guest.waitForFunction(()=>document.body.dataset.source==='FROZEN_CANDIDATE');assert(await guest.evaluate(()=>document.body.innerText.includes('CANDIDATE_NEW_CONTENT')&&!document.body.innerText.includes('PROJECT_ORIGINAL')));await guest.click('#increment');assert.equal(await guest.$eval('#result',n=>n.textContent),'1');assert.equal(await doc.evaluate(()=>window.__workspaceScope.documentSource.type),'review');

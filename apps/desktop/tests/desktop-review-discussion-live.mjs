@@ -142,6 +142,34 @@ async function discussionVisible(selector='[data-review-discussion]'){
  return until(async()=>{const rows=await nativeDiscussionState(),native=rows.find(row=>row.visible&&row.parentVisible&&row.bounds.width>0&&row.bounds.height>0);if(!native)return false;const visible=await discussionPage.$eval(selector,node=>{const r=node.getBoundingClientRect(),style=getComputedStyle(node);return !node.hidden&&r.width>0&&r.height>0&&style.display!=='none'&&style.visibility!=='hidden';}).catch(()=>false);return visible?native:false;},'actual native discussion and control visible: '+selector,6000);
 }
 async function clickDiscussion(selector,{waitHidden=true}={}){await discussionVisible(selector);await discussionPage.click(selector);if(selector==='[data-local-window-hide]'&&waitHidden)await until(async()=>{const rows=await nativeDiscussionState();return rows.length===1&&rows.every(row=>!row.visible);},'native discussion close acknowledged',6000);}
+async function checkDiscussionFold(name){
+ const before=await discussionVisible('[data-review-instruction]');
+ const toggle='[data-local-window-collapse]';
+ await clickDiscussion(toggle);
+ const folded=await until(async()=>{
+  const native=(await nativeDiscussionState()).find(row=>row.visible&&row.id===before.id);
+  if(!native)return null;
+  const css=await discussionPage.$eval('[data-review-discussion]',node=>{
+   const {width,height}=node.getBoundingClientRect(),header=node.querySelector('[data-local-window-header]');
+   const controls=[...header.querySelectorAll('button')].map(button=>{
+    const r=button.getBoundingClientRect();return {name:button.getAttribute('aria-label'),hit:button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))};
+   });
+   return {width,height,innerWidth,innerHeight,controls,caption:header.innerText,bodyHidden:node.querySelector('.local-window-body').hidden};
+  });
+  const matches=axis=>Math.abs(native.contentBounds[axis]-css[axis]*native.zoomFactor)<=1&&Math.abs(native.bounds[axis]-native.contentBounds[axis])<=2;
+  return css.bodyHidden&&css.height===36&&css.width<=288&&Math.abs(css.innerWidth-css.width)<=1&&Math.abs(css.innerHeight-css.height)<=1&&matches('width')&&matches('height')?{native,css}:null;
+ },'compact discussion occupies only its visible native title bar',6000);
+ assert.match(folded.css.caption,/草稿/);assert.deepEqual(folded.css.controls.filter(c=>c.hit).map(c=>c.name),['展开讨论','关闭讨论']);
+ const file=path.join(out,'discussion-folded-'+name+'.png');await discussionPage.screenshot({path:file});report.screenshots.push(file);
+ await clickDiscussion(toggle);
+ const after=await until(async()=>{
+  const native=(await nativeDiscussionState()).find(row=>row.visible&&row.id===before.id);
+  return native&&native.contentBounds.width===before.contentBounds.width&&native.contentBounds.height===before.contentBounds.height?native:null;
+ },'discussion restores original native dimensions',6000);
+ await discussionVisible('[data-review-instruction]');
+ assert(await discussionPage.$eval('[data-review-instruction]',input=>input===window.__retainedReviewInput&&input.value==='UNSENT_APPROVAL_DRAFT'));
+ (report.folded??=[]).push({name,before,folded,after});
+}
 async function dragDiscussion(selector,dx,dy){
  const start=await discussionVisible(selector),origin=start.contentBounds,zoom=start.zoomFactor;
  const head=await discussionPage.$eval(selector,n=>{const r=n.getBoundingClientRect();return {x:r.left+Math.min(35,r.width/2),y:r.top+r.height/2};});
@@ -551,6 +579,7 @@ try{
   for(const row of colors.states){assert(row.textContrast>=4.5,theme+'/'+palette+'/'+row.name+' readable text');assert(row.borderContrast>=3,theme+'/'+palette+'/'+row.name+' distinct outline');}
   assert(colors.inputHeight>=48);(report.themeMatrix??=[]).push({theme,palette,width,...colors});
   await discussionPage.screenshot({path:path.join(out,'discussion-'+theme+'-'+palette+'-'+width+'.png')});
+  if(width===1440)await checkDiscussionFold(theme+'-'+palette);
   await shell.screenshot({path:path.join(out,'sidebar-'+theme+'-'+palette+'-'+width+'.png')});
   await shot('approval-'+theme+'-'+palette+'-'+width);
  }
@@ -569,6 +598,7 @@ try{
  await discussionVisible('[data-review-action="send"]');
  await discussionPage.$eval('[data-review-action="send"]',node=>node.scrollIntoView({block:'nearest'}));
  const zoomGeometry=await until(()=>discussionPage.evaluate(async()=>{const float=document.querySelector('[data-review-discussion]').getBoundingClientRect();if(Math.abs(float.width-innerWidth)>1||Math.abs(float.height-innerHeight)>1||innerWidth<160)return null;document.querySelector('[data-review-action="send"]').scrollIntoView({block:'nearest'});await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));const send=document.querySelector('[data-review-action="send"]').getBoundingClientRect(),input=document.querySelector('[data-review-instruction]').getBoundingClientRect();if(send.left<0||send.right>innerWidth+1||send.bottom>innerHeight+1||input.left<0||input.right>innerWidth+1||input.bottom>innerHeight+1)return null;return {width:innerWidth,height:innerHeight,send:{left:send.left,right:send.right,top:send.top,bottom:send.bottom},input:{left:input.left,right:input.right,top:input.top,bottom:input.bottom},draft:document.querySelector('[data-review-instruction]').value};}),'settled CSS and reachable single-scroll input through native zoom');
+ await checkDiscussionFold('zoom200');
  assert(zoomGeometry.send.left>=0&&zoomGeometry.send.right<=zoomGeometry.width+1&&zoomGeometry.send.bottom<=zoomGeometry.height+1);assert(zoomGeometry.input.left>=0&&zoomGeometry.input.right<=zoomGeometry.width+1&&zoomGeometry.input.bottom<=zoomGeometry.height+1);assert.equal(zoomGeometry.draft,'UNSENT_APPROVAL_DRAFT');report.zoom200=zoomGeometry;await discussionPage.screenshot({path:path.join(out,'discussion-zoom200.png')});await zoomReport(1);await until(async()=>{const native=(await nativeDiscussionState()).find(row=>row.visible&&row.zoomFactor===1);return native;},'normal native discussion zoom');
  check('Actual narrow/short native surfaces retain the movable discussion and reachable input; adoption belongs to the report footer');
  check('Latest report discussion remains in the original thread, and collapsing/reopening retains the Work-scoped unsent draft');

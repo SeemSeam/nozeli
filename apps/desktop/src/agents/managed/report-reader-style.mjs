@@ -27,6 +27,27 @@ export const reportAccentCss = (palette, mode) => {
     :is(th,pre,code,kbd,mark,blockquote,.report-conclusion,.warn,.ok):not(:where(svg,svg *)){background:${panel} !important}
     :is(a,cite,.cite):not(:where(svg,svg *)),:is(a,cite,.cite) :not(:where(svg,svg *)){color:${link} !important}
     a{text-decoration:underline !important}
+    :where(h1,h2,h3,caption){text-wrap:balance}
+    :where(p,li,figcaption){text-wrap:pretty}
+    :where(a){text-underline-offset:.2em;text-decoration-thickness:from-font}
+    .report-lead{max-width:65ch;text-wrap:balance}
+    :where(.report-conclusion){border-radius:0 .55em .55em 0}
+    :where(.report-conclusion)>:first-child{margin-block-start:0}
+    :where(.report-conclusion) :is(h2,h3),.report-number strong{color:${link} !important}
+    :where(td,th){font-variant-numeric:tabular-nums}
+    :is(th,td,h2,figure,blockquote):not(:where(svg,svg *)){border-color:color-mix(in srgb,${ink} 20%,${paper}) !important}
+    tbody tr:hover>td{background:${panel} !important}
+    :is(figcaption,caption,.nozeli-end .nozeli-muted,.nozeli-end small):not(:where(svg,svg *)){color:color-mix(in srgb,${ink} 76%,${paper}) !important}
+    .nozeli-end{--line:color-mix(in srgb,${ink} 16%,${paper}) !important}
+    .nozeli-end-files a{text-decoration:none !important}
+    .nozeli-end-files a .nozeli-end-path{color:${ink} !important;background:transparent !important}
+    .nozeli-end-files a:hover .nozeli-end-path{color:${link} !important}
+    .nozeli-end-files li:hover{background:color-mix(in srgb,${panel} 52%,${paper}) !important}
+    .nozeli-end-files small b,.nozeli-end-files [data-nozeli-endmatter-action=file]{background:${panel} !important;color:${link} !important}
+    .nozeli-end-files [data-nozeli-endmatter-action=file]:hover{background:${link} !important;color:${paper} !important}
+    .nozeli-end-files [data-nozeli-endmatter-action=diff]:hover span{text-decoration:underline !important}
+    .nozeli-end-files [data-nozeli-endmatter-change=added] small b,.nozeli-end-files small ins{color:light-dark(#236744,#95d7ae) !important}
+    .nozeli-end-files [data-nozeli-endmatter-change=removed] small b,.nozeli-end-files small del{color:light-dark(#9e433c,#ffb7ab) !important}
   }`;
 };
 export const REPORT_READER_STYLE = `/* Nozeli host baseline reading style; later author styles may override it. */

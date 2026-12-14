@@ -680,6 +680,13 @@ export class OwnerRuntime {
             if (!saved) return undefined;
             const model = runtime.getModel(saved.provider, saved.modelId);
             if (!model || !runtime.hasConfiguredAuth(saved.provider)) {
+              // The host still applies and verifies the saved Work preference
+              // through the normal model RPC before any prompt is admitted.
+              const selected = config.resumeSelection;
+              if (selected && runtime.hasConfiguredAuth(selected.provider)) {
+                const replacement = runtime.getModel(selected.provider, selected.modelId);
+                if (replacement) return replacement;
+              }
               throw Object.assign(Error('Saved model is no longer available; refresh the source or select a model'), {code:'PI_NO_MODEL'});
             }
             return model;
@@ -943,6 +950,8 @@ export class OwnerRuntime {
     await this.applyProviderConfig({ cwd: this.cwd, model });
 
     this.sessionConfig = {
+      resumeSelection: params.role === 'worker' && params.sessionId && typeof params.resumeSelection === 'string'
+        ? parseModelSelector(params.resumeSelection) : null,
       definitions: [
         ...this.tools.definitionsFor(normalizeHostTools(params.tools ?? [])),
         ...(params.nativeTools === 'none' || Array.isArray(params.nativeTools) && !params.nativeTools.includes('ask') ? [] : this.questions.definitions()),

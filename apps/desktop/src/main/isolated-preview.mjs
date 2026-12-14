@@ -166,24 +166,74 @@ export function previewUrlMember(raw,origin,files){try{const url=new URL(raw);if
 // load — will-navigate intercepts them and routes one explicit event to the
 // owning scope. No decisions live in the guest; frozen object bytes stay intact.
 const endMatterEscape=value=>String(value).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const END_MATTER_STYLE='<style id="nozeli-end-style">.nozeli-end{display:block;margin:2.4em 0 0;padding:1.2em 0;border-top:1px solid light-dark(#c9d3de,#465363);font:14px/1.65 system-ui;color:CanvasText;overflow-wrap:anywhere}.nozeli-end h2{font-size:1.3em}.nozeli-end h3{font-size:1.05em;margin:1.3em 0 .5em}.nozeli-end p{margin:.45em 0}.nozeli-end ul{padding-inline-start:1.4em}.nozeli-end-files li{margin:1em 0}.nozeli-end .nozeli-end-path{display:block;white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;max-width:100%}.nozeli-end-links{display:flex;flex-wrap:wrap;gap:.4em 1.2em}.nozeli-end a{display:inline-block;max-width:100%;white-space:normal;overflow-wrap:anywhere;text-decoration:underline;text-underline-offset:.18em}.nozeli-end small{font:inherit;opacity:.85}@media(max-width:480px){.nozeli-end a{padding:.5em 0;min-height:24px}.nozeli-end ul{padding-inline-start:1.1em}}@media print{.nozeli-end a{color:inherit}}</style>';
+const END_MATTER_STYLE=`<style id="nozeli-end-style">
+.nozeli-end{--line:light-dark(#d5dcd8,#465363);display:block;container-type:inline-size;margin:2.6rem 0 0;padding:1.45rem 0 0;border-top:1px solid var(--line);font:14px/1.55 system-ui,sans-serif;overflow-wrap:anywhere}
+.nozeli-end .nozeli-end-bar{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 14px;margin:0 0 10px}
+.nozeli-end h2,.nozeli-end h3{margin:0;padding:0;border:0;line-height:1.45}
+.nozeli-end h2{font-size:1.55em}.nozeli-end h3{font-size:1.08em}
+.nozeli-end h2+span,.nozeli-end time{font-size:12px;font-variant-numeric:tabular-nums}
+.nozeli-end p{font:inherit;margin:6px 0}.nozeli-end p.nozeli-muted{font-size:13px}
+.nozeli-end ul{list-style:none;margin:0 0 12px;padding:0}
+.nozeli-end a{max-width:100%;overflow-wrap:anywhere;text-underline-offset:.2em}
+.nozeli-end .nozeli-end-files{border:1px solid var(--line);border-radius:12px}
+.nozeli-end-files>li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;padding:9px 14px;margin:0;break-inside:avoid}
+.nozeli-end-files>li+li{border-top:1px solid var(--line)}
+.nozeli-end-files a{font-size:13px;line-height:1.5;font-weight:550;border-radius:7px;min-width:0}
+.nozeli-end-files [data-nozeli-endmatter-action=diff]{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:center}
+.nozeli-end-files .nozeli-end-path{display:block;padding:0;border:0;min-width:0;font:600 14px/1.5 system-ui,sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:isolate}
+.nozeli-end-files small{display:flex;flex-wrap:wrap;align-items:center;gap:3px 9px;font:400 12px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+.nozeli-end-files small b{font-weight:550;padding:1px 6px;border-radius:5px}
+.nozeli-end-files small ins,.nozeli-end-files small del{text-decoration:none;font-weight:550}
+.nozeli-end-files a>span,.nozeli-end-files [data-nozeli-endmatter-action=file]{display:flex;align-items:center;justify-content:center;min-height:34px;padding:0 10px;white-space:nowrap}
+.nozeli-end-files a>span{grid-column:2;grid-row:1/3}
+.nozeli-end .nozeli-end-refs{margin:18px 0 6px}.nozeli-end-refs li{display:flex;gap:12px;margin:5px 0}
+.nozeli-end-refs li>span{font-size:13px;flex:none}
+.nozeli-end .nozeli-end-version{margin:18px 0 0;padding:14px 0 0;border-top:1px solid var(--line);font-size:13px}
+@container (max-width:480px){
+ .nozeli-end-files>li{grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 8px;padding:10px 12px}
+ .nozeli-end-files [data-nozeli-endmatter-action=diff]{display:contents}
+ .nozeli-end-files .nozeli-end-path,.nozeli-end-files small{grid-column:1/-1}
+ .nozeli-end-files a>span{grid-column:1;grid-row:3;border:1px solid var(--line);border-radius:7px}
+ .nozeli-end-files a>span,.nozeli-end-files [data-nozeli-endmatter-action=file]{min-height:42px;padding:0 4px;white-space:normal;text-align:center}
+ .nozeli-end-files a:focus-visible>span{outline:2px solid currentColor;outline-offset:2px}
+}
+</style>`;
+const changeNames={added:'新增',modified:'修改',removed:'删除',renamed:'重命名',copied:'复制','type-changed':'类型变化',unchanged:'未修改',unknown:'修改类型未核实'};
+function fileSummary(file){
+  const parts=['<b>'+changeNames[file.change]+'</b>'];
+  if(file.baselineUnavailable)parts.push('输入基线未冻结，无法比较');
+  else if(file.binary)parts.push('二进制文件，不支持文本比较');
+  else if(file.availability&&file.availability!=='available')parts.push(file.reason==='special-file'?'特殊文件，不支持文本比较':'文本差异不可用');
+  else if(file.change!=='unknown'&&Number.isSafeInteger(file.added)&&file.added>=0&&Number.isSafeInteger(file.deleted)&&file.deleted>=0){
+    parts.push('<ins aria-label="新增 '+file.added+' 行">+'+file.added+'</ins><del aria-label="删除 '+file.deleted+' 行">−'+file.deleted+'</del>');
+  }
+  if(file.oldPath)parts.push('<span>原路径：'+endMatterEscape(file.oldPath)+'</span>');
+  if(file.change==='removed')parts.push('<span>查看成果显示删除前的基线</span>');
+  if(file.draftRevision>0&&file.draftDigest)parts.push('<span>有已保存人工稿</span>');
+  return '<small>'+parts.join(' ')+'</small>';
+}
 function appendReportEndMatter(text,slot){
-  const link=(action,index,label)=>'<a data-nozeli-endmatter-action="'+action+'" href="'+slot.endBase+action+(index===undefined?'':'/'+index)+'">'+label+'</a>';
-  const items=slot.endFiles.map((file,index)=>{
-    const known=slot.endMetadata.files?.find(row=>row.relPath===file.relPath&&row.candidateDigest===file.digest);
-    const change={added:'增加',modified:'修改',removed:'删除',renamed:'重命名',copied:'复制', 'type-changed':'类型变化',unchanged:'未修改',unknown:'修改类型未核实'}[known?.change]||'修改类型未核实';
-    const human=known?.draftRevision>0&&known.draftDigest?' · 有已保存人工稿（不含在冻结交付 Diff 中）':'';
-    const unavailable=(known?.baselineUnavailable?' · 冻结基线不可用':'')+(known?.binary?' · 二进制，不支持文本比较':'')+(known?.availability&&known.availability!=='available'?' · 预览不可用：'+endMatterEscape(known.reason||known.availability):'');
-    const comparison=known?.binary?'版本信息':'查看差异';
-    const name=link('diff',index,'<code class="nozeli-end-path">'+endMatterEscape(file.relPath)+'</code><span>'+comparison+'</span>');
-    return '<li data-nozeli-endmatter-change="'+endMatterEscape(known?.change||'unknown')+'">'+name+'<div><small>'+change+human+unavailable+(known?.change==='removed'?' · 查看成果显示冻结基线':'')+'</small></div><div class="nozeli-end-links">'+link('file',index,'查看成果')+'</div></li>';
+  const metadata=slot.endMetadata,byPath=new Map((metadata.files||[]).map(row=>[row.relPath,row]));
+  const link=(action,index,label,description='')=>'<a data-nozeli-endmatter-action="'+action+'" href="'+slot.endBase+action+(index===undefined?'':'/'+index)+'"'+(description?' aria-label="'+endMatterEscape(description)+'"':'')+'>'+label+'</a>';
+  const items=slot.endFiles.map(({relPath,digest},index)=>{
+    const row=byPath.get(relPath);
+    const known=row&&row.candidateDigest===digest&&Object.hasOwn(changeNames,row.change)?row:{change:'unknown'};
+    const comparison=known.binary?'版本信息':'查看差异';
+    const name='<code class="nozeli-end-path">'+endMatterEscape(relPath)+'</code><span>'+comparison+'</span>';
+    return '<li data-nozeli-endmatter-change="'+known.change+'">'+link('diff',index,name+fileSummary(known))+link('file',index,'查看成果','查看成果：'+relPath)+'</li>';
   }).join('');
-  const references=(slot.manifest?.references||[]).map(ref=>'<li><a href="'+slot.origin+'/__nozeli_report_reference__/'+encodeURIComponent(ref.id)+'">'+endMatterEscape(ref.href||ref.relPath||ref.url||ref.id)+'</a></li>').join('');
-  const metadata=slot.endMetadata;
-  const version=Number.isSafeInteger(metadata.publicationNumber)?'报告 V'+metadata.publicationNumber+(metadata.historical?' · 历史版本':' · 本次打开时为当前版本'):'';
-  const snapshotNote='<p>打开时的冻结清单／人工稿核验快照'+(metadata.generatedAt?'（'+endMatterEscape(metadata.generatedAt)+'）':'')+'；后续版本及人工稿变化不会自动刷新，当前未保存等风险见审核栏。</p>';
-  const warning=snapshotNote+(metadata.metadataState!=='verified'||metadata.metadataError?'<p>文件修改类型或人工稿状态未完全核实'+(metadata.metadataError?'：'+endMatterEscape(metadata.metadataError):'（当前仅有冻结成果清单）')+'。</p>':'');
-  const section='<section class="nozeli-end" data-nozeli-report-endmatter aria-label="成果与依据">'+END_MATTER_STYLE+'<h2>成果与依据</h2><p>应用附录 · 仅服务呈现，不修改报告原件。</p><h3>成果文件（'+slot.endFiles.length+'）</h3>'+warning+(items?'<ul class="nozeli-end-files">'+items+'</ul>':'<p>本报告未提供独立成果文件。</p>')+'<p>冻结交付 Diff：冻结输入 → 本次发布候选，不含人工稿。缺基线不以空文本替代。</p><h3>相关方法</h3><p>未单独提供方法材料；请参阅原报告正文。</p><h3>相关数据</h3><p>未单独提供数据材料；请参阅原报告正文。</p>'+(references?'<h3>报告已有冻结引用（未分类）</h3><ul>'+references+'</ul>':'')+'<p>'+endMatterEscape(version)+'</p><p>'+link('details',undefined,'版本与技术详情')+'</p></section>';
+  const references=(slot.manifest?.references||[]).map(ref=>'<li><span class="nozeli-muted">'+(ref.kind==='external'?'外部链接':'冻结文件')+'</span><a href="'+slot.origin+'/__nozeli_report_reference__/'+encodeURIComponent(ref.id)+'">'+endMatterEscape(ref.href||ref.relPath||ref.url||ref.id)+'</a></li>').join('');
+  const version=Number.isSafeInteger(metadata.publicationNumber)?'报告 V'+metadata.publicationNumber+(metadata.historical?' · 历史版本':' · 打开时为当前版本'):'';
+  const date=new Date(metadata.generatedAt);
+  const time=metadata.generatedAt&&Number.isFinite(date.getTime())?'<time class="nozeli-muted" datetime="'+date.toISOString()+'">打开于 '+date.toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false})+'</time>':'';
+  const warning=metadata.metadataError||items&&metadata.metadataState!=='verified'?'<p>文件变更或人工稿状态未完全核实。</p>':'';
+  const section='<section class="nozeli-end" data-nozeli-report-endmatter aria-label="成果与依据">'+END_MATTER_STYLE+
+    '<div class="nozeli-end-bar"><h2>成果与依据</h2><span class="nozeli-muted">应用附录 · 不改变报告原件</span></div>'+
+    '<div class="nozeli-end-bar"><h3>成果文件（'+slot.endFiles.length+'）</h3>'+time+'</div>'+warning+
+    (items?'<ul class="nozeli-end-files">'+items+'</ul><p class="nozeli-muted">差异范围：冻结输入 → 本次发布候选，不含人工稿。</p><p class="nozeli-muted">清单和人工稿状态不会自动刷新，未保存的改动请看审核栏。</p>':'<p>本报告未提供独立成果文件。</p>')+
+    (references?'<div class="nozeli-end-refs"><h3>正文引用（未分类）</h3><ul>'+references+'</ul></div>':'')+
+    '<p class="nozeli-muted">未单独提供方法材料或数据材料，请参阅正文。</p>'+
+    '<div class="nozeli-end-bar nozeli-end-version"><span>'+version+'</span>'+link('details',undefined,'版本与技术详情')+'</div></section>';
   const at=text.toLowerCase().lastIndexOf('</body>');
   return at<0?text+section:text.slice(0,at)+section+text.slice(at);
 }

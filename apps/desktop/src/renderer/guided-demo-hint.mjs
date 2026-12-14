@@ -17,7 +17,9 @@ function tick(){
   const frozen=model.paused||model.phase!=='reading';
   const remaining=Math.max(0,model.remainingMs-(frozen?0:performance.now()-updatedAt));
   bar.style.transform=`scaleX(${Math.min(1,remaining/model.durationMs)})`;
-  $('hint-phase').textContent=model.paused?(model.phase==='reading'?`已暂停 · 剩余 ${Math.ceil(remaining/1000)} 秒`:'已暂停'):model.phase==='acting'?'正在演示操作':`${Math.ceil(remaining/1000)} 秒后继续`;
+  const seconds=Math.ceil(remaining/1000);
+  $('hint-phase').textContent=model.paused?(model.phase==='reading'?`已暂停 · 剩余 ${seconds} 秒`:'已暂停')
+    :model.phase==='acting'?'正在演示操作':`${seconds} 秒后自动${model.endsDemo?'结束':'继续'}`;
   if(!model.paused&&model.phase==='reading'&&remaining>0)frame=requestAnimationFrame(tick);
 }
 function render(next){
@@ -25,7 +27,7 @@ function render(next){
   cancelAnimationFrame(frame);frame=0;root.hidden=!next?.visible;if(root.hidden)return;
   document.documentElement.dataset.theme=next.theme==='dark'?'dark':'light';document.documentElement.dataset.palette=next.palette||'sage';
   root.dataset.phase=next.phase||'acting';
-  $('hint-chip').textContent=`${String(next.stepIndex+1).padStart(2,'0')} / ${next.stepTotal}`;
+  $('hint-chip').textContent=`${next.stepIndex+1} / ${next.stepTotal}`;
   $('hint-title').textContent=next.title;$('hint-detail').textContent=next.detail;
   $('hint-section').textContent=next.section||'自动教程';
   $('hint-target').textContent=next.targetLabel?`位置 · ${next.targetLabel}`:'';$('hint-target').hidden=!next.targetLabel;

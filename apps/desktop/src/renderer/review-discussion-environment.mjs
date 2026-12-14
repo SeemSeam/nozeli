@@ -13,7 +13,8 @@ export function nativeDiscussionEnvironment({invoke,scope,defaultRect,measureBou
    const native=frame?.nativeGeometry;
    if(!native||native.epoch!==row.epoch)return Promise.reject(Object.assign(Error('窗口矩形缺少同代测量坐标。'),{code:'REVIEW_GEOMETRY_STALE'}));
    const rect={x:native.origin.x+row.rect.x*native.zoomFactor,y:native.origin.y+row.rect.y*native.zoomFactor,width:row.rect.width*native.zoomFactor,height:row.rect.height*native.zoomFactor};
-   const payload={generation:scope.generation,epoch:row.epoch,sequence:row.sequence,rect,visible:row.visible},signature=JSON.stringify([payload.epoch,payload.rect,payload.visible]);
+   const payload={generation:scope.generation,epoch:row.epoch,sequence:row.sequence,rect,visible:row.visible,collapsed:row.collapsed===true};
+   const signature=JSON.stringify([payload.epoch,payload.rect,payload.visible,payload.collapsed]);
    if(pending?.signature===signature)return pending.promise;
    if(!pending&&active?.signature===signature)return active.promise;
    if(signature===last&&!pending&&!active)return Promise.resolve();

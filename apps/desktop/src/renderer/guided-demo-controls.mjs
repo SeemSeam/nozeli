@@ -16,6 +16,7 @@ function render(next){
   document.documentElement.dataset.theme=model.theme==='dark'?'dark':'light';document.documentElement.dataset.palette=model.palette||'sage';
   root.dataset.demoState=model.status;root.dataset.sessionId=model.sessionId;root.dataset.epoch=String(model.epoch);
   $('demo-title').textContent=model.section||model.title;$('demo-progress').textContent=model.progress;
+  $('demo-status').hidden=!model.notice;$('demo-status').textContent=model.notice||'';
   // While the user is holding the slider its value is theirs; state pushes
   // must not snap the thumb back to the still-committing step.
   const seek=$('demo-seek');

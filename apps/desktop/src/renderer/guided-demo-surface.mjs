@@ -5,11 +5,40 @@ export function mountDemoSurface({invoke,subscribe,scope,getCurrent,setTextMode,
   const $=id=>document.getElementById(id),value=async(op,payload)=>unwrapDemo(await invoke(op,payload));
   const indicator=document.createElement('span');indicator.className='guided-demo-target';indicator.hidden=true;indicator.setAttribute('aria-hidden','true');document.body.append(indicator);
   const badge=document.createElement('span');badge.dataset.demoBadge='true';badge.className='guided-demo-content-badge';badge.textContent='演示内容 · 离线';badge.hidden=true;document.body.append(badge);
-  subscribe('demo.changed',event=>{const next=event.session??event;if(next.projectId===scope.projectId){session=next;interrupted=next.status!=='playing';badge.hidden=false;if(interrupted)indicator.hidden=true;}});
-  window.addEventListener('nozeli-project-change',()=>{if(session?.projectId!==scope.projectId){session=null;interrupted=true;badge.hidden=true;indicator.hidden=true;}});
+  // A temporary presentation rule also covers late window mounts. Do not call
+  // hide/collapse: those persist the user's window state and can save drafts.
+  let tagFilter=null,activeTag=null,drawingPreview=null;
+  function clearDrawingPreview(){drawingPreview?.remove();drawingPreview=null;}
+  function selectDemoTag(id){
+    if(!tagFilter||activeTag===id)return;
+    clearDrawingPreview();
+    activeTag=id;
+    const except=id?`:not([data-annotation="${CSS.escape(id)}"])`:'';
+    tagFilter.replaceSync(`.local-window[data-annotation]${except}{display:none!important}`);
+  }
+  function setSession(next){
+    const changed=session?.id!==next?.id||session?.stepIndex!==next?.stepIndex;
+    session=next;interrupted=next?.status!=='playing';badge.hidden=!next;
+    if(interrupted)indicator.hidden=true;
+    if(scope.kind!=='document')return;
+    if(!next||!['playing','paused'].includes(next.status)){
+      clearDrawingPreview();
+      if(tagFilter)document.adoptedStyleSheets=document.adoptedStyleSheets.filter(sheet=>sheet!==tagFilter);
+      tagFilter=null;activeTag=null;return;
+    }
+    if(!tagFilter){tagFilter=new CSSStyleSheet();document.adoptedStyleSheets.push(tagFilter);}
+    if(changed||activeTag===null)selectDemoTag('');
+  }
+  subscribe('demo.changed',event=>{const next=event.session??event;if(next.projectId===scope.projectId)setSession(next);});
+  window.addEventListener('nozeli-project-change',()=>{if(session?.projectId!==scope.projectId)setSession(null);});
+  // While exploring a paused example, the normal numbered markers still work.
+  window.addEventListener('click',event=>{
+    if(!tagFilter||!event.isTrusted||!(event.target instanceof Element))return;
+    const marker=event.target.closest('.note-index')?.closest('.note-anchor[data-annotation]');
+    if(marker)selectDemoTag(marker.dataset.annotation);
+  },true);
   const check=(request,settling=false)=>{const c=getCurrent();if(c.project?.id!==request.projectId||scope.projectId!==request.projectId)throw Object.assign(Error('演示目标项目已变化'),{code:'DEMO_SCOPE_CHANGED'});if(session&&(session.id??session.sessionId)!==request.sessionId||!settling&&(interrupted||session&&session.epoch!==request.epoch))throw Object.assign(Error('演示已暂停或原动作身份失效'),{code:'DEMO_ACTION_CANCELLED'});return c;};
   const wait=async(predicate,request,ms=15000,settling=false)=>{const end=Date.now()+ms;while(Date.now()<end){check(request,settling);const result=predicate();if(result)return result;await new Promise(r=>setTimeout(r,50));}throw Error('真实工作面未在期限内达到预期状态');};
-  const selectDemoTag=annotationId=>window.dispatchEvent(new CustomEvent('nozeli-demo-active-tag',{detail:{annotationId}}));
   async function showDemoTag(annotationId,request){
     selectDemoTag(annotationId);
     const find=()=>[...document.querySelectorAll('.note-anchor[data-annotation]')].find(node=>node.dataset.annotation===annotationId);
@@ -19,6 +48,37 @@ export function mountDemoSurface({invoke,subscribe,scope,getCurrent,setTextMode,
     await wait(()=>{
       const current=find(),controller=current?.localWindow,card=controller?.node,box=card?.getBoundingClientRect(),view=controller?.snapshot();
       return box&&box.width>0&&box.height>0&&!view.hidden&&!view.collapsed&&getComputedStyle(card).visibility!=='hidden';
+    },request,15000,true);
+  }
+  const transcriptFor=id=>document.querySelector(`.local-window[data-annotation="${CSS.escape(id)}"] .tag-transcript`);
+  const presenting=(id,request)=>!interrupted&&session?.epoch===request.epoch&&activeTag===id;
+  async function revealRound({annotationId,requestId},request){
+    const round=`[data-request-id="${CSS.escape(requestId)}"]`;
+    await wait(()=>{
+      if(!presenting(annotationId,request))return true;
+      const transcript=transcriptFor(annotationId);
+      const question=transcript?.querySelector(`.tag-message-user${round}`);
+      const reply=transcript?.querySelector(`.tag-message-assistant${round} .tag-markdown`);
+      if(!question?.getClientRects().length||!reply?.textContent.trim())return false;
+      // The document selection normally keeps a reader's scroll position.
+      // Follow only the demonstrated turn, without moving the document itself.
+      transcript.querySelector('.tag-new-messages:not([hidden])')?.click();
+      transcript.scrollTop+=question.getBoundingClientRect().top-transcript.getBoundingClientRect().top-2;
+      return true;
+    },request,15000,true);
+  }
+  async function previewDrawing(tag,request){
+    const image=new Image();image.alt='带笔迹的选区截图';image.src=tag.material.annotatedImage;
+    await image.decode();
+    await wait(()=>{
+      if(!presenting(tag.id,request))return true;
+      const transcript=transcriptFor(tag.id);
+      if(!transcript?.clientHeight)return false;
+      const caption=document.createElement('figcaption');caption.textContent='演示预览 · 已保存的笔迹';
+      drawingPreview=document.createElement('figure');drawingPreview.className='guided-demo-drawing-preview';
+      drawingPreview.append(image,caption);transcript.append(drawingPreview);
+      if(!image.clientWidth||!image.clientHeight)throw Error('涂鸦预览不可见');
+      return true;
     },request,15000,true);
   }
   async function selectText(request){const c=check(request);if(!c.editor)throw Error('文本编辑器未就绪');setTextMode('edit');const text=c.editor.adapter.getText(),start=text.indexOf('方法');const from=start>=0?start:0,to=Math.min(text.length,from+28);if(from===to)throw Error('示例原文为空');c.editor.adapter.revealRange(from,to);c.editor.adapter.focus();return {relPath:c.file.relPath,kind:'text-selection',anchor:{start:from,end:to,quote:text.slice(from,to)},excerpt:text.slice(from,to),materialText:text};}
@@ -162,10 +222,32 @@ export function mountDemoSurface({invoke,subscribe,scope,getCurrent,setTextMode,
     if(action==='human-edit'){setTextMode('edit');const adapter=c.editor?.adapter;if(!adapter)throw Error('文本编辑器未就绪');const text='\n（我的补充）采样时段已核对，可并入结论。\n';adapter.applyEdit({from:adapter.getText().length,insert:text});adapter.focus();const result=await flush();if(!result.ok)throw Error(result.error?.message||'文本保存未完成');return {saved:true,author:'user'};}
     if(action==='point-note'||action==='selection-explain'||action==='discussion-create'){
       const material=await selectText(request);
-      if(action==='point-note'){const adapter=c.editor.adapter;adapter.setSelection(material.anchor.start);const node=adapter.getEditorElement(),rect=node.getBoundingClientRect();node.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:rect.left+50,clientY:rect.top+40,button:2}));await wait(()=>document.querySelector('.nozeli-context-menu:not([hidden])'),request);const button=[...document.querySelectorAll('.nozeli-context-menu button')].find(b=>b.textContent.includes('备注'));if(!button)throw Error('位置备注菜单不可用');button.click();await wait(()=>!$('note-form').hidden,request);$('note-input').value='演示备注：先记录想法，本地保存不派工。';$('note-form').requestSubmit();await wait(()=>$('note-form').hidden,request);return {saved:true};}
+      if(action==='point-note'){
+        const adapter=c.editor.adapter;adapter.setSelection(material.anchor.start);
+        const node=adapter.getEditorElement(),rect=node.getBoundingClientRect();
+        node.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:rect.left+50,clientY:rect.top+40,button:2}));
+        await wait(()=>document.querySelector('.nozeli-context-menu:not([hidden])'),request);
+        const button=[...document.querySelectorAll('.nozeli-context-menu button')].find(b=>b.textContent.includes('备注'));
+        if(!button)throw Error('位置备注菜单不可用');
+        button.click();await wait(()=>!$('note-form').hidden,request);
+        const before=new Set(c.annotations.map(note=>note.id)),text='演示备注：先记录想法，本地保存不派工。';
+        $('note-input').value=text;$('note-form').requestSubmit();
+        const saved=await wait(()=>getCurrent().annotations.find(note=>!before.has(note.id)&&note.kind==='text-point'&&note.note===text),request,15000,true);
+        selectDemoTag(saved.id);
+        await wait(()=>document.querySelector(`.local-window[data-annotation="${CSS.escape(saved.id)}"] .note-projection`)?.getClientRects().length,request,15000,true);
+        return {saved:true};
+      }
       const tag=await saveTag(material,request);if(action==='selection-explain'){const sent=await sendTag(tag,'请解释这处选区。',request);if(!sent)throw Error('选区解释未接收');await wait(()=>tag.status==='completed'||interrupted,request,15000,true);}return {annotationId:tag.id};
     }
-    if(['discussion-send','discussion-followup','drawing-send'].includes(action)){lastTag=c.tags?.find(tag=>tag.id===lastTag?.id)??c.tags?.filter(tag=>action!=='drawing-send'||tag.drawing).at(-1);if(!lastTag)throw Error('原讨论标签未就绪，请回到建立标签步骤');const sent=await sendTag(lastTag,action==='discussion-followup'?'为什么仍要检查样本量？':'请结合这处材料说明两种方法的差异。',request);if(!sent)throw Error('讨论未被演示源接收');await wait(()=>lastTag.status==='completed'||interrupted,request,15000,true);if(action==='discussion-followup'&&!interrupted&&session.epoch===request.epoch){const card=[...document.querySelectorAll('[data-annotation]')].find(n=>n.dataset.annotation===lastTag.id);const toggle=card?.querySelector('[aria-expanded]');if(!toggle)throw Error('讨论折叠控件不可用');toggle.click();toggle.click();}return {annotationId:lastTag.id,requestId:lastTag.requestId};
+    if(['discussion-send','discussion-followup','drawing-send'].includes(action)){
+      lastTag=c.tags?.find(tag=>tag.id===lastTag?.id)??c.tags?.filter(tag=>action!=='drawing-send'||tag.drawing).at(-1);
+      if(!lastTag)throw Error('原讨论标签未就绪，请回到建立标签步骤');
+      const question=action==='discussion-followup'?'为什么仍要检查样本量？':'请结合这处材料说明两种方法的差异。';
+      const sent=await sendTag(lastTag,question,request);
+      if(!sent)throw Error('讨论未被演示源接收');
+      const requestId=lastTag.requestId;
+      await wait(()=>lastTag.status==='completed'||interrupted,request,15000,true);
+      return {annotationId:lastTag.id,requestId};
     }
     // All reply state comes from the canonical fixture timeline, not tutorial text.
     if(action==='pdf-page'){if(!c.pdf)throw Error('PDF 驱动未就绪');await c.pdf.go(2);await c.pdf.zoom(1.1);return {page:c.pdf.current()};}
@@ -185,7 +267,12 @@ export function mountDemoSurface({invoke,subscribe,scope,getCurrent,setTextMode,
     if(action==='image-note'||action==='drawing'){
       if(!c.pdf||!$('image-host').selectRegion)throw Error('图片驱动未就绪');$('image-host').selectRegion([.15,.2,.5,.45]);
       if(action==='image-note'){beginNote({anchored:true});$('note-input').value='演示图片备注：比较两组误差。';$('note-form').requestSubmit();await wait(()=>$('note-form').hidden,request,15000,true);return {saved:true};}
-      await startDrawing();await wait(()=>regionDrawing.active(),request);const drawing=$('region-drawing').semantic;drawing.stroke([[.2,.3],[.45,.5],[.7,.7]]);const snapshot=regionDrawing.snapshot();await drawing.save();await wait(()=>!regionDrawing.active(),request,15000,true);return {strokes:snapshot.drawing.strokes.length};
+      const before=new Set(c.tags.map(tag=>tag.id));
+      await startDrawing();await wait(()=>regionDrawing.active(),request);const drawing=$('region-drawing').semantic;drawing.stroke([[.2,.3],[.45,.5],[.7,.7]]);const snapshot=regionDrawing.snapshot();await drawing.save();await wait(()=>!regionDrawing.active(),request,15000,true);
+      const drawn=await wait(()=>getCurrent().tags.find(tag=>!before.has(tag.id)&&tag.drawing&&tag.relPath===request.relPath),request,15000,true);
+      selectDemoTag(drawn.id);
+      await previewDrawing(drawn,request);
+      return {strokes:snapshot.drawing.strokes.length};
     }
     if(action==='ppt-note'){const frame=$('ppt-frame');if(!frame)throw Error('PPT 驱动未就绪');const canvas=frame.contentDocument.querySelector('.slide-canvas,.canvas');if(!canvas)throw Error('PPT 画布尚未就绪');const r=canvas.getBoundingClientRect();canvas.dispatchEvent(new frame.contentWindow.MouseEvent('contextmenu',{bubbles:true,button:2,clientX:r.left+r.width*.4,clientY:r.top+r.height*.4}));const button=await wait(()=>frame.contentDocument.querySelector('[data-command="note-here"]'),request);button.click();await wait(()=>!$('note-form').hidden,request);$('note-input').value='演示幻灯片位置备注';$('note-form').requestSubmit();await wait(()=>$('note-form').hidden,request);return {saved:true};}
     if(action==='word-edit'){const frame=document.querySelector('#word-host iframe'),editor=frame?.contentWindow.nozeliWordEditor?.activeEditor;if(!editor)throw Error('Word 编辑入口未就绪');const text=' 演示修订：继续核查样本。',position=Math.max(1,editor.state.doc.content.size-1);editor.commands.setTextSelection(position);editor.view.focus();editor.view.dispatch(editor.state.tr.insertText(text,position));await wait(()=>c.office.getText().includes(text),request,15000,true);const result=await flush();if(!result.ok)throw Error(result.error?.message||'Word 保存未完成');return {saved:true,text:c.office.getText()};}
@@ -231,10 +318,33 @@ export function mountDemoSurface({invoke,subscribe,scope,getCurrent,setTextMode,
     if(['split','detach','dock'].includes(action))return runDemoLayout(workspaceGroups(),request.projectId,action);
     throw Error('语义动作必须由宿主演示源处理：'+action);
   }
-  subscribe('workspace.control',request=>{if(request.type!=='demo-action'||request.projectId!==scope.projectId||request.viewId!==scope.viewId)return;void (async()=>{const state=await value('demo.state',{projectId:request.projectId});if(!state.demo)throw Error('不是登记的演示项目');session=state.session;interrupted=session.status!=='playing';const result=await execute(request);if(result?.annotationId)await showDemoTag(result.annotationId,request);return result;})().then(result=>invoke('demo.result',{projectId:request.projectId,sessionId:request.sessionId,epoch:request.epoch,requestId:request.requestId,ok:true,value:result}),error=>invoke('demo.result',{projectId:request.projectId,sessionId:request.sessionId,epoch:request.epoch,requestId:request.requestId,ok:false,error:{code:error.code,message:error.message}}));});
-  const interrupt=event=>{if(!event.isTrusted||event.type==='pointermove'&&!event.movementX&&!event.movementY||!session||session.status!=='playing')return;if(event.type!=='pointermove')interrupted=true;void invoke('demo.interrupt',{...demoIdentity(session),reason:event.type}).then(result=>{if(result.ok&&result.value?.session){session=result.value.session;interrupted=session.status!=='playing';}});};
-  for(const name of ['pointerdown','pointermove','keydown','beforeinput','wheel'])window.addEventListener(name,interrupt,true);
+  subscribe('workspace.control',request=>{
+    if(request.type!=='demo-action'||request.projectId!==scope.projectId||request.viewId!==scope.viewId)return;
+    const receipt={projectId:request.projectId,sessionId:request.sessionId,epoch:request.epoch,requestId:request.requestId};
+    void (async()=>{
+      const state=await value('demo.state',{projectId:request.projectId});
+      if(!state.demo)throw Error('不是登记的演示项目');
+      setSession(state.session);
+      const result=await execute(request);
+      if(result?.annotationId)await showDemoTag(result.annotationId,request);
+      if(result?.requestId&&['discussion-send','discussion-followup'].includes(request.args?.semantic))await revealRound(result,request);
+      return result;
+    })().then(result=>invoke('demo.result',{...receipt,ok:true,value:result}),error=>invoke('demo.result',{...receipt,ok:false,error:{code:error.code,message:error.message}}));
+  });
+  // The shell owns its own interrupt listener. In a content view a press
+  // already interrupts before any drag; hovering is not user takeover.
+  const inputs=['pointerdown','keydown','beforeinput','wheel'];
+  const interrupt=event=>{
+    if(!event.isTrusted||interrupted||session?.status!=='playing')return;
+    interrupted=true;
+    const owner=session;
+    void invoke('demo.interrupt',{...demoIdentity(owner),reason:event.type}).then(result=>{
+      if(!result.ok||!result.value?.session||session!==owner)return;
+      session=result.value.session;interrupted=session.status!=='playing';
+    });
+  };
+  if(scope.role!=='shell')for(const name of inputs)window.addEventListener(name,interrupt,true);
   // Same-origin Office drivers have their own input documents; attach when loaded.
-  const frames=new WeakSet();const wire=()=>{for(const frame of document.querySelectorAll('iframe')){const doc=frame.contentDocument;if(!doc||frames.has(doc))continue;frames.add(doc);for(const name of ['pointerdown','pointermove','keydown','beforeinput','wheel'])doc.addEventListener(name,interrupt,true);}};new MutationObserver(wire).observe(document.body,{childList:true,subtree:true});document.addEventListener('load',wire,true);wire();
-  if(scope.projectId)void value('demo.state',{projectId:scope.projectId}).then(state=>{if(state.demo){session=state.session;interrupted=session.status!=='playing';badge.hidden=false;}}).catch(()=>{});
+  const frames=new WeakSet();const wire=()=>{for(const frame of document.querySelectorAll('iframe')){const doc=frame.contentDocument;if(!doc||frames.has(doc))continue;frames.add(doc);for(const name of inputs)doc.addEventListener(name,interrupt,true);}};new MutationObserver(wire).observe(document.body,{childList:true,subtree:true});document.addEventListener('load',wire,true);wire();
+  if(scope.projectId)void value('demo.state',{projectId:scope.projectId}).then(state=>{if(state.demo&&!session)setSession(state.session);}).catch(()=>{});
 }

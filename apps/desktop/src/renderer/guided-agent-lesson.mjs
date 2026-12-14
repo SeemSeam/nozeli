@@ -2,8 +2,8 @@
 //
 // API (wired by app.mjs): mountGuidedAgentLesson() -> {open(opener)}
 //   Appends the singleton <dialog id="guided-agent-lesson"> to document.body.
-//   open(opener) shows it as a modal; on close, focus returns to the opener
-//   launcher. Repeated mounts return the same singleton.
+//   The library opens an automatic walkthrough with a separate practice
+//   action. Settings opens the combined exercise. Closing restores focus.
 //
 // Black-box contract (stable selectors for tests):
 //   [data-agent-lesson-action="admin-send" | "migration" | "use-send" | "close" | "restart"]
@@ -15,38 +15,40 @@
 //   checkboxes [data-import-source] / [data-import-analysis-candidate] /
 //   [data-import-candidate] / [data-import-role].
 //
-// Stages: (1) assistant-vs-project conversation + explicit send, gated by the
-// first admin-send; (2) migration via mountStoreImports, gated by the
-// "migration" button; (3) first use, gated by a project-enabled role.
+// The standalone migration opens directly on Discover. In the combined
+// lesson the management reply unlocks the transition to that same panel.
 // Everything runs on an in-memory store: no IPC, no profile access, no models.
 import './guided-agent-lesson.css';
+import {bindComposerKeys,composerShortcutHint} from './conversation-composer-keys.mjs';
 import {mountStoreImports} from './store-imports.mjs';
+import {mountLessonPlayback} from './guided-agent-playback.mjs';
 
 const roleNames={frontdesk:'前台',orchestrator:'主控',worker:'Worker'};
 const lessonProjectId='guided-agent-lesson-project';
-const offlineBannerText='离线选修教学：全部回复与结果均为本地固定样例；不连接模型、不调用真实 IPC、不读取本机真实目录、账号或配置，不安装任何文件。';
-const adminReply='（离线固定回复）已收到。这是管理助手会话：只使用独立全局上下文，可查看已登记项目、脱敏配置，并准备需要你明确确认的默认模型变更；不读取当前项目材料，也不会未经确认修改配置。阅读、批注与项目内派工请使用项目对话——两边材料与权限彼此独立，只有显式发送才会交接内容。';
-const useReply=label=>'（离线样例输出）已按你明确选择的已启用技能「'+label+'」处理上条消息：\n1. 一句话概括：这是一次完整的首次使用闭环。\n2. 明确选择 → 明确发送 → 一次性输出，全部由本地固定文本完成。\n3. 真实产品中此处是技能实际结果；本教学未连接模型，也未执行任何配套程序。';
+const skillRoles={frontdesk:'前台',orchestrator:'后台任务 · 主控',worker:'原 Worker'};
+const configPrompt='请查看当前 Nozeli 的全局配置和模型状态，说明已配置内容与需要我处理的事项；只读，不修改。';
+const adminReply='示例配置：全局助手和前台已指定默认模型，主控沿用原生默认模型。可在「默认模型」中核对。变更提案需要你确认后才会保存。';
+const useReply='试验组平均用时比对照组短 2 分钟（示例材料：8 分钟与 10 分钟）。材料未说明样本量，无法判断差异是否显著。';
 
 // Fixed in-memory catalog behind the injected store invoke. The compatible
 // skill lives in the first source; the second source only yields a blocked
 // candidate, so selection itself is part of the exercise.
 function createLessonStore(){
   const catalog={
-    'lesson-drafts':[{id:'lesson-candidate-reading',name:'示例文献速读',sourceId:'lesson-drafts',compatibility:'compatible',bytes:1420,resources:[{kind:'file',count:3},{kind:'directory',count:1}],skillId:'lesson-skill-reading',version:'1.0.0',digest:'lesson-offline-reading',description:'离线教学示例：文本阅读与摘要指导。',analysis:'离线固定分析：仅包含文本指导；适配范围为阅读与摘要，配套资源只做结构统计，不会安装或执行。',preview:'# 示例文献速读（离线正文）\n\n1. 先用一句话概括材料。\n2. 列出至多三个关键点，并标注依据位置。\n3. 不确定的内容明确标注，不编造。\n\n（离线教学固定文本；安装的正是这份文本。）'}],
+    'lesson-drafts':[{id:'lesson-candidate-reading',name:'示例文献速读',sourceId:'lesson-drafts',compatibility:'compatible',resources:[{kind:'file',count:3},{kind:'directory',count:1}],skillId:'lesson-skill-reading',version:'1.0.0',digest:'lesson-offline-reading',description:'概括材料并标注依据',analysis:'模拟分析：仅含文本指导',preview:'# 示例文献速读\n\n1. 先用一句话概括材料。\n2. 列出至多三个关键点，并标注依据位置。\n3. 不确定的内容明确标注，不编造。'}],
     'lesson-archive':[{id:'lesson-candidate-legacy',name:'示例旧脚本包',sourceId:'lesson-archive',compatibility:'blocked',reason:'缺少 SKILL.md，宿主验证不通过',resources:[{kind:'file',count:7}]}]
   };
   const scans=new Map(),proposals=new Map(),entries=new Map();
   let scanSeq=0,proposalSeq=0;
   const snapshot=()=>[...entries.values()].map(entry=>({...entry,roles:entry.roles.map(role=>({...role}))}));
   function handle(channel,params={}){
-    if(channel==='store.imports.sources')return ['lesson-drafts','lesson-archive'].map(id=>({id,name:id==='lesson-drafts'?'教学示例来源 A（内存数据）':'教学示例来源 B（内存数据）',status:id==='lesson-drafts'?'installed':'unverified'}));
+    if(channel==='store.imports.sources')return [{id:'lesson-drafts',name:'示例来源 A · 文献速读',status:'skills-only'},{id:'lesson-archive',name:'示例来源 B · 旧脚本包',status:'unverified'}];
     if(channel==='store.imports.scan'){
       const ids=params.sourceIds;
       if(!Array.isArray(ids)||!ids.length)throw Error('请先勾选至少一个来源。');
       const candidates=[];
       for(const id of ids)for(const row of catalog[id]??[])candidates.push({
-        id:row.id,name:row.name,sourceId:row.sourceId,compatibility:row.compatibility,bytes:row.bytes,reason:row.reason,resources:row.resources,
+        id:row.id,name:row.name,sourceId:row.sourceId,compatibility:row.compatibility,reason:row.reason,resources:row.resources,
         ...(row.compatibility==='blocked'?{}:{originalPreview:row.preview})
       });
       const scanId='lesson-scan-'+ ++scanSeq;
@@ -104,56 +106,60 @@ export function mountGuidedAgentLesson(){
   const el=(tag,text,attrs={})=>{const node=document.createElement(tag);if(text!=null)node.textContent=text;for(const [key,value] of Object.entries(attrs))node.setAttribute(key,value);return node;};
   const dialog=el('dialog',null,{id:'guided-agent-lesson','aria-labelledby':'guided-agent-lesson-title'});
   const heading=el('header',null,{class:'lesson-heading'});
-  heading.append(el('h2','管理助手与技能移植 · 选修教学',{id:'guided-agent-lesson-title'}));
-  const close=el('button','关闭',{type:'button','data-agent-lesson-action':'close','aria-label':'关闭选修教学'});
+  const title=el('h2',null,{id:'guided-agent-lesson-title'});
+  heading.append(title);
+  const close=el('button','返回设置',{type:'button','data-agent-lesson-action':'close'});
   heading.append(close);
-  dialog.append(heading,el('p',offlineBannerText,{class:'lesson-offline',role:'note','data-agent-lesson-offline':''}));
+  const offline=el('p',null,{class:'lesson-offline',role:'note','data-agent-lesson-offline':''});
+  dialog.append(heading,offline);
 
-  // Stage 1: management assistant conversation (global context, explicit send).
-  const stage1=el('section',null,{class:'lesson-stage','aria-label':'第一步：管理助手对话'});
-  stage1.append(el('h3','第一步 · 管理助手对话（全局上下文）'));
-  stage1.append(el('p','管理助手使用独立全局上下文：查看已登记项目、脱敏配置，准备需你确认的变更；它不读取当前项目材料。项目对话才读取项目材料并承接派工。请在下方输入（可随时修改），并明确点击发送——没有显式发送就不会交接任何内容。Enter 换行，Ctrl/Cmd+Enter 也可发送。',{class:'lesson-hint'}));
-  const adminPlaceholder='尚未发送。先输入一条管理请求，例如「请查看当前已登记的项目，并说明哪些配置需要我确认」。';
-  const adminTranscript=el('div',null,{class:'lesson-transcript',role:'log','aria-live':'polite','aria-label':'管理助手练习对话记录'});
-  adminTranscript.append(el('p',adminPlaceholder,{class:'lesson-event lesson-placeholder'}));
-  const adminInput=el('textarea',null,{class:'lesson-input','data-agent-lesson-input':'admin',rows:'3','aria-label':'管理助手练习输入',placeholder:'例如：请查看当前已登记的项目，并说明哪些配置需要我确认。'});
-  const adminSend=el('button','发送给管理助手',{type:'button','data-agent-lesson-action':'admin-send'});
-  const adminStatus=el('p','',{class:'lesson-status',role:'status'});
+  // Like the global assistant's quick action, 查看配置 writes an editable
+  // draft. The practice never opens settings or reads the real configuration.
+  const stage1=el('section',null,{class:'lesson-stage','aria-labelledby':'lesson-admin-title'});
+  const adminTitle=el('h3','nozeli 全局助手',{id:'lesson-admin-title'});
+  const adminHint=el('p','管理助手使用独立会话，不读取当前项目材料。',{class:'lesson-hint'});
+  const adminTranscript=el('div',null,{class:'lesson-transcript',role:'log','aria-live':'polite','aria-label':'全局助手练习记录'});
   const adminComposer=el('div',null,{class:'lesson-composer'});
-  adminComposer.append(adminInput,adminSend);
-  stage1.append(adminTranscript,adminComposer,adminStatus);
+  const quick=el('div',null,{class:'lesson-row'});
+  const config=el('button','查看配置',{type:'button','data-agent-lesson-action':'config'});
+  quick.append(config,el('span','填入示例草稿，也可以自己写。',{class:'lesson-hint'}));
+  const adminInput=el('textarea',null,{class:'lesson-input','data-agent-lesson-input':'admin',rows:'2','aria-label':'全局助手草稿',placeholder:'例如：请查看全局配置和模型状态。'});
+  const adminSend=el('button','发送给全局助手',{type:'button','data-agent-lesson-action':'admin-send'});
+  const adminActions=el('div',null,{class:'lesson-row'});
+  adminActions.append(el('span',composerShortcutHint(false),{class:'lesson-hint'}),adminSend);
+  adminComposer.append(quick,adminInput,adminActions);
+  const migration=el('button','继续练习技能移植',{type:'button','data-agent-lesson-action':'migration'});
+  stage1.append(adminTitle,adminHint,adminTranscript,adminComposer,migration);
 
   // Stage 2: skill migration through the real store-imports UI.
-  const stage2=el('section',null,{class:'lesson-stage',hidden:'','aria-label':'第二步：技能移植'});
-  stage2.append(el('h3','第二步 · 技能移植：来源 → 扫描 → 明确分析 → 授权 → 安装 → 启用'));
-  stage2.append(el('p','下面使用真实的资源商店导入界面，数据全部来自内存固定样例。注意两个边界：只有点击「发送所选技能给模型分析」才会分析，且只发送勾选技能的 SKILL.md 正文；「安装」与「为当前项目启用」是两个独立决定——先只安装，安装完成后面板会切到「已导入的本地技能」，再为示例项目启用你授权的角色。',{class:'lesson-hint'}));
-  const migration=el('button','开始技能移植练习',{type:'button','data-agent-lesson-action':'migration'});
-  const storeSearch=el('input',null,{type:'search',hidden:'','aria-hidden':'true',tabindex:'-1'});
-  const storeHost=el('div',null,{class:'store-import-panel'});
-  const migrationStatus=el('p','',{class:'lesson-status',role:'status'});
-  stage2.append(migration,storeSearch,storeHost,migrationStatus);
+  const stage2=el('section',null,{class:'lesson-stage','aria-labelledby':'lesson-migration-title'});
+  const migrationTitle=el('h3',null,{id:'lesson-migration-title'});
+  const migrationStatus=el('p',null,{class:'lesson-hint',role:'status'});
+  const storeHost=el('div',null,{class:'store-import-panel',hidden:''});
+  stage2.append(migrationTitle,migrationStatus,storeHost);
 
   // Stage 3: first use of an enabled skill in a project conversation.
-  const stage3=el('section',null,{class:'lesson-stage',hidden:'','aria-label':'第三步：首次使用已启用技能'});
-  stage3.append(el('h3','第三步 · 项目对话中首次使用已启用技能'));
-  stage3.append(el('p','回到项目对话一侧：先在下拉框中明确选择刚才启用的技能，再输入内容并只发送一次。发送会得到固定的离线样例输出，用于确认首次使用闭环；真实使用时这里会是该技能的实际结果。',{class:'lesson-hint'}));
-  const skillSelect=el('select',null,{class:'lesson-select','data-agent-lesson-skill':'','aria-label':'选择已启用的技能'});
-  const usePlaceholderOption=el('option','选择要使用的已启用技能…',{value:''});
-  skillSelect.append(usePlaceholderOption);
-  const useInput=el('textarea',null,{class:'lesson-input','data-agent-lesson-input':'use',rows:'3','aria-label':'首次使用练习输入',placeholder:'例如：请用该技能概括当前材料。'});
-  const useSend=el('button','发送一次',{type:'button','data-agent-lesson-action':'use-send'});
-  const usePlaceholder='尚未发送。先选择技能，再输入并明确发送一次。';
-  const useTranscript=el('div',null,{class:'lesson-transcript',role:'log','aria-live':'polite','aria-label':'技能首次使用对话记录'});
-  useTranscript.append(el('p',usePlaceholder,{class:'lesson-event lesson-placeholder'}));
-  const useStatus=el('p','',{class:'lesson-status',role:'status'});
+  const stage3=el('section',null,{class:'lesson-stage','aria-labelledby':'lesson-use-title'});
+  const useTitle=el('h3','试用技能',{id:'lesson-use-title'});
+  const material=el('p','示例材料：试验组平均用时 8 分钟，对照组 10 分钟。',{class:'lesson-material'});
   const useComposer=el('div',null,{class:'lesson-composer'});
-  useComposer.append(skillSelect,useInput,useSend);
-  stage3.append(useComposer,useTranscript,useStatus);
+  const skillLabel=el('label','本次发送使用的技能',{for:'lesson-use-skill'});
+  const skillSelect=el('select',null,{id:'lesson-use-skill',class:'lesson-select','data-agent-lesson-skill':'','aria-describedby':'lesson-use-hint'});
+  const usePlaceholderOption=el('option','不使用',{value:''});
+  const useHint=el('p',null,{id:'lesson-use-hint',class:'lesson-hint',role:'status'});
+  const useInput=el('textarea',null,{class:'lesson-input','data-agent-lesson-input':'use',rows:'2','aria-label':'试用技能草稿','aria-describedby':'lesson-use-shortcut',placeholder:'例如：请用一句话概括示例材料。'});
+  const useSend=el('button',null,{type:'button','data-agent-lesson-action':'use-send'});
+  const useActions=el('div',null,{class:'lesson-row'});
+  const useShortcut=el('span',null,{id:'lesson-use-shortcut',class:'lesson-hint'});
+  useActions.append(useShortcut,useSend);
+  useComposer.append(skillLabel,skillSelect,useHint,useInput,useActions);
+  const useTranscript=el('div',null,{class:'lesson-transcript',role:'log','aria-live':'polite','aria-label':'技能试用记录'});
+  stage3.append(useTitle,material,useComposer,useTranscript);
 
   const footer=el('footer',null,{class:'lesson-footer'});
-  const restart=el('button','重新开始教学',{type:'button','data-agent-lesson-action':'restart'});
+  const restart=el('button','重新开始',{type:'button','data-agent-lesson-action':'restart'});
   const progress=el('p','',{class:'lesson-progress',role:'status'});
-  footer.append(restart,progress);
+  footer.append(progress,restart);
   const body=el('div',null,{class:'lesson-body'});
   body.append(stage1,stage2,stage3);
   dialog.append(body,footer);
@@ -161,98 +167,207 @@ export function mountGuidedAgentLesson(){
 
   const store=createLessonStore();
   let projectScope=false,adminDone=false,migrationStarted=false,useDone=false,openerElement=null;
-  const later=fn=>{setTimeout(fn,0);};
-  function appendEvent(container,text){container.querySelector('.lesson-placeholder')?.remove();container.append(el('p',text,{class:'lesson-event'}));container.scrollTop=container.scrollHeight;}
-  function appendMessage(container,speaker,text){container.querySelector('.lesson-placeholder')?.remove();const article=el('article',null,{class:'lesson-message'});article.append(el('strong',speaker),el('div',text,{class:'lesson-message-body'}));container.append(article);container.scrollTop=container.scrollHeight;}
-  // mountStoreImports drives the real import/library flow; every invoke stays
-  // in memory. Install never auto-enables: right after a successful install
-  // the lesson flips to a lesson-scoped project and shows the library view,
-  // where enablement is a separate explicit click.
+  let mode;
+  const playback=mountLessonPlayback({dialog,body,el,reset,practice:()=>{
+    footer.hidden=false;
+    title.textContent=lessonName()+' · 离线练习';
+    reset();focusStep();
+  }});
+  const lessonName=()=>mode==='admin'?'管理助手':mode==='migration'?'技能移植':'管理助手与技能移植';
+  function appendMessage(container,speaker,text){
+    const article=el('article',null,{class:'lesson-message'});
+    article.append(el('strong',speaker),el('div',text,{class:'lesson-message-body'}));
+    container.append(article);
+    container.scrollTop=container.scrollHeight;
+  }
+
+  // No real assistant handoff, subscription, search field or project. Use
+  // project scope only in the library, so a grant can never imply enablement.
   const imports=mountStoreImports(storeHost,{
-    invoke:async (channel,params)=>{
-      const result=await store.invoke(channel,params);
-      if(result.ok&&channel==='store.imports.install')later(()=>{projectScope=true;imports.setMode('library');render();});
-      else if(result.ok&&(channel==='store.imports.enable'||channel==='store.imports.disable'))later(render);
-      return result;
-    },
+    invoke:store.invoke,
     getProjectId:()=>projectScope?lessonProjectId:null,
-    search:storeSearch,
-    openAnalysis:async ()=>{
-      appendEvent(adminTranscript,'正在分析所选技能（离线固定流程；真实产品中此进度显示在管理助手对话窗口）。');
-      return message=>{appendEvent(adminTranscript,message||'分析结束。');};
-    }
+    search:el('input')
   });
-  function enabledRoles(){const rows=[];for(const entry of store.snapshot())for(const role of entry.roles)if(role.enabled)rows.push({value:entry.id+'::'+role.id,label:entry.name+' · '+role.name});return rows;}
-  function render(){
-    const enabled=enabledRoles();
-    stage2.hidden=!adminDone;
-    migration.hidden=migrationStarted;
-    stage3.hidden=!enabled.length;
+  const inStore=selector=>storeHost.querySelector(selector);
+  const storeAction=key=>inStore(`[data-import-action="${key}"]`);
+  function setSkills(entries){
     const previous=skillSelect.value;
     skillSelect.replaceChildren(usePlaceholderOption);
-    for(const row of enabled)skillSelect.append(el('option',row.label,{value:row.value}));
-    skillSelect.value=[...skillSelect.options].some(option=>option.value===previous)?previous:'';
-    adminSend.disabled=adminDone||!adminInput.value.trim();
-    skillSelect.disabled=useDone;
-    useInput.readOnly=useDone;
-    useSend.disabled=useDone||!skillSelect.value||!useInput.value.trim();
-    adminStatus.textContent=adminDone?'第一步完成：内容只在明确发送后交接。':'';
-    const installed=store.snapshot().length>0;
-    migrationStatus.textContent=!migrationStarted?'':!installed?'按面板步骤练习：选择来源 → 扫描 → 勾选技能并明确分析 → 核对文本与角色授权 → 安装。':!enabled.length?'已安装（未启用）。请在「已导入的本地技能」列表中点击「在本项目启用」。':'第二步完成：安装与项目启用是两个独立决定。';
-    useStatus.textContent=useDone?'教学完成：明确选择 → 明确发送 → 固定离线样例输出。':'';
-    progress.textContent='进度：管理对话'+(adminDone?'已完成':'未完成')+' · 技能移植'+(!migrationStarted?'未开始':!installed?'进行中':enabled.length?'已完成':'进行中')+' · 首次使用'+(useDone?'已完成':'未完成');
+    for(const entry of entries)for(const role of entry.roles)if(role.enabled){
+      const option=el('option',`${skillRoles[role.id]}技能 · ${entry.name} · ${entry.version}`,{value:entry.id+'::'+role.id,'data-role':role.id});
+      skillSelect.append(option);
+    }
+    skillSelect.value=previous;
+    if(skillSelect.selectedIndex<0)skillSelect.value='';
   }
-  const submitWith=control=>event=>{if((event.ctrlKey||event.metaKey)&&event.key==='Enter'&&!event.isComposing){event.preventDefault();if(!control.disabled)control.click();}};
-  adminInput.addEventListener('input',render);
-  adminInput.addEventListener('keydown',submitWith(adminSend));
+  // The shared panel replaces its direct children on each transition. Wait
+  // for its settled fieldset before moving focus or switching to 已安装.
+  // Only annotate this lesson's copy; never change the public store.
+  new MutationObserver(()=>{
+    const panel=inStore('.store-imports');
+    if(!panel)return;
+    const notice=inStore(':scope > [role="status"]');
+    if(notice)notice.hidden=true;
+    if(panel.disabled)return;
+    if(!projectScope)panel.querySelector(':scope > legend').textContent='模拟从本机导入技能';
+    const entries=store.snapshot();
+    if(entries.length&&!projectScope){
+      projectScope=true;
+      imports.setMode('library');
+      return;
+    }
+    if(projectScope){
+      setSkills(entries);
+      render();
+      migrationStatus.textContent=stage3.hidden?'模拟安装完成。请为已授权的角色点击「在本项目启用」。':'仅在示例项目中启用。选好角色后，在下方试用。';
+    }else if(storeAction('install')){
+      const review=storeAction('reselect').closest('fieldset');
+      review.querySelector(':scope > p').textContent='模拟分析完成，未向模型发送数据。';
+      const [original,proposed]=review.querySelectorAll('details > summary');
+      original.textContent='查看模拟分析的 SKILL.md 正文';
+      proposed.textContent='查看模拟安装的完整文本';
+      progress.textContent='授权角色';
+      migrationStatus.textContent='核对正文，勾选「安装此技能」后会显示可授权的角色。先选「前台」，再模拟安装。';
+    }else if(storeAction('analyze')){
+      const disclosure=storeAction('analyze').closest('fieldset').querySelector(':scope > p');
+      disclosure.prepend('实际导入时：');
+      progress.textContent='选择技能';
+      migrationStatus.textContent=inStore('[data-import-analysis-candidate]:enabled')
+        ?'勾选「示例文献速读」并模拟分析。实际使用时，在全局助手中查看进度，再点「返回资源商店」。'
+        :'没有可分析的技能。点「修改来源」，勾选示例来源 A 后重新扫描。';
+    }else{
+      progress.textContent='选择来源';
+      migrationStatus.textContent=storeAction('sources')?'点「发现本地技能来源」查看示例来源，不会扫描本机。':'勾选「示例来源 A · 文献速读」，再扫描所选来源。';
+    }
+    for(const control of panel.querySelectorAll('[data-import-action]')){
+      if(['sources','scan','analyze','install','enable','disable'].includes(control.dataset.importAction))control.textContent+='（模拟）';
+    }
+    if(dialog.open&&!playback.active()&&!storeHost.contains(document.activeElement))focusStep();
+  }).observe(storeHost,{childList:true});
+
+  const selectedRole=()=>skillSelect.selectedOptions[0]?.dataset.role;
+  function updateUse(){
+    const role=selectedRole();
+    const workerOnly=skillSelect.options.length===2&&skillSelect.options[1].dataset.role==='worker';
+    useHint.textContent=role==='worker'||workerOnly?'原 Worker 不在主对话的技能菜单中。这里仅展示该角色的离线样例。'
+      :'项目对话 → 更多操作 → 本次发送使用的技能。选择仅用于这次发送。';
+    useShortcut.textContent=!role?'请先选择已启用的技能。':role==='orchestrator'?'请点「提交任务」，Enter 不会提交后台任务。':role==='worker'?'不派发任务':composerShortcutHint(false);
+    useSend.textContent=role==='orchestrator'?'提交任务（模拟）':role==='worker'?'查看 Worker 样例':'发送';
+    updateSendButtons();
+  }
+  function updateSendButtons(){
+    adminSend.disabled=stage1.hidden||adminDone||!adminInput.value.trim();
+    useSend.disabled=stage3.hidden||useDone||!skillSelect.value||!useInput.value.trim();
+  }
+  function render(){
+    stage1.hidden=migrationStarted;
+    adminComposer.hidden=adminDone;
+    migration.hidden=mode!==''||!adminDone;
+    stage2.hidden=!migrationStarted||useDone;
+    migrationTitle.textContent=projectScope?'资源商店 → 已安装 → 技能 · 示例项目':'资源商店 → 发现 → 技能';
+    stage3.hidden=!useDone&&skillSelect.options.length===1;
+    useComposer.hidden=useDone;
+    updateUse();
+    progress.textContent=useDone||(mode==='admin'&&adminDone)?'练习完成'
+      :!migrationStarted?(adminDone?'管理对话完成':'管理对话')
+      :!projectScope?'选择来源':stage3.hidden?'为项目启用':'试用技能';
+  }
+  function bindDraft(input,send){
+    let composing=false;
+    input.addEventListener('compositionstart',()=>{composing=true;});
+    input.addEventListener('compositionend',()=>{composing=false;});
+    input.addEventListener('input',updateSendButtons);
+    bindComposerKeys(input,{isComposing:()=>composing,send});
+  }
+  bindDraft(adminInput,()=>adminSend.click());
+  config.addEventListener('click',()=>{
+    adminInput.value+=(adminInput.value?'\n\n':'')+configPrompt;
+    updateSendButtons();
+    adminInput.focus();
+  });
   adminSend.addEventListener('click',()=>{
     if(adminSend.disabled)return;
     appendMessage(adminTranscript,'你',adminInput.value);
-    appendMessage(adminTranscript,'管理助手（离线固定回复）',adminReply);
+    appendMessage(adminTranscript,'全局助手（离线固定回复）',adminReply);
+    adminInput.value='';
     adminDone=true;
     render();
-    migration.focus();
+    focusStep();
   });
   migration.addEventListener('click',()=>{
-    if(migrationStarted)return;
+    if(migration.hidden||migrationStarted)return;
     migrationStarted=true;
     projectScope=false;
-    imports.setMode('import');
+    imports.setMode('discover');
     render();
-    storeHost.querySelector('button:not([disabled])')?.focus();
+    focusStep();
   });
-  skillSelect.addEventListener('change',render);
-  useInput.addEventListener('input',render);
-  useInput.addEventListener('keydown',submitWith(useSend));
+  skillSelect.addEventListener('change',updateUse);
+  bindDraft(useInput,()=>{
+    // Enter in the real project composer sends to the front desk. Never
+    // teach it as a shortcut for submitting a background task.
+    if(selectedRole()==='frontdesk')useSend.click();
+  });
   useSend.addEventListener('click',()=>{
     if(useSend.disabled)return;
-    const label=skillSelect.selectedOptions[0]?.textContent||'';
+    const label=skillSelect.selectedOptions[0].textContent;
     appendMessage(useTranscript,'你',useInput.value);
-    appendMessage(useTranscript,'项目对话 · '+label+'（离线固定样例输出）',useReply(label));
+    appendMessage(useTranscript,label+'（离线样例输出）',useReply);
+    skillSelect.value='';
+    useInput.value='';
     useDone=true;
     render();
-    restart.focus();
+    if(!playback.active())restart.focus();
   });
   close.addEventListener('click',()=>dialog.close());
-  restart.addEventListener('click',()=>{
+  function reset(){
     store.reset();
-    projectScope=adminDone=migrationStarted=useDone=false;
-    imports.setMode('');
+    projectScope=adminDone=useDone=false;
+    migrationStarted=mode==='migration';
+    imports.setMode(migrationStarted?'discover':'',true);
+    migrationStatus.textContent='';
+    setSkills([]);
     adminInput.value='';
     useInput.value='';
-    adminTranscript.replaceChildren(el('p',adminPlaceholder,{class:'lesson-event lesson-placeholder'}));
-    useTranscript.replaceChildren(el('p',usePlaceholder,{class:'lesson-event lesson-placeholder'}));
+    adminTranscript.replaceChildren();
+    useTranscript.replaceChildren();
     render();
-    adminInput.focus();
-  });
-  dialog.addEventListener('close',()=>{openerElement?.focus?.();openerElement=null;});
-  function open(opener){
-    if(opener&&typeof opener.focus==='function')openerElement=opener;
-    if(!dialog.open)dialog.showModal();
-    const target=!adminDone?adminInput:!migrationStarted?migration:stage3.hidden?null:useInput;
-    target?.focus();
+    body.scrollTop=0;
+    dialog.scrollTop=0;
   }
-  render();
+  function focusStep(){
+    if(playback.active())return;
+    if(!stage1.hidden&&!adminDone)return adminInput.focus();
+    if(mode==='admin'||useDone)return restart.focus();
+    if(!migrationStarted)return migration.focus();
+    if(!stage3.hidden)return (skillSelect.value?useInput:skillSelect).focus();
+    const next=inStore('[data-import-source], [data-import-analysis-candidate]:enabled, [data-import-candidate], [data-import-action="enable"]')
+      ??inStore('button:enabled');
+    next?.focus();
+  }
+  restart.addEventListener('click',()=>{reset();focusStep();});
+  dialog.addEventListener('close',()=>{
+    if(dialog.open)return;
+    openerElement?.focus?.();
+    openerElement=null;
+  });
+  function open(opener){
+    const choice=opener?.dataset?.agentLesson;
+    const next=choice==='admin'||choice==='migration'?choice:'';
+    if(mode!==next){
+      mode=next;
+      close.textContent=mode?'返回目录':'返回设置';
+      if(!mode)title.textContent=lessonName()+' · 离线练习';
+      offline.textContent=mode==='admin'?'离线固定样例，不连接模型，不读取或修改本机配置。'
+        :'离线固定样例，不连接模型，不扫描本机，不安装文件。授权和启用仅在样例中生效。';
+      if(!mode)reset();
+    }
+    openerElement=opener;
+    footer.hidden=!!mode;
+    if(!dialog.open)dialog.showModal();
+    if(mode){title.textContent=lessonName()+' · 自动演示';playback.start(mode);}
+    else focusStep();
+  }
   mounted={open};
   return mounted;
 }

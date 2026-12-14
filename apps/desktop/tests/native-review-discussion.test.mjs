@@ -453,6 +453,17 @@ test('explicit report open waits for geometry, coalesces, and only locates on fi
  assert.deepEqual(shows(),[true,false,true]);assert.equal(f.created.length,1);
 });
 
+test('a compact child stays visible until explicit report activation expands it without relocating',async()=>{
+ const f=workWindowFixture();await f.invoke(f.report,'show',f.reportPayload);
+ const child=f.commands.find(({detail})=>detail?.action==='show').record,row=child.discussionRow;
+ const {origin,epoch}=f.manager.geometry(row),rect={...origin,width:288,height:36};
+ await f.invoke(child,'bounds',{generation:child.generation,epoch,sequence:row.sequence+1,visible:true,collapsed:true,rect});
+ f.manager.refreshRow(row);assert.deepEqual(row.win.getContentBounds(),rect);assert.equal(row.win.isVisible(),true);
+ await f.invoke(f.report,'show',f.reportPayload);await f.invoke(f.report,'show',f.reportPayload);
+ assert.deepEqual(f.commands.filter(({detail})=>detail?.action==='show').map(({detail})=>detail.locatePublication),[true,false]);
+ assert.deepEqual(visibilityEvents(f),[true]);assert.equal(f.created.length,1);
+});
+
 test('inactive after the child acknowledges defers without any delayed native reopening',async()=>{
  const f=workWindowFixture(),pause=pauseCommand(f,'show');
  const first=f.invoke(f.report,'show',f.reportPayload),child=await pause.entered;

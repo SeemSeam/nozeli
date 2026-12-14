@@ -833,6 +833,24 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
   }
   return {...result,executionDisposition};
  }
+ // Persist first: a connection failure must not turn acceptance into a resend.
+ // Only explicit execution promotes a local history controller.
+ async wakeChat(id,controller,receipt,workId){
+  if(!receipt.accepted||receipt.duplicate||controller.started&&!controller.stopping)return receipt;
+  const blocked=reason=>({...receipt,executionDisposition:{kind:'connection-required',reason,jobId:receipt.jobId??null}});
+  if(this.stopping||controller.stopping||this.controllers.get(id)!==controller)return blocked('PROJECT_STOPPING');
+  if(workId&&controller.reviewQueueReady?.(workId))return receipt;
+  try{
+   const binding=await this.config(id);
+   if(!binding.enabled||binding.recoveryRequiresConnection)return blocked('CONNECTION_REQUIRED');
+   const status=await this.connect(id);
+   if(status.handoff)return blocked('AGENT_HANDOFF_REQUIRED');
+   return status.ready?receipt:blocked(status.connectionError?.code??'CONNECT_NOT_READY');
+  }catch(error){
+   if(error.code==='PI_NO_MODEL'&&workId&&controller.reviewQueueReady?.(workId))return receipt;
+   return blocked(error.code??'CONNECT_FAILED');
+  }
+ }
  async connect(id,options={}){
   return this.host.storage.withProjectOperation(id,async()=>{
    const priorFailure=this.connectionErrors.get(id);
@@ -981,6 +999,7 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
      this.connectionErrors.set(id,{error:{code:e.code,message:e.message,role:e.target??null,blocked},handoff});
      this.listener({projectId:id,kind:'managed-error',text:'Pi工具协议已变化，原会话保留；需要用户确认新会话接手。'});throw e;
     }if(e.code==='AGENT_PROCESS_LIMIT'){this.connectionErrors.set(id,{error:{code:e.code,message:e.message},handoff:null});throw e;}
+    if(e.code==='PI_NO_MODEL'&&controller.reviewQueues?.size)throw e;
     await this.retireFailedController(id,controller,e);throw e;}
   })().catch(error=>{
    if(error.retainedWorkspace&&!this.pendingWorkspaceStops.has(id))this.pendingWorkspaceStops.set(id,{store:error.retainedWorkspace,error:error.cleanupError});
@@ -1170,12 +1189,13 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
   if(typeof relPath!=='string')throw new HostError('INVALID_PAYLOAD','成果路径无效。');
   return managedArtifact({storage:this.host.storage,project,runtime:await managedRuntime(this.host.storage,id),controller,currentController:()=>this.controllers.get(id)},{objectId,relPath});
  }
- async reportSource(id,objectId){
+ async reportSource(id,objectId,binding){
   if(this.guidedDemo?.isDemo(id))return this.guidedDemo.reportSource(id,objectId);
   const project=await this.host.requireRegisteredProject(id);
+  if(binding&&(project.removed||binding.projectInstanceId!==project.instanceId||!binding.expectedIdentity))throw new HostError('REPORT_CHANGED','报告来源或历史快照已变化。');
   if(!/^[0-9a-f-]{36}$/i.test(id)||!/^[0-9a-f-]{36}$/i.test(objectId))throw new Error('报告身份无效，未另存。');
   const controller=this.controllers.get(id);
-  return managedReportSource({storage:this.host.storage,project,runtime:await managedRuntime(this.host.storage,id),objectId,controller,currentController:()=>this.controllers.get(id)});
+  return managedReportSource({storage:this.host.storage,project,runtime:await managedRuntime(this.host.storage,id),objectId,controller,currentController:()=>this.controllers.get(id),expectedIdentity:binding?.expectedIdentity});
  }
  // 后台低优先级清理评估：仅由检查点成功路径触发，按项目去抖；失败只报
  // versions-gc-error，不阻断保存，不谎称成功。阈值经环境变量调（测试用
@@ -1621,8 +1641,12 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
     const c=this.controllers.get(p.projectId)??await this.loadLocal(p.projectId,work?p.workId:undefined);
     if(command==='read')return work?c.workChatRead(p):c.frontdeskChatRead();
     if(command==='clarification')return c.skipFrontdeskClarification(p.ownerId,p.interactionId);
-    if(command==='send')return c.workChatSend(p);
-    return c.chatControl(p,{work,dispatch:command==='dispatch'});
+    if(command==='send'){
+     const receipt=await c.workChatSend(p);
+     return p.lane==='next'?this.wakeChat(p.projectId,c,receipt,p.workId):receipt;
+    }
+    const dispatch=command==='dispatch',receipt=await c.chatControl(p,{work,dispatch});
+    return dispatch?this.wakeChat(p.projectId,c,receipt,work?p.workId:null):receipt;
   }
   if(action==='skill.options'){
    if(typeof p.target!=='string'||!p.target||p.target.length>200)throw new HostError('INVALID_PAYLOAD','技能目标无效。');
@@ -1720,7 +1744,9 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
     // 续作/接受同级的本地决定（宿主runReviewDecision屏障先行），job由宿主
     // 调度到原Worker线程。
     const c=this.controllers.get(p.projectId)??await this.loadLocal(p.projectId,p.workId);
-    return action==='review.discussion.read'?c.reviewDiscussionRead(p):c.reviewDiscussionSend(p);
+    if(action==='review.discussion.read')return c.reviewDiscussionRead(p);
+    const receipt=await c.reviewDiscussionSend(p);
+    return p.lane==='normal'?receipt:this.wakeChat(p.projectId,c,receipt,p.workId);
   }
   if(action.startsWith('review.')){
     // 审校四操作都走本地账本：读取/保存随时可用；续作/接受与 managed.end
@@ -1790,7 +1816,7 @@ this.connectionErrors=new Map();this.handoffFlights=new Map();this.hostReleases=
    controller?.changed?.();return result;
   }
   if(action==='terminal.screen'&&!this.controllers.has(p.projectId))return {available:false,reason:'Worker 终端尚未就绪或已断开；预览不会启动新会话。'};
-  const localAction=['end','retry','merge.consent','merge.constraint','deviation.resolve','problem.resolve'].includes(action);
+  const localAction=['end','retry','merge.consent','merge.constraint','deviation.resolve','problem.resolve'].includes(action)||action==='recovery.resolve'&&p.confirmEffects===true;
   if(localAction&&((['end','retry'].includes(action)&&!p.binding)||typeof p.requestKey!=='string'||!/^[a-zA-Z0-9:_-]{8,160}$/.test(p.requestKey)))throw new HostError('INVALID_PAYLOAD','需要当前处置绑定和确认身份');
   if(action==='send'&&p.lane!==undefined&&(!['next','normal'].includes(p.lane)||p.target!==undefined&&p.target!=='frontdesk'||!p.requestKey))throw new HostError('INVALID_PAYLOAD','对话队列需要有效通道及请求标识');
   const c=localAction?(this.controllers.get(p.projectId)??await this.loadLocal(p.projectId,p.workId)):this.controller(p.projectId);

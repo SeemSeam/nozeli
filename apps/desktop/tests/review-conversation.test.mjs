@@ -79,6 +79,30 @@ test('review discussion accepts new input after the original execution effects w
   assert.equal(c.store.state.jobs.find(row=>row.id===job.id).status,'failed');
 });
 
+test('effect confirmation parks unclaimed chat but refuses a possible delivery',async t=>{
+  const {c,w}=await fixture(t);
+  const args={projectId:c.store.projectId,workId:w.id,revision:w.revision,todoId:'lost-connection',sourceJob:'previous',confirmEffects:true};
+  const {jobId}=await c.workChatSend({workId:w.id,revision:w.revision,requestKey:'waiting-normal',text:'Still pending',lane:'normal'});
+  const pending=()=>c.store.state.jobs.find(row=>row.id===jobId);
+  await c.store.mutate(()=>{
+    w.threadId='original';w.status='paused';
+    c.store.state.jobs.push({id:args.sourceJob,target:w.id,type:'manual',revision:w.revision,status:'failed',chatFault:'CHAT_EFFECT_UNKNOWN',nativeStopConfirmed:true});
+    c.store.state.todos.push({id:args.todoId,kind:'recovery',status:'open',workId:w.id,revision:w.revision,sourceJobId:args.sourceJob});
+    pending().chat.ready=true;pending().promptStartedAt=1;
+  });
+  const resolve=requestKey=>c.resolveOpenTodo('recovery',{...args,requestKey});
+  assert.equal((await resolve('already-started')).error.code,'BUSY');
+  await c.store.mutate(()=>{delete pending().promptStartedAt;pending().chat.claimedAt='claimed';});
+  assert.equal((await resolve('already-claimed')).error.code,'BUSY');
+  await c.store.mutate(()=>{delete pending().chat.claimedAt;});
+  assert.equal((await resolve('review-effects')).status,'effects-reviewed');
+  assert.equal(pending().status,'queued');assert.equal(pending().chat.ready,false);assert.equal(pending().chat.parked,true);
+  assert.equal((await c.workChatRead({workId:w.id})).canDispatch,true);
+  await c.chatControl({workId:w.id,revision:w.revision},{work:true,dispatch:true});
+  assert.equal(pending().chat.ready,true);assert.equal(pending().chat.parked,undefined);
+  assert.equal(c.store.state.jobs.find(j=>j.id===args.sourceJob).status,'failed');
+});
+
 test('maintenance holds execution but accepts a durable report message exactly once',async t=>{
   const {c,w,objectId}=await fixture(t);
   const {reviewVersion}=await c.reviewRead({objectId});

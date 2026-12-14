@@ -1,4 +1,4 @@
-import {dispositionBinding,sameDispositionBinding,workDisposition,mergeConsentState,explicitNeverCommitStatement,mergeConstraintChoices} from '../../domain/work-disposition.mjs';
+import {dispositionBinding,sameDispositionBinding,workDisposition,providerFailureTakenOver,mergeConsentState,explicitNeverCommitStatement,mergeConstraintChoices} from '../../domain/work-disposition.mjs';
 import {migrateReviewLifecycle,confirmedDisposition} from './review-lifecycle.mjs';
 import {restoreExecutionIntents,neverAdmitted,reconcileColdIntake,explicitRecoveryHeld} from './restart-recovery.mjs';
 import {ordinaryIntake,intakeAdmissionProven,intakeReceipt,assertUnroutedIntake,intakeReconciliation,withdrawIntakeState} from './intake-reconciliation.mjs';
@@ -488,11 +488,48 @@ export class Controller extends EventEmitter {
     const bootstrap=(target,phase,run)=>this.maintenanceTransaction(null,phase+'-'+target,async()=>{try{return await run();}catch(error){error.target??=target;error.role??=target;throw error;}});
     const preflight=await Promise.allSettled(residents.map(target=>bootstrap(target,'resident-preflight',()=>this.makeSession(target,{preflightOnly:true}))));
     const rejected=preflight.find(result=>result.status==='rejected');if(rejected)throw rejected.reason;
-    const results=await Promise.allSettled(residents.map(target=>bootstrap(target,'resident-start',()=>this.session(target))));const failed=results.find(result=>result.status==='rejected');if(failed)throw failed.reason;
+    const results=await Promise.allSettled(residents.map(target=>bootstrap(target,'resident-start',()=>this.session(target))));
+    const failures=results.filter(result=>result.status==='rejected').map(result=>result.reason);
+    if(failures.length){
+      // A missing resident model is not a handoff or an uncertain exit. Keep
+      // the connection error visible, but let independent review threads run.
+      if(!this.started&&failures.every(e=>e.code==='PI_NO_MODEL'&&!e.exitUnconfirmed&&!e.cleanupError))await this.#prepareReviewQueues();
+      throw failures[0];
+    }
     await this.reconcileResidentSchemaMaintenance(previousThreads);
     if(this.diagramRecovery)await this.diagramRecovery.scan();
     await reconcileReportRecovery(this);
+    this.reviewQueues=null;
     this.started=true;this.changed();this.kick();return this.snapshot();
+  }
+  async #prepareReviewQueues(){
+    if(this.stopping||this.store.commitUnknown||this.store.nativeCommitUnknown)return;
+    if(this.diagramRecovery)await this.diagramRecovery.scan();
+    await reconcileReportRecovery(this);
+    const prepared=new Map();
+    for(const work of this.store.state.works){
+      if(this.stopping||!['review','paused'].includes(work.status)||!work.threadId||work.contextRecovery||this.running.has(work.id)||this.reclaiming.has(work.id))continue;
+      if(work.status==='paused'&&!this.#chatJobs(work.id).some(j=>j.revision===work.revision&&this.#effectsReviewed(j,work)))continue;
+      const job=this.#chatHead(work.id);
+      if(!job?.explicitInput||job.chat.parked||!['work','review'].includes(job.chat.kind)||this.#admissionHold(job))continue;
+      const thread=work.threadId,revision=work.revision;
+      await this.serviceSourcePrepare?.(job);
+      if(this.#chatHead(work.id)?.id!==job.id||this.#admissionHold(job))continue;
+      // Fail before claiming the user's input if this Worker also lost its model.
+      const owner=await this.session(work.id);
+      await this.requireModelAdmission(work.id,owner);
+      if(this.stopping||owner.closed||owner.threadId!==thread||this.#chatHead(work.id)?.id!==job.id)continue;
+      prepared.set(work.id,{thread,revision});
+    }
+    if(prepared.size){
+      this.reviewQueues??=new Map();
+      for(const [target,queue] of prepared)this.reviewQueues.set(target,queue);
+      this.kick();
+    }
+  }
+  reviewQueueReady(target){
+    const queue=this.reviewQueues?.get(target),owner=this.sessions.get(target);
+    return !!queue&&!!owner&&!owner.closed&&owner.threadId===queue.thread&&this.store.find(target).revision===queue.revision;
   }
   // An applied receipt belongs to a selection, not to every later owner of
   // the thread. Check the live model inside Pi's shared admission gate for
@@ -968,16 +1005,19 @@ export class Controller extends EventEmitter {
     return this.#reviewWork(null,id);
   }
   #chatJobs(target){return this.store.state.jobs.filter(j=>j.target===target);}
-  #recoverySource(todo,job,work){
-    return todo.kind==='recovery'&&todo.workId===work.id&&todo.revision===work.revision&&todo.sourceJobId===job.id&&
-      job.target===work.id&&job.revision===work.revision&&todo.origin!=='closure-review'&&!work.closureHistory?.some(h=>h.reviewTodoId===todo.id);
+  #recoverySource(todo,job,work,revision=work.revision){
+    return todo.kind==='recovery'&&todo.workId===work.id&&todo.revision===revision&&todo.sourceJobId===job.id&&
+      job.target===work.id&&job.revision===revision&&todo.origin!=='closure-review'&&!work.closureHistory?.some(h=>h.reviewTodoId===todo.id);
   }
   #effectsReviewed(job,work){
-    return work&&job.chatFault==='CHAT_EFFECT_UNKNOWN'&&job.nativeStopConfirmed!==false&&(!job.threadId||job.threadId===work.threadId)&&
+    // Resolved evidence belongs to the failed revision. Open recovery actions remain current-only.
+    const revision=job.revision;
+    return work&&Number.isSafeInteger(revision)&&revision>0&&revision<=work.revision&&job.chatFault==='CHAT_EFFECT_UNKNOWN'&&
+      job.nativeStopConfirmed!==false&&(job.nativeStopConfirmed===true||!job.cleanupFailure)&&(!job.threadId||job.threadId===work.threadId)&&
       !job.restartRecovery&&['failed','interrupted'].includes(job.status)&&this.store.state.todos.some(todo=>{
       const r=todo.resolution;
-      return todo.status==='resolved'&&this.#recoverySource(todo,job,work)&&r?.accepted===true&&r.status==='effects-reviewed'&&r.automaticReplay===false&&
-        r.todoId===todo.id&&r.workId===work.id&&r.revision===work.revision&&r.sourceJob===job.id&&(!r.threadId||r.threadId===work.threadId);
+      return todo.status==='resolved'&&this.#recoverySource(todo,job,work,revision)&&r?.accepted===true&&r.status==='effects-reviewed'&&r.automaticReplay===false&&
+        r.todoId===todo.id&&r.workId===work.id&&r.revision===revision&&r.sourceJob===job.id&&(!r.threadId||r.threadId===work.threadId);
     });
   }
   #workerDecisionPending(work){return deviationHeld(work)||work.problem?.revision===work.revision;}
@@ -1003,7 +1043,10 @@ export class Controller extends EventEmitter {
       if(j.chatFaultReleasedBy){
         if(j.chatFault==='CHAT_FAULT_PAUSED'&&jobs.some(row=>row.id===j.chatFaultReleasedBy&&row.chat?.lane==='next'&&row.chat.claimedAt))return false;
         const next=jobs.find(row=>row.id===j.chatFaultReleasedBy);
-        if(next?.chat?.kind==='work'&&next.chat.lane==='next'&&next.chat.revision===j.revision&&next.chat.supersedes?.includes(j.id)&&next.chat.claimedAt)return false;
+        if(next?.chat?.kind==='work'&&next.chat.lane==='next'&&next.revision===j.revision&&next.chat.revision===j.revision&&next.chat.claimedAt){
+          if(Array.isArray(next.chat.supersedes)&&next.chat.supersedes.includes(j.id))return false;
+          if(!Object.hasOwn(next.chat,'supersedes')&&providerFailureTakenOver(this.store.state,work,jobs,j,next))return false;
+        }
       }
       return !this.#effectsReviewed(j,work)&&!this.store.state.todos.some(t=>t.status==='resolved'&&t.sourceJobId===j.id&&t.resolution?.kind==='report-syntax-corrected'&&t.resolution.sourceJobId===j.id);
     });
@@ -1843,12 +1886,16 @@ export class Controller extends EventEmitter {
       if(!old){s.todoActions.push(request);await this.store.save();} // Claim identity durably before any Git publication.
       const deny=(code,message)=>({accepted:false,status:'blocked',error:{code,message},recoveryMode:'inspect-original-thread',workId,todoId,revision,sourceJob,requestKey});
       const todo=s.todos.find(t=>t.id===todoId&&t.workId===workId&&t.kind===kind&&t.status==='open'),w=s.works.find(w=>w.id===workId),job=s.jobs.find(j=>j.id===sourceJob);
+      // A queued, unclaimed chat is not an ongoing effect. Park it in the
+      // confirmation transaction: inspection is never dispatch authority.
+      const pending=confirm?s.jobs.filter(j=>j.target===workId&&j.status==='queued'&&j.explicitInput===true&&
+        ['work','review'].includes(j.chat?.kind)&&!j.chat.claimedAt&&!j.restartRecovery&&neverAdmitted(j)):[];
       let value;
       if(!todo||!w)value=deny('STALE_TODO','事项已过期或不属于当前项目/工作');
       else if(kind==='recovery'&&(todo.origin==='closure-review'||w.closureHistory?.some(h=>h.reviewTodoId===todo.id)))value=deny('REVIEW_APPROVAL_REQUIRED','返回核查事项须由原工作显式核查、发布更新报告并获新认可后解决；只读查看不会完成核查');
       else if(todo.revision==null||!todo.sourceJobId||!job)value=deny('MISSING_SOURCE','历史事项缺少来源；请打开原线程核对文件，再显式提交新补充；不自动重放');
       else if(todo.revision!==revision||w.revision!==revision||todo.sourceJobId!==sourceJob||(kind==='git'?job.context?.workId!==workId:job.target!==workId||job.revision!==revision))value=deny('STALE_SOURCE','工作版本或执行来源已替代');
-      else if(this.stopping||!['paused','review'].includes(w.status)||this.running.has(workId)||this.running.has('orchestrator')||this.starting.has(workId)||s.jobs.some(j=>['queued','running','transferring'].includes(j.status)&&(j.target===workId||j.context?.boundWorkId===workId||j.context?.workId===workId)))value=deny('BUSY','工作/主控忙、已结束或存在待执行补充；请停稳后核查');
+      else if(this.stopping||!['paused','review'].includes(w.status)||this.running.has(workId)||this.running.has('orchestrator')||this.starting.has(workId)||s.jobs.some(j=>['queued','running','transferring'].includes(j.status)&&(j.target===workId||j.context?.boundWorkId===workId||j.context?.workId===workId)&&!pending.includes(j)))value=deny('BUSY','工作/主控忙、已结束或存在待执行补充；请停稳后核查');
       else if(s.drafts[workId]||s.drafts.orchestrator||this.nativeDraftTargets.has(workId)||this.nativeDraftTargets.has('orchestrator'))value=deny('DRAFT_CONFLICT','请先处理原工作或主控的未发送草稿');
       else if(kind==='recovery'){
         if(!w.threadId)value=deny('MISSING_THREAD','原线程缺失；保留材料，先核对现场再显式提交新补充');
@@ -1858,6 +1905,7 @@ export class Controller extends EventEmitter {
         else value={accepted:true,status:'inspection-required',recoveryMode:'inspect-original-thread',requiresExplicitSupplement:true,automaticReplay:false,workId,threadId:w.threadId,todoId,revision,sourceJob,requestKey};
       }else value=deny('LEGACY_GIT_EVENT','旧Git模型事件只供历史核查；不会重放或提交');
       if(w&&this.deviationHeld(workId))throw Object.assign(Error('user deviation decision required'),{code:'DEVIATION_HELD'});
+      if(value.accepted&&confirm)for(const queued of pending){queued.chat.ready=false;queued.chat.parked=true;}
       if(value.accepted&&(confirm||job.chatFault!=='CHAT_EFFECT_UNKNOWN')){todo.status='resolved';todo.resolution=structuredClone(value);if(value.git?.commit)todo.commit=value.git.commit;}
       if(!value.accepted&&todo)todo.lastRecoveryError=value.error;
       request.result=structuredClone(value);request.finishedAt=new Date().toISOString();return value;
@@ -1887,16 +1935,17 @@ export class Controller extends EventEmitter {
       return withdrawIntakeState(this.store.state,jobId,{projectInstanceId,active,storageBlocked:Boolean(this.store.nativeCommitUnknown||this.store.offline)});
     });this.changed();this.kick();return value;
   }
-  kick(){if(this.stopping||!this.started||this.store.commitUnknown)return;if(this.kicking){this.again=true;return;}this.kicking=true;queueMicrotask(async()=>{try{do{this.again=false;await this.pump();}while(this.again&&!this.stopping&&!this.store.commitUnknown);}catch(e){this.emit('diagnostic',e.message);}finally{this.kicking=false;}});}
+  kick(){if(this.stopping||(!this.started&&!this.reviewQueues?.size)||this.store.commitUnknown)return;if(this.kicking){this.again=true;return;}this.kicking=true;queueMicrotask(async()=>{try{do{this.again=false;await this.pump();}while(this.again&&!this.stopping&&!this.store.commitUnknown);}catch(e){this.emit('diagnostic',e.message);}finally{this.kicking=false;}});}
   async pump(){
     await this.store.requireOnline();
     for(const work of this.store.state.works){
       if(this.stopping)break;
+      if(this.reviewQueues&&!this.reviewQueueReady(work.id))continue;
       if(work.chatSettlementJobId&&!this.running.has(work.id)&&!this.#chatHead(work.id))await this.#settleChatDrain(work.id);
     }
     // 占槽从已激活身份+closure完成事实统一推导（§9）：历史ended缺证据者
     // fail-closed，阻止新激活直到核对；超limit不激活，不触碰已激活任务。
-    while(!this.stopping){
+    while(!this.stopping&&!this.reviewQueues){
       const facts=this.store.workSlotFacts();
       if(facts.verificationRequired)break;
       if(this.store.used()>=this.store.state.limit)break;
@@ -1911,6 +1960,7 @@ export class Controller extends EventEmitter {
       if(!activated)break;this.changed();
     }
     for(const job of this.store.state.jobs){if(this.stopping)break;if(job.status!=='queued'||this.restarting?.has(job.target)||this.configuring.has(job.target)||this.running.has(job.target)||this.nativeDraftTargets.has(job.target)||(this.store.state.drafts[job.target]&&job.explicitInput!==true))continue;
+      if(this.reviewQueues&&(!job.explicitInput||!['work','review'].includes(job.chat?.kind)||job.chat.parked||!this.reviewQueueReady(job.target)))continue;
       if(job.chat&&this.#chatHead(job.target)?.id!==job.id)continue;
       if(job.type==='frontdesk-memory'&&!this.selectedMemorySources?.has(job.id))continue;
       if(this.current.has(job.target))continue;
@@ -2399,6 +2449,16 @@ export class Controller extends EventEmitter {
       if(preflightOnly){if(!session.pid&&!session.groupRecord?.pid&&!ownership?.hasSpawned())this.processBudget?.release(slot);else await session.stop();return {preflight:true,target};}
       if(this.stopping)throw Object.assign(Error('项目正在停用'),{code:'PROJECT_STOPPING'});
       await this.store.requireOnline();
+      let openingIntent;
+      if(role==='worker'&&resumeId&&this.modelIntents){
+        // Only an explicit, still unsubmitted per-Work selection may open a
+        // journal whose old model disappeared. Never use a role default here.
+        const intent=await this.modelIntents.snapshot(this.projectId,target);
+        if(intent.state==='saved'&&intent.override?.model&&intent.desired?.model===intent.override.model){
+          openingIntent=intent;
+          spec.resumeSelection=intent.override.model;
+        }
+      }
       try{await session.start(resumeId);}catch(error){
         // 已派工/已发 prompt 的历史不可当空会话：promptStartedAt!=null 即有历史（含 cancelled——取消不消除已发 prompt/副作用）。
         const attempted=this.store.state.jobs.some(j=>j.target===target&&j.promptStartedAt!==null&&(!j.threadId||j.threadId===resumeId));
@@ -2436,6 +2496,7 @@ export class Controller extends EventEmitter {
       // restores on their original thread for correction, and gate dispatch
       // on the explicit choice rather than the native fallback.
       const targetIntent=this.modelIntents?await this.modelIntents.snapshot(this.projectId,target,session):null;
+      if(openingIntent&&(targetIntent.operationId!==openingIntent.operationId||targetIntent.revision!==openingIntent.revision||targetIntent.state!=='saved'))throw Object.assign(Error('模型选择已变化，请重新连接。'),{code:'MODEL_INTENT_STALE'});
       if(typeof session.applyDefaultModel==='function'&&(targetIntent?.override||resumeId&&this.piSource?.roleDefaultsFor)){
         const recordFailure=(error,intent)=>{
           const failure={role,message:'Agent默认模型同步失败；配置已保存，可重试保存。',code:error?.code&&SAFE_MODEL_CHANGE_CODES.includes(error.code)?error.code:'PI_MODEL_CHANGE_FAILED'};
@@ -3838,13 +3899,13 @@ export class Controller extends EventEmitter {
     const candidateBound=Boolean(receipt.snapshot?.candidate?.commit&&receipt.snapshot.candidate.commit===(work.execution?.candidate?.commit??null));
     if(!candidateBound&&work.status!=='ended')reasons.push({code:'RESULT_BINDING_REQUIRED',message:disposition.accept.message||'需要当前版本与冻结候选一致的结果报告'});
     if(this.#reviewBusy(work.id)&&work.status!=='ended')reasons.push({code:'WORK_BUSY',message:'此工作有待执行的输入；请等待当前回合结算'});
+    const blocked=reasons.length>0;
     // 只收紧接受，不阻断草稿/续作：讨论进行中或实际改动未发布时，接受保持
     // 阻断直到回合结算/发布匹配新快照。
     if(discussionActive)reasons.push({code:'DISCUSSION_ACTIVE',message:'报告讨论进行中；请等本轮讨论结束后再决定'});
     if(candidateDrift)reasons.push({code:'CANDIDATE_DRIFT',message:'实际改动与最新发布快照不一致；需要新的匹配发布后才能接受'});
-    const blocked=reasons.some(reason=>!['DISCUSSION_ACTIVE','CANDIDATE_DRIFT'].includes(reason.code));
-    const extra=reasons.filter(reason=>['DISCUSSION_ACTIVE','CANDIDATE_DRIFT'].includes(reason.code));
-    return {canSave:!blocked,canContinue:!blocked,canAccept:!blocked&&extra.length===0&&disposition.accept.allowed===true,reasons:[...reasons.filter(reason=>!['DISCUSSION_ACTIVE','CANDIDATE_DRIFT'].includes(reason.code)),...extra]};
+    if(!reasons.length&&!disposition.accept.allowed)reasons.push({code:disposition.accept.reasonCode,message:disposition.accept.message});
+    return {canSave:!blocked,canContinue:!blocked,canAccept:reasons.length===0&&disposition.accept.allowed===true,reasons};
   }
   // 未发布改动检测（接受门）：当前执行目录全量树 vs 最新结果发布冻结的候选
   // 树。讨论回合中 Worker 实际改动（新增/删除/改名/内容）而未发布、或外部
