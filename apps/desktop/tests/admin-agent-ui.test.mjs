@@ -6,6 +6,7 @@ import {readFile} from 'node:fs/promises';
 // and action-icon decoration are omitted; visibility, CAS and occlusion are real.
 const moduleUrl=source=>'data:text/javascript;base64,'+Buffer.from(source).toString('base64');
 const windowSource=(await readFile(new URL('../src/renderer/local-window.mjs',import.meta.url),'utf8'))
+ .replace("from './ui-tooltip.mjs'",'from '+JSON.stringify(new URL('../src/renderer/ui-tooltip.mjs',import.meta.url).href))
  .replace("import {setActionButton} from './ui-actions.mjs';",'const setActionButton=()=>{};');
 const windowUrl=moduleUrl(windowSource);
 const {localWindowOcclusions,subscribeLocalWindowOcclusions}=await import(windowUrl);
@@ -24,6 +25,7 @@ function element(tag,doc){
  n.append=(...kids)=>{for(const k of kids){k.parent=n;n.children.push(k);}};
  n.replaceChildren=(...kids)=>{n.children=[];n.append(...kids);};
  n.setAttribute=(key,value)=>{n.attributes[key]=String(value);if(key==='id')n.id=value;if(key==='value')n.value=value;if(key==='class')n.className=String(value);if(key.startsWith('data-'))n.dataset[key.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]=String(value);};
+ n.removeAttribute=key=>{delete n.attributes[key];};
  n.matches=selector=>{if(selector.startsWith('#'))return n.id===selector.slice(1);if(selector.startsWith('.'))return n.classList.contains(selector.slice(1));if(selector==='button')return tag==='button';const attr=/^\[([^=]+)(?:="([^"]*)")?\]$/.exec(selector);if(attr){const key=attr[1].replace(/^data-/,'').replace(/-([a-z])/g,(_,c)=>c.toUpperCase());const value=attr[1].startsWith('data-')?n.dataset[key]:n.attributes[attr[1]];return value!==undefined&&(attr[2]===undefined||String(value)===attr[2]);}return tag===selector;};
  n.querySelectorAll=selector=>n.children.flatMap(k=>[...(k.matches(selector)?[k]:[]),...k.querySelectorAll(selector)]);
  n.querySelector=selector=>n.querySelectorAll(selector)[0]||null;
