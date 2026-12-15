@@ -8,6 +8,9 @@ import {spawn} from 'node:child_process';
 import {createRequire} from 'node:module';
 import * as tar from 'tar';
 import {packageRelease} from '../tools/local-release.mjs';
+import {openUpdatePreview} from './update-preview-fixture.mjs';
+const mode = process.env.NOZELI_TEST_UPDATE_MODE ?? 'manual';
+assert.ok(['manual', 'automatic'].includes(mode), 'Expected manual or automatic update mode');
 const source = path.resolve(import.meta.dirname, '..'), require = createRequire(import.meta.url);
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const OLD = '0.0.0-updater-smoke.1', NEW = '0.0.0-updater-smoke.2', commit = 'c'.repeat(40);
@@ -39,7 +42,9 @@ async function waitFor(callback, message, timeout = 180000) {
 }
 async function connect(previousEndpoint = null) {
   const connection = await waitFor(async () => {
-    const endpoint = await fs.readFile(path.join(home, '.config', 'Nozeli', 'DevToolsActivePort'), 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
+    if (!previousEndpoint && (child.exitCode !== null || child.signalCode)) throw Error('App exited before debug startup: ' + (child.signalCode ?? child.exitCode));
+    const readEndpoint = dir => fs.readFile(path.join(dir, 'DevToolsActivePort'), 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
+    const endpoint = await readEndpoint(profile) || await readEndpoint(path.join(home, '.config', 'Nozeli'));
     const [port, browserPath] = endpoint.trim().split('\n');
     if (!/^\d+$/.test(port) || !browserPath?.startsWith('/devtools/browser/') || endpoint === previousEndpoint) return null;
     const candidate = await require('puppeteer-core').connect({browserWSEndpoint: 'ws://127.0.0.1:' + port + browserPath, defaultViewport: null, protocolTimeout: 15000}).catch(() => null);
@@ -74,7 +79,7 @@ async function copyInput(input,destination,name){
   const metadata=await json(path.join(original,'INSTALLATION.json'));
   assert.equal(metadata.application,'Nozeli');assert.equal(metadata.state,'validated');
   const hashes={};
-  for(const relative of ['nozeli','resources/app/src/main/main.cjs','resources/app/src/main/auto-update.mjs','resources/app/runtime/node/bin/node']){
+  for(const relative of ['nozeli','resources/app/src/main/main.cjs','resources/app/src/main/auto-update.mjs','resources/app/src/main/isolated-preview.mjs','resources/app/runtime/node/bin/node']){
     const bytes=await fs.readFile(path.join(original,relative));
     hashes[relative]=crypto.createHash('sha256').update(bytes).digest('hex');
   }
@@ -109,7 +114,7 @@ try {
       // Fixture network latency keeps the automatic check pending until the real
       // settings modal is open; no application guard or state is overridden.
       void fixturePromise.then(() => {
-        if (++feedRequests === 1) {
+        if (++feedRequests === 1 && mode === 'manual') {
           rateLimitReset = Math.ceil(Date.now() / 1000) + 1;
           response.writeHead(403, {'Content-Type': 'application/json', 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String(rateLimitReset)});
           response.end(JSON.stringify({message: 'API rate limit exceeded'}));
@@ -128,26 +133,30 @@ try {
   for (const key of Object.keys(env)) if (key !== 'XAUTHORITY' && (/^(NOZELI_|CCB_|CODEX_|OMP_|PI_)/.test(key) || /AUTH|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY/i.test(key) || ['NODE_OPTIONS', 'ELECTRON_RUN_AS_NODE'].includes(key))) delete env[key];
   await fs.mkdir(home);
   Object.assign(env, {HOME: home, USERPROFILE: home, XDG_CONFIG_HOME: path.join(home, '.config'), XDG_DATA_HOME: path.join(home, '.local/share'), XDG_STATE_HOME: path.join(home, '.local/state'), XDG_CACHE_HOME: path.join(home, '.cache'), NOZELI_TEST_INSTANCE: '1', NOZELI_CONFIG_ROOT: configurationRoot, NOZELI_USER_DATA: profile, NOZELI_DEBUG_PORT: '0', NOZELI_HIDDEN: '0', NOZELI_OZONE: 'x11', NOZELI_TEST_UPDATE_FEED: 'http://127.0.0.1:' + server.address().port + '/releases'});
+  env.NOZELI_TEST_PICK = path.join(out, 'update-preview-project');
   child = spawn(path.join(old, 'nozeli'), ['--ozone-platform=x11'], {cwd: old, detached: true, env, stdio: ['ignore', 'pipe', 'pipe']});
   child.stdout.on('data', bytes => { logs += bytes; }); child.stderr.on('data', bytes => { logs += bytes; });
   childExit = new Promise(resolve => child.once('exit', (code, signal) => resolve({code, signal})));
   ({browser, page} = await connect());
   if (await page.$('#configuration-setup[open]')) await page.click('#configuration-cancel');
+  const preview = await openUpdatePreview({browser, page, project: env.NOZELI_TEST_PICK});
   await page.click('#open-settings');
   await page.waitForSelector('#settings-dialog[open]');
   await page.click('[data-settings-section="settings-help"]');
   await page.click('[data-settings-section="settings-update"]');
   await page.waitForSelector('#settings-update', {visible: true});
   releaseFeed();
-  await page.waitForFunction(async () => { const response = await window.nozeli.invoke('update.status', {}); return response.ok && response.value.phase === 'error'; }, {timeout: 30000, polling: 100});
-  const limited = await page.evaluate(() => window.nozeli.invoke('update.status', {}));
-  assert.equal(limited.value.currentVersion, OLD); assert.equal(limited.value.supported, true);
-  assert.equal(await fs.realpath(path.join(root, 'current')), old);
-  assert.equal(feedRequests, 1);
-  await page.screenshot({path: path.join(out, 'settings-update-rate-limited.png')});
-  checks.push('real GitHub-style 403 preserves active installation and renders an actionable update failure');
-  await page.waitForFunction(reset => Date.now() >= reset * 1000, {timeout: 10000}, rateLimitReset);
-  await page.click('#settings-update button');
+  if (mode === 'manual') {
+    await page.waitForFunction(async () => { const response = await window.nozeli.invoke('update.status', {}); return response.ok && response.value.phase === 'error'; }, {timeout: 30000, polling: 100});
+    const limited = await page.evaluate(() => window.nozeli.invoke('update.status', {}));
+    assert.equal(limited.value.currentVersion, OLD); assert.equal(limited.value.supported, true);
+    assert.equal(await fs.realpath(path.join(root, 'current')), old);
+    assert.equal(feedRequests, 1);
+    await page.screenshot({path: path.join(out, 'settings-update-rate-limited.png')});
+    checks.push('GitHub-style 403 preserves active installation and renders an actionable update failure');
+    await page.waitForFunction(reset => Date.now() >= reset * 1000, {timeout: 10000}, rateLimitReset);
+    await page.click('#settings-update button');
+  }
   await page.waitForFunction(async () => { const response = await window.nozeli.invoke('update.status', {}); return response.ok && response.value.phase === 'waiting-idle'; }, {timeout: 180000, polling: 100});
   const blocked = await page.evaluate(() => window.nozeli.invoke('update.status', {}));
   assert.equal(blocked.value.currentVersion, OLD); assert.equal(blocked.value.availableVersion, NEW);
@@ -156,24 +165,35 @@ try {
   assert.equal(await page.$eval('#settings-dialog', element => element.open), true);
   await page.screenshot({path: path.join(out, 'settings-update-waiting-idle.png')});
   checks.push('real automatic download/staging completes but open application-update settings modal blocks restart');
-  await page.evaluate(()=>window.nozeli.invoke('update.preferences',{enabled:false}));
-  await page.waitForFunction(()=>[...document.querySelectorAll('#settings-update button')].some(node=>node.textContent==='安装并重启'&&!node.disabled));
-  const installButton=await page.evaluateHandle(()=>[...document.querySelectorAll('#settings-update button')].find(node=>node.textContent==='安装并重启'));
-  await installButton.asElement().click();
-  const oldExit = await Promise.race([childExit, pause(60000).then(() => null)]);
-  assert.deepEqual(oldExit, {code: 0, signal: null}, 'explicit install button exits old app normally even with automatic updating disabled');
+  assert.equal(blocked.value.enabled, true);
+  assert.equal(feedRequests, mode === 'automatic' ? 1 : 2);
+  assert.ok(browser.targets().includes(preview), 'isolated HTML preview remains open at restart');
+  if (mode === 'automatic') {
+    await page.click('#settings-close');
+  } else {
+    await page.click('#settings-update .auto-update-toggle input');
+    await page.waitForFunction(async () => !(await window.nozeli.invoke('update.status', {})).value.enabled);
+    await page.waitForFunction(()=>[...document.querySelectorAll('#settings-update button')].some(node=>node.textContent==='安装并重启'&&!node.disabled));
+    const installButton=await page.evaluateHandle(()=>[...document.querySelectorAll('#settings-update button')].find(node=>node.textContent==='安装并重启'));
+    await installButton.asElement().click();
+  }
+  const oldExit = await Promise.race([childExit, new Promise(resolve => setTimeout(resolve, 60000, null).unref())]);
+  assert.deepEqual(oldExit, {code: 0, signal: null}, mode + ' update exits normally with an open HTML preview');
+  assert.doesNotMatch(logs, /Uncaught Exception|A JavaScript error occurred in the main process|Cannot read properties of undefined .*isDestroyed/);
+  checks.push(mode === 'automatic' ? 'closing clean settings permits automatic idle restart with preview open' : 'Install and restart exits normally with preview open and automatic updates disabled');
   await browser.disconnect().catch(() => {}); browser = null;
   const handoff = await waitFor(async () => { const value = await json(path.join(profile, 'updates/handoff.json')).catch(() => null); return ['installed', 'rolled-back', 'error'].includes(value?.phase) ? value : null; }, 'new real app startup health', 180000);
-  assert.equal(handoff.phase, 'installed', JSON.stringify(handoff));
+  assert.equal(handoff.phase, 'installed');
   const receipt = await json(path.join(profile, 'updates', 'health-' + handoff.token + '.json')); newPid = receipt.pid;
   assert.equal(receipt.version, NEW); assert.equal(receipt.release, await fs.realpath(path.join(root, 'current')));
   assert.equal(await fs.realpath(path.join(root, 'previous')), old);
   assert.equal(await fs.readFile(sentinel, 'utf8'), 'Generated user data must survive a real package update.\n');
-  checks.push('Install and restart button closes settings and permits real normal exit, verified managed promotion, new renderer startup health, previous-release preservation and unchanged user data with automatic updating disabled');
+  checks.push('verified managed promotion, new renderer startup health, previous-release preservation and unchanged user data');
   ({browser, page} = await connect(debugEndpoints[0].endpoint));
   assert.notEqual(debugEndpoints[1].browserPath, debugEndpoints[0].browserPath, 'updated app publishes a fresh debug endpoint');
   const state = await page.evaluate(() => window.nozeli.invoke('update.status', {}));
   assert.equal(state.ok, true); assert.equal(state.value.currentVersion, NEW);
+  assert.equal(state.value.enabled, mode === 'automatic');
   assert.equal(await fs.readFile(sentinel, 'utf8'), 'Generated user data must survive a real package update.\n');
   checks.push('fresh ephemeral debug endpoint exposes actual updated shell and current version');
   if (await page.$('#configuration-setup[open]')) await page.click('#configuration-cancel');
@@ -228,7 +248,7 @@ try {
   await fs.writeFile(path.join(out, 'main.log'), logs);
   await fs.writeFile(path.join(out, 'debug-endpoints.json'), JSON.stringify(debugEndpoints, null, 2));
   await fs.writeFile(path.join(out, 'page-events.json'), JSON.stringify(pageEvents, null, 2));
-  const report = {ok: !error, checks, error, packageInputs,scope:oldInput?'Real distinct old/new package code with synthetic isolated version/feed metadata; not a public release or user installation':'Fresh same-source packages with synthetic isolated version/feed metadata'};
+  const report = {ok: !error, mode, checks, error, packageInputs,scope:oldInput?'Explicit package inputs with synthetic isolated version/feed metadata; not a public release or user installation':'Fresh same-source packages with synthetic isolated version/feed metadata'};
   await fs.writeFile(path.join(out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
   console.log(JSON.stringify({out, ...report}, null, 2)); process.exitCode = error ? 1 : 0;
 }

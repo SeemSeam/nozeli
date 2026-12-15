@@ -278,7 +278,9 @@ export class IsolatedPreviewManager{
     if(slot.closed)return;slot.closed=true;slot.cancel?.(fail('预览请求已取消。'));
     if(this.slots.get(slot.id)===slot)this.slots.delete(slot.id);if(this.pending.get(slot.id)===slot)this.pending.delete(slot.id);
     if(slot.container){try{slot.parentWindow?.contentView.removeChildView(slot.container);if(slot.view)slot.container.removeChildView(slot.view);}catch{}}
-    if(slot.view){const wc=slot.view.webContents;if(!wc.isDestroyed())wc.close({waitForBeforeUnload:false});}
+    // On app quit Electron can release the guest before its owning workspace.
+    const wc=slot.view?.webContents;
+    if(wc&&!wc.isDestroyed())wc.close({waitForBeforeUnload:false});
     if(slot.protocolHandled)slot.session.protocol.unhandle('https');slot.files.clear();
   }
   bounds(slot,bounds){

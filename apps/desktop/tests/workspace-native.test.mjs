@@ -37,6 +37,31 @@ host.storage=new Proxy(storage,{get(target,key){const value=Reflect.get(target,k
 const stateHost=new DesktopHost(directory);stateHost.storage=host.storage;stateHost.requireRegisteredProject=id=>host.requireRegisteredProject(id);host.readState=id=>stateHost.readState(id);
 const native=new WorkspaceNative({BrowserWindow:Window,WebContentsView:View,screen:{getDisplayMatching:()=>({workArea:{x:-1920,y:0,width:1920,height:1080}})},origin:'http://127.0.0.1:9000/',userDataDir:directory,host});const root=native.registerShell(new Window());root.projectId='p';root.ready=true;native.layouts.set('p',createLayout('p',{workspace:{minimized:true}}));return {native,root};}
 function receipt(native,r,ok=true){r.ready=true;r.wc.onSend=(channel,payload)=>{if(channel==='nozeli:flush')queueMicrotask(()=>native.acknowledge(r,{requestId:payload?.requestId??payload,ok}));};}
+test('workspace destruction releases all previews even when Electron already released a guest',async t=>{
+ const {native,root}=await fixture(t);
+ const preview=new IsolatedPreviewManager({workspace:native});native.isolatedPreview=preview;
+ const unhandled=[],closed=[];
+ for(const id of ['missing','destroyed','live']){
+  const guest=new View(),slot=previewSlot(guest,root,root.win,id);
+  slot.files.set('index.html',{});
+  slot.protocolHandled=true;
+  slot.session={protocol:{unhandle:scheme=>unhandled.push([id,scheme])}};
+  guest.webContents.isDestroyed=()=>id==='destroyed';
+  guest.webContents.close=options=>closed.push([id,options]);
+  if(id==='missing')guest.webContents=undefined;
+  (id==='live'?preview.pending:preview.slots).set(id,slot);
+ }
+ const guests=[...preview.slots.values(),...preview.pending.values()];
+ root.win.destroy();
+ assert.equal(root.dead,true);assert.equal(native.senders.has(root.wc.id),false);
+ assert.equal(preview.slots.size,0);assert.equal(preview.pending.size,0);
+ for(const slot of guests){
+  assert.equal(slot.files.size,0);assert.equal(slot.container.children.length,0);
+  preview.close(slot);
+ }
+ assert.deepEqual(unhandled,[['missing','https'],['destroyed','https'],['live','https']]);
+ assert.deepEqual(closed,[['live',{waitForBeforeUnload:false}]]);
+});
 test('strict project close keeps live surfaces when interactive terminal cleanup is unconfirmed',async t=>{
  const {native,root}=await fixture(t);receipt(native,root);
  native.projectTerminals.stopProject=async()=>{throw Object.assign(Error('terminal exit not confirmed'),{code:'TERMINAL_CLEANUP_INCOMPLETE'});};
