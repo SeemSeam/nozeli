@@ -65,7 +65,7 @@ test('workspace answer cannot be applied to an ended question or a replacement o
  const {manager,id}=await fixture(t),state=empty();
  state.agents=[{target:'frontdesk',ownerId:'old-owner',threadId:'thread',interactions:[{id:'question',method:'approve',title:'批准高危删除？'}]}];
  const initial=await manager.attentionState(id,state,{connected:true}),todo=initial.todos[0];
- let applied=false;const controller={snapshot:()=>state,stop:async()=>{},respondInteraction:async()=>{applied=true;}};
+ let applied=false;const controller={snapshot:()=>state,stop:async()=>({confirmationComplete:true}),respondInteraction:async()=>{applied=true;}};
  manager.controllers.set(id,controller);t.after(()=>manager.controllers.delete(id));
  state.agents=[{target:'frontdesk',ownerId:'new-owner',threadId:'new-thread',interactions:[{id:'new-question',method:'approve',title:'另一项高危授权'}]}];
  await assert.rejects(manager.respondAttention(id,{todoId:todo.id,answer:true}),e=>e.code==='ATTENTION_STALE');
@@ -79,7 +79,7 @@ test('native draft backup failure or concurrent edits cannot discard original te
  const {manager,host,id}=await fixture(t),state=empty();
  state.nativeDraftTargets=['frontdesk'];state.jobs=[{id:'job',target:'frontdesk',status:'queued'}];state.agents=[{target:'frontdesk',ownerId:'owner',threadId:'thread'}];
  let nativeText='original unsent';
- const controller={snapshot:()=>state,stop:async()=>{},readNativeDraft:async()=>({text:nativeText}),replaceNativeDraft:async(target,owner,expected,text)=>{assert.equal(nativeText,expected);nativeText=text;return {text};}};
+ const controller={snapshot:()=>state,stop:async()=>({confirmationComplete:true}),readNativeDraft:async()=>({text:nativeText}),replaceNativeDraft:async(target,owner,expected,text)=>{assert.equal(nativeText,expected);nativeText=text;return {text};}};
  manager.controllers.set(id,controller);
  const todo=(await manager.attentionState(id,state,{connected:true})).todos.find(t=>t.destination?.kind==='native-draft');
  const put=host.storage.putLocal.bind(host.storage),backupKey='managed:attention-native-draft:'+todo.id;
@@ -113,7 +113,7 @@ test('phase-scoped acknowledgement is atomic across native asks and business rep
  state.agents=[{target:'frontdesk',ownerId:'owner',threadId:'thread',interactions:[{id:'question',method:'askDialog',title:'请选择路线',detail:'A/B'}]}];
  state.works=[{id:'work',name:'业务报告样本',status:'review',revision:1}];
  state.todos=[{id:'biz-result',kind:'result',status:'open',workId:'work',revision:1,text:'业务结果待审查 · SEEDED_BUSINESS_RESULT'}];
- const controller={snapshot:()=>state,store:{state},stop:async()=>{}};
+ const controller={snapshot:()=>state,store:{state},stop:async()=>({confirmationComplete:true})};
  manager.controllers.set(id,controller);t.after(()=>manager.controllers.delete(id));
  const initial=await manager.attentionState(id,state,{connected:true});
  const nativeTodo=initial.todos.find(todo=>todo.origin==='instance-attention'&&todo.destination?.kind==='conversation');

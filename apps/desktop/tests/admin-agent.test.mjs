@@ -30,7 +30,7 @@ async function fixture(t,{offline=false,onDefaultsSaved}={}){
  for(const p of projects){await fs.mkdir(p.root);await fs.writeFile(path.join(p.root,'private.txt'),'PROJECT_PRIVATE_'+p.id);}
  const worker={request:async method=>{
   if(method==='models')return {models:[{provider:'local-fixture',modelId:'scripted',name:'Scripted',authed:true,reasoning:true,thinkingLevels:['off','low','high']}]};
-  if(method==='providerList')return {providers:[{provider:'local-fixture',hasApiKey:true,apiKey:'NEVER_EXPOSE_CREDENTIAL',baseUrl:'https://user:NEVER_EXPOSE_CREDENTIAL@example.test',models:[]}]};
+  if(method==='providerList')return {providers:[{provider:'local-fixture',hasApiKey:true,apiKey:'NEVER_EXPOSE_CREDENTIAL',baseUrl:'https://user:NEVER_EXPOSE_CREDENTIAL@example.test',models:[{id:'scripted',name:'Scripted',reasoning:true}]}]};
   if(method==='authList')return {credentials:[{provider:'local-fixture',type:'api_key',hasAuth:true,key:'NEVER_EXPOSE_CREDENTIAL'}]};
   throw Error('unexpected worker operation '+method);
  }};
