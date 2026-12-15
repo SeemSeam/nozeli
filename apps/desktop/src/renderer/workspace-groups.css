@@ -36,8 +36,7 @@ html[data-workspace-kind=document] #reader #secondary-path,
 .workspace-narrow .workspace-split{display:contents}.workspace-narrow .workspace-divider,.workspace-narrow .workspace-pane:not(.is-focused){display:none}
 html[data-workspace-role=detached] #workspace-groups{position:fixed;inset:0}
 html[data-workspace-role=shell] #reader{display:flex;flex-direction:column;min-width:0}html[data-workspace-role=shell] #work-surface{display:none}
-.workspace-open-editor-list{display:flex;flex-direction:column}.workspace-open-editor-row{display:flex;gap:4px;align-items:center}#workspace-open-editors .workspace-open-editor-row>[data-editor-view]{width:auto;flex:1;text-align:left}#workspace-open-editors .workspace-open-editor-row>[data-editor-close]{width:24px;flex:0 0 24px;text-align:center}.workspace-open-editor-row button{font-size:11px;padding:3px 5px}
-.workspace-narrow .workspace-pane{min-width:0;min-height:0}.workspace-open-editor-row>[data-editor-view]{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.workspace-open-editor-row small{color:var(--muted,#777);font-size:10px}.workspace-open-editor-row [data-missing=true]::after{content:' · 缺失';color:var(--danger,#b43b39)}.workspace-open-editor-row [data-missing=unavailable]::after{content:' · 暂不可用'}
+.workspace-narrow .workspace-pane{min-width:0;min-height:0}
 .workspace-pane-header [data-workspace-content-tools]{color:var(--muted);font-size:11px}
 @media(max-width:600px){.workspace-pane-header button{padding-inline:5px}}
 html[data-workspace-role=shell] .topbar,.nozeli-draggable{-webkit-app-region:drag}
@@ -79,5 +78,3 @@ html[data-platform=darwin][data-workspace-role=shell] .topbar .project-navigatio
 html[data-platform=darwin][data-workspace-role=shell] .topbar .project-name{display:block;text-align:center}
 html[data-platform=darwin][data-workspace-role=shell] .app.focus-mode{padding-top:38px;box-sizing:border-box}
 html[data-platform=darwin][data-workspace-role=shell] .app.focus-mode>.topbar{display:flex;position:absolute;inset:0 0 auto;height:38px}
-.workspace-open-editor-row>[data-editor-close].ui-icon-button{width:24px;min-width:24px;height:24px;min-height:24px;flex:0 0 24px;padding:2px}
-.workspace-open-editor-row>[data-editor-close] .ui-icon{width:14px;height:14px}

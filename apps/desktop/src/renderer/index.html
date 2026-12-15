@@ -30,10 +30,10 @@
         <button type="button" id="open-settings" class="rail-action rail-settings" aria-label="设置" aria-haspopup="dialog" aria-controls="settings-dialog" title="设置">设置</button>
       </div>
     </nav>
-    <aside class="files" id="files">
+    <aside class="files" id="files" aria-label="文件">
       <button type="button" id="file-toggle" class="file-toggle edge-toggle" aria-expanded="true" aria-controls="file-tree" aria-label="收起项目文件" title="收起项目文件"></button>
-      <input id="file-filter" class="file-filter" aria-label="筛选项目文件" placeholder="查找文件…">
-      <div id="file-tree" class="file-tree" role="tree"></div>
+      <input id="file-filter" class="file-filter" aria-label="搜索文件名、路径和正文" placeholder="搜索项目…" autocomplete="off" spellcheck="false">
+      <div id="file-tree" class="file-tree" role="tree" aria-label="项目文件"></div>
       <button id="open-folder" class="text-button" type="button">打开项目文件夹</button>
       <p class="file-foot">真实文件 · 自动保存</p>
     </aside>
@@ -184,6 +184,8 @@
           </dl>
           <h4>工作区</h4>
           <dl class="settings-shortcuts">
+            <dt>快速打开文件</dt><dd><kbd data-modifier>Ctrl / Cmd</kbd> + <kbd>P</kbd></dd>
+            <dt>搜索项目</dt><dd><kbd data-modifier>Ctrl / Cmd</kbd> + <kbd>Shift</kbd> + <kbd>F</kbd></dd>
             <dt>切换 Zen 专注模式</dt><dd><kbd data-modifier>Ctrl / Cmd</kbd> + <kbd>Shift</kbd> + <kbd>F11</kbd></dd>
             <dt>退出专注模式</dt><dd><kbd>Esc</kbd></dd>
           </dl>

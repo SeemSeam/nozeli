@@ -38,7 +38,12 @@ try{
  for(let i=0;i<150;i++){try{browser=await puppeteer.connect({browserURL:`http://127.0.0.1:${port}`,defaultViewport:null});break;}catch{}await new Promise(r=>setTimeout(r,100));}assert(browser,log);
  const page=await waitForDesktopPage(browser);const errors=[];page.on('pageerror',e=>errors.push(e.message));await prepareReading(page);
  if(projectId){const recent=`#recent button[data-project-id="${projectId}"]`;await page.waitForSelector(recent,{visible:true});await page.click(recent);await page.waitForSelector(`${recent}[aria-current="true"]`);}
- else{await page.click('#pick-project');await waitForReadingProject(page,project);}
+ else{
+   // Initial registration journals over 2,100 real files before activation.
+   const timeout=page.getDefaultTimeout();page.setDefaultTimeout(120000);
+   try{await page.locator('#pick-project').click();await waitForReadingProject(page,project);}
+   finally{page.setDefaultTimeout(timeout);}
+ }
  console.log('Navigator project selected');
  const scrollTree=async bottom=>{await page.$eval('#file-tree',(tree,bottom)=>{tree.scrollTop=bottom?tree.scrollHeight:0;tree.dispatchEvent(new Event('scroll'));},bottom);await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));};
  const loadNext=selector=>page.$eval(selector,node=>{
@@ -48,6 +53,8 @@ try{
  });
  const revealTree=async selector=>{await scrollTree(false);for(let i=0;i<300;i++){if(await page.$(selector))return;const moved=await page.$eval('#file-tree',tree=>{const before=tree.scrollTop;tree.scrollTop+=Math.max(32,tree.clientHeight-32);tree.dispatchEvent(new Event('scroll'));return tree.scrollTop!==before;});await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));if(!moved)break;}const evidence=await page.$eval('#file-tree',tree=>({scrollTop:tree.scrollTop,scrollHeight:tree.scrollHeight,height:tree.clientHeight,rows:[...tree.querySelectorAll('button')].map(n=>({path:n.dataset.path,parent:n.dataset.parent,index:n.dataset.index,disabled:n.disabled}))}));assert(await page.$(selector),`virtual row not found: ${selector}; ${JSON.stringify(evidence)}`);};
  await page.waitForSelector('#file-tree [data-path="deep"]');
+ assert.equal(await page.$eval('#file-tree-heading',n=>n.getClientRects().length>0&&n.textContent==='项目文件'),true);
+ assert.equal(await page.$eval('#workspace-open-editors',n=>n.getClientRects().length),0,'no empty opened section for a fresh project');
  assert.equal(await page.$('#file-tree [data-path="deep/nested.txt"]'),null,'collapsed child has no DOM row');
  await page.click('#file-tree [data-path="deep"]');await page.waitForSelector('#file-tree [data-path="deep/nested.txt"]');
  await page.click('#file-tree [data-path="deep"]');assert.equal(await page.$('#file-tree [data-path="deep/nested.txt"]'),null);
@@ -56,8 +63,17 @@ try{
  await page.waitForFunction(()=>!document.querySelector('#file-tree .tree-load-more[data-parent=""]'));
  await scrollTree(true);await page.waitForSelector(lastRoot);await scrollTree(false);
  const a='#file-tree [data-path="file-000.txt"]',b='#file-tree [data-path="file-001.txt"]';
- await page.click(a);await page.keyboard.down('Control');await page.click(b);await page.keyboard.up('Control');
+ await page.click(a);
+ await page.waitForSelector('#workspace-open-editors [aria-current=true]',{visible:true});
+ await page.keyboard.down('Control');try{await page.click(b);}finally{await page.keyboard.up('Control');}
  assert.equal(await page.$$eval('#file-tree [aria-selected="true"]',ns=>ns.length),2);
+ await page.waitForSelector(a+'[aria-current=true]',{visible:true});
+ assert.equal(await page.$eval(b,n=>n.getAttribute('aria-current')),'false','multi-select does not switch the current editor');
+ assert.match(await page.$eval('#workspace-open-editors summary',n=>n.textContent),/已打开\s*1$/);
+ await page.type('#file-filter','nested');
+ await page.waitForSelector('#files.project-search-active');
+ assert.equal(await page.$$eval('#workspace-open-editors,#file-tree-heading,#file-tree',nodes=>nodes.some(n=>n.getClientRects().length>0)),false,'inline search owns the whole sidebar');
+ await page.keyboard.press('Escape');await page.waitForSelector(b,{visible:true});
  await page.click(b,{button:'right'});await page.click('#file-tree-menu [data-command="hide"]');await page.waitForSelector('#file-tree-dialog[open]');await page.click('#file-tree-dialog button[type="submit"]');await page.waitForFunction(()=>!document.querySelector('#file-tree [data-path="file-000.txt"]'));
  await page.keyboard.down('Control');await page.keyboard.press('p');await page.keyboard.up('Control');await page.waitForSelector('#quick-open[open]');await page.type('#quick-open-input','nested');await page.waitForSelector('#project-search-results [data-path="deep/nested.txt"][data-open-target="current"]');
  await page.focus('#quick-open-input');await page.keyboard.press('ArrowDown');assert.equal(await page.evaluate(()=>document.activeElement.dataset.path),'deep/nested.txt');
@@ -103,8 +119,14 @@ try{
  await revealTree('#file-tree [data-path="deep/external.txt"]');
  await page.keyboard.down('Control');await page.keyboard.press('p');await page.keyboard.up('Control');await page.waitForSelector('#quick-open[open]');await page.type('#quick-open-input','entry-2104');await page.waitForSelector('#project-search-results [data-path="bulk/entry-2104.txt"]');await page.keyboard.press('Enter');
  await page.waitForSelector('#quick-open[open]',{hidden:true});
- const editor='#workspace-open-editors button[data-editor-view][title="bulk/entry-2104.txt"]';
- await page.waitForSelector(editor,{visible:true});await page.click(editor,{button:'right'});
+ const editor='#workspace-open-editors button[data-editor-view][data-ui-hint="bulk/entry-2104.txt"]';
+ await page.waitForSelector(editor,{visible:true});await page.focus(editor);
+ assert.equal(await page.$eval(editor+' .file-type-icon',n=>n.dataset.fileIcon),'text');
+ await page.keyboard.down('Shift');try{await page.keyboard.press('F10');}finally{await page.keyboard.up('Shift');}
+ await page.waitForSelector('#navigator-editor-menu:not([hidden]) [data-command=locate]',{visible:true});
+ await page.keyboard.press('End');assert.equal(await page.evaluate(()=>document.activeElement.dataset.command),'close');
+ await page.keyboard.press('Escape');assert(await page.$eval(editor,n=>n===document.activeElement),'dismissal restores the editor');
+ await page.locator(editor).click({button:'right'});
  const locate='#navigator-editor-menu [data-command="locate"]';await page.waitForSelector(locate,{visible:true});await page.click(locate);
  await page.waitForFunction(()=>document.activeElement.dataset.path==='bulk/entry-2104.txt');assert((await page.$$('#file-tree button')).length<=100,'locator pages through without mounting all rows');
  const pathToMirror='bulk/entry-2104.txt';
@@ -116,8 +138,10 @@ try{
    const selector=`#file-tree button[data-path=${JSON.stringify(file)}]`;
    if(!await page.$(selector))await revealTree(selector);
    await page.focus(selector);assert.equal(await page.evaluate(()=>document.activeElement.dataset.path),file);
+   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
    await page.keyboard.down('Shift');try{await page.keyboard.press('F10');}finally{await page.keyboard.up('Shift');}
-   await page.$eval(`#file-tree-menu:not([hidden]) button[data-command=${JSON.stringify(command)}]`,node=>{
+   await page.$eval('#file-tree-menu:not([hidden]) button[data-command="openWith"]',node=>node.click());
+   await page.$eval(`.nozeli-submenu button[data-command=${JSON.stringify(command)}]`,node=>{
      if(node.disabled||!node.getClientRects().length)throw Error('Placement action is not available');
      node.click();
    });
@@ -127,6 +151,9 @@ try{
  const split=await changed(beforeMirror),target=panes(split.mainRoot).find(g=>!panes(beforeMirror.mainRoot).some(old=>old.id===g.id));
  const reader=split.views[target.activeViewId];
  assert.equal(reader.readOnly,true);assert.equal(reader.sourceViewId,ownerView.id);
+ await page.waitForSelector(`#workspace-open-editors [data-editor-view="${reader.id}"]`,{visible:true});
+ assert.match(await page.$eval(`[data-editor-view="${reader.id}"] .open-file-detail`,node=>node.textContent),/只读/);
+ assert.equal(await page.$eval('#workspace-open-editors .navigator-count',n=>Number(n.textContent)),Object.values(split.views).filter(v=>v.kind!=='conversation').length);
  const targetCommand=`group:${target.id}`,freshFile='deep/nested.txt';
  await treeMenu(freshFile,targetCommand);
  const opened=await changed(split),groupOf=state=>panes(state.mainRoot).find(g=>g.id===target.id);

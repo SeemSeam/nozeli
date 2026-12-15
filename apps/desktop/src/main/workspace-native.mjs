@@ -657,8 +657,17 @@ export class WorkspaceNative {
       if(affected.some(s=>recoveryHeld(s)||s.transferring||s.held))throw fail('TRANSFER_HELD','请先处理源文档的恢复保护。');
       for(const s of affected){s.transferring=true;s.wc.send('nozeli:workspace-control',{type:'transfer-hold',held:true});}
       let moved=false;
+      const releases=[];
       try{
-        await this.flush(affected);for(const s of affected)s.held=true;
+        await this.flush(affected);
+        // Session flush retains recovery data. Rename and move must also write
+        // the current editor buffer to its old path before changing identity.
+        if(payload.action!=='trash'){
+          for(const relPath of new Set(affected.map(s=>s.relPath))){
+            releases.push(await this.syncDocument({projectId:payload.projectId,relPath,hold:true}));
+          }
+        }
+        for(const s of affected)s.held=true;
         if(payload.action==='trash')for(const s of affected){
           const file=await this.host.readFile(s.projectId,s.relPath);
           if(file.diskPresent===false||typeof file.digest!=='string'||!file.digest)throw fail('RESOURCE_MISSING','Cannot verify the original file before moving it to trash.');
@@ -678,7 +687,10 @@ export class WorkspaceNative {
         }
         this.layouts.set(payload.projectId,next);await this.persist(next);await this.reconcile(next);this.changed(next);return result;
       }catch(error){if(moved||error.committed||error.details?.committed||error.commitUnknown||error.code==='STORAGE_RESULT_UNKNOWN'){for(const s of affected)s.recoveryHeld=true;}throw error;}
-      finally{for(const s of affected){s.transferring=false;s.held=recoveryHeld(s);if(!s.dead)s.wc.send('nozeli:workspace-control',{type:'transfer-hold',held:s.held});}}
+      finally{
+        for(const release of releases)release();
+        for(const s of affected){s.transferring=false;s.held=recoveryHeld(s);if(!s.dead)s.wc.send('nozeli:workspace-control',{type:'transfer-hold',held:s.held});}
+      }
     });
   }
   async mutateTreeSame(payload,operation){

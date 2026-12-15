@@ -541,7 +541,9 @@ async function main() {
   const searchEnv={};for(const key of ['SystemRoot','WINDIR','TEMP','TMP','HOME','XDG_CACHE_HOME'])if(process.env[key])searchEnv[key]=process.env[key];
   if(piRuntime?.env?.ELECTRON_RUN_AS_NODE)searchEnv.ELECTRON_RUN_AS_NODE=piRuntime.env.ELECTRON_RUN_AS_NODE;
   const readSearchDocument=piRuntime?createSearchDocumentReader({command:piRuntime.command,env:searchEnv}):async()=>{throw new HostError('SEARCH_RUNTIME','独立文档提取运行时不可用，文本搜索不受影响。');};
-  const projectSearch=new ProjectSearchSessions({host,workspace:workspaceNative,engine:new ProjectSearchEngine({host,readDocument:readSearchDocument}),readDocument:readSearchDocument});
+  const projectSearch=new ProjectSearchSessions({host,workspace:workspaceNative,engine:new ProjectSearchEngine({
+    host,readDocument:readSearchDocument,readLabels:async projectId=>(await fileTreeOps.labels({projectId})).labels,
+  }),readDocument:readSearchDocument});
   ipcMain.handle('nozeli:file-drop',async(event,paths)=>{
     try{
       const scope=trusted(event,'tree.mutate',{}),projectId=scope.projectId,generation=scope.generation;
@@ -1028,13 +1030,20 @@ async function main() {
         return {ok:true,value};
       }
       if (op === 'tree.menu' || op === 'tree.path') {
+        const generation=scope.generation;
         const project = await host.requireProject(payload?.projectId);
         const rel = payload?.relPath ?? '';
         const abs = await fileTreeOps.locate(project, rel, true);
         if (op === 'tree.path') {
           if (payload.action === 'openExternal') {
-            if(!(await fs.lstat(abs)).isFile())throw new Error('请选择一个现有文件。');
-            const error=await shell.openPath(abs);if(error)throw new Error('系统默认应用未能打开文件：'+error);
+            // The file tree lives in the shell, not in the document's writer.
+            const release=scope.role==='shell'?await syncDocument({projectId:project.id,relPath:rel,hold:true}):null;
+            try{
+              const current=await fileTreeOps.locate(project,rel,true);
+              if(current!==abs||!(await fs.lstat(current)).isFile())throw new Error('请选择一个现有文件。');
+              if(scope.dead||scope.generation!==generation||scope.projectId!==project.id)throw new HostError('PROJECT_SCOPE_DENIED','项目已切换。');
+              const error=await shell.openPath(current);if(error)throw new Error('系统默认应用未能打开文件：'+error);
+            }finally{release?.();}
           }
           else if (payload.action === 'reveal') shell.showItemInFolder(abs);
           else if (payload.action === 'relativePath') await clipboard.writeText(rel || '.');

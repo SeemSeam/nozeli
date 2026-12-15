@@ -43,17 +43,17 @@ test('失败、覆盖不足、停止或进行中均不报完整零命中',()=>{
 
 const options={query:'本地.+备注',mode:'content',include:'*.md',exclude:'备份/**',regex:true,caseSensitive:true,wholeWord:false};
 const write={projectId:'A',relPath:'笔记.md'};
-function fixture(t){
+function fixture(t,initial=options){
   t.mock.timers.enable({apis:['setTimeout']});
   const state={projectId:'A',available:true,requests:[],cancellations:[]};
   state.queue=createSearchQueue({projectId:()=>state.projectId,canSearch:()=>state.available,
     invoke:async(op,payload)=>state.cancellations.push({op,...payload}),run:token=>state.requests.push(token)});
-  state.queue.schedule(options);state.queue.flush();
+  state.queue.schedule(initial);state.queue.flush();
   return state;
 }
 
-test('写回立即废止旧请求，连续通知只重发一次，零命中后重加仍可刷新',t=>{
-  const {queue,requests,cancellations}=fixture(t);
+for(const mode of ['all','content'])test(`${mode} 写回立即废止旧请求，连续通知只重发一次，零命中后重加仍可刷新`,t=>{
+  const {queue,requests,cancellations}=fixture(t,{...options,mode});
   const [old]=requests;
   assert.equal(queue.refresh({...write,projectId:'B'}),false);
   assert.equal(queue.refresh({projectId:'A'}),false);
@@ -67,7 +67,7 @@ test('写回立即废止旧请求，连续通知只重发一次，零命中后�
   assert.equal(requests.length,1);
   t.mock.timers.tick(500);
   assert.equal(requests.length,2);
-  assert.deepEqual(requests[1].options,options);
+  assert.deepEqual(requests[1].options,{...options,mode});
   requests[1].running=false; // Last poll completed without any matches.
   assert.equal(queue.busy,false);
   assert.equal(queue.refresh(write),true);

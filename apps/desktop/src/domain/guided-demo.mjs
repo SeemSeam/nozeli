@@ -8,7 +8,7 @@ const lesson=(section,rows)=>rows.map(([id,caption,hintTitle,hintDetail,semantic
 export const demoSteps=[
  ...lesson('01 · 认识工作台',[
   ['map-project','查看项目栏','先确认当前项目','从左侧项目栏切换项目。演示使用独立的示例副本，不会改动你的项目。','ui.map-project'],
-  ['map-files','展开项目文件','按文件名或正文找材料','在左侧文件树里打开文件。只记得文中一句话时，把搜索范围切到「正文」。','ui.map-files'],
+  ['map-files','展开项目文件','按文件名或正文找材料','在左侧搜索框输入文件名、路径或文中的一句话。点击文件名打开文件，点击匹配的文字跳到原文。','ui.map-files'],
   ['map-workspace','查看中央工作区','在工作区阅读和编辑','打开的文件会显示在中央。审核任务时，也在这里查看报告和文件差异。','ui.map-workspace'],
   ['map-conversation','打开项目对话','写好问题再发送','在项目对话里输入问题，点「发送」才会提问。演示只用本地固定回复，不调用模型。','ui.map-conversation'],
   ['map-todos','展开工作与待办','区分进度和待办','右侧「工作追踪」显示任务进度。「待你决定」列出需要你回答的问题和审核的成果。','ui.map-todos'],

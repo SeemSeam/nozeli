@@ -47,25 +47,50 @@ try {
   await prepareReading(page);
 
   await page.click('#pick-project');
+  const reopen=async()=>{
+    const id=await page.$eval('#recent button[aria-current="true"]',node=>node.dataset.projectId);
+    await page.reload();await prepareReading(page);
+    await page.locator(`#recent button[data-project-id="${id}"]`).click();
+  };
   await page.waitForSelector('#file-tree button');await page.evaluate(() => { if (document.body.classList.contains('provider-console-open')) document.querySelector('#provider-console-close').click(); });
   const selector = rel => '#file-tree button[data-path="' + rel + '"]';
-  const command=async(rel,action)=>{await page.waitForFunction(()=>window.__fileTreeIdle?.());await page.click(selector(rel),{button:'right'});await page.waitForSelector('#file-tree-menu [data-command="'+action+'"]',{visible:true});await page.click('#file-tree-menu [data-command="'+action+'"]');};
-  const hidden=rel=>page.$eval(selector(rel),n=>n.hidden);
-  await command('src','collapse');await page.waitForFunction(()=>document.querySelector('#file-tree button[data-path="src"]').getAttribute('aria-expanded')==='false');
+  const command=async(rel,action)=>{
+    await page.waitForFunction(()=>window.__fileTreeIdle?.());await page.click(selector(rel),{button:'right'});
+    const view=action==='collapse'||action==='refresh';
+    if(view)await page.click('#file-tree-menu [data-command=treeView]');
+    await page.locator(`${view?'.nozeli-submenu':'#file-tree-menu'} [data-command="${action}"]`).click();
+  };
+  const hidden=rel=>page.evaluate(sel=>!document.querySelector(sel)?.getClientRects().length,selector(rel));
+  const result=rel=>`#project-search-results button[data-open-target="current"][data-path="${rel}"]`;
+  const clearSearch=async()=>{
+    await page.focus('#file-filter');await page.keyboard.press('Escape');
+    await page.waitForSelector(selector('src'),{visible:true});
+  };
+  for(const rel of ['src','src/deep','src/deep/more']){
+    await page.waitForSelector(selector(rel),{visible:true});
+    if(await page.$eval(selector(rel),n=>n.getAttribute('aria-expanded')==='false'))await page.click(selector(rel));
+  }
+  await page.waitForSelector(selector('src/deep/more/a.txt'),{visible:true});
+  await command('src','collapse');await page.waitForSelector(selector('src')+'[aria-expanded="false"]');
   assert.equal(await hidden('src/deep'),true);assert.equal(await hidden('src/deep/more/a.txt'),true);
-  await page.click(selector('src'));assert.equal(await hidden('src/deep'),false);assert.equal(await hidden('src/deep/more'),true);
-  await page.click(selector('src/deep'));assert.equal(await hidden('src/deep/more'),false);assert.equal(await hidden('src/deep/more/a.txt'),true);
+  await page.click(selector('src'));await page.waitForSelector(selector('src/deep')+'[aria-expanded="false"]',{visible:true});assert.equal(await hidden('src/deep/more'),true);
+  await page.click(selector('src/deep'));await page.waitForSelector(selector('src/deep/more')+'[aria-expanded="false"]',{visible:true});assert.equal(await hidden('src/deep/more/a.txt'),true);
   checks.push('collapse subtree closes all nested levels and reopening parent preserves child collapse');
-  await page.type('#file-filter','a.txt');await page.waitForFunction(()=>!document.querySelector('#file-tree button[data-path="src/deep/more/a.txt"]').hidden);
-  await command('src','collapse');await page.waitForFunction(()=>document.querySelector('#file-tree button[data-path="src/deep/more/a.txt"]').hidden);
-  await command('src','refresh');await page.waitForFunction(()=>document.querySelector('#file-tree button[data-path="src"]').getAttribute('aria-expanded')==='false');assert.equal(await hidden('src/deep/more/a.txt'),true);
-  await page.$eval('#file-filter',n=>{n.value='';n.dispatchEvent(new Event('input',{bubbles:true}));});
-  await page.reload();await prepareReading(page);await page.waitForSelector(selector('src'));assert.equal(await hidden('src/deep'),true);
-  checks.push('collapse works in search results, survives refresh, query clearing and reload');
+  await page.type('#file-filter','a.txt');await page.waitForSelector(result('src/deep/more/a.txt'),{visible:true});
+  // Unified results replace the tree, so collapse from the panel while the query is active.
+  await page.click('#file-tree-more');await page.click('#file-tree-menu [data-command="collapse"]');
+  await page.waitForFunction(()=>window.__fileTreeIdle?.());
+  await page.waitForSelector(result('src/deep/more/a.txt'),{visible:true});await clearSearch();
+  await page.waitForSelector(selector('src')+'[aria-expanded="false"]',{visible:true});
+  await command('src','refresh');await page.waitForFunction(()=>window.__fileTreeIdle?.());
+  await page.waitForSelector(selector('src')+'[aria-expanded="false"]');assert.equal(await hidden('src/deep/more/a.txt'),true);
+  await reopen();await page.waitForSelector(selector('src')+'[aria-expanded="false"]');assert.equal(await hidden('src/deep'),true);
+  checks.push('collapse keeps search results accessible and survives query clearing, refresh and reload');
 
   // The root toolbar opens the root menu without blank-space hit testing or
   // relying on platform delivery of the ContextMenu key after reload.
   if(await page.$eval('#app',n=>n.classList.contains('narrow-layout')?!n.classList.contains('drawer-files-open'):n.classList.contains('files-collapsed')))await page.click('#file-toggle');
+  await page.click(selector('src'));await page.waitForSelector(selector('src/deep'),{visible:true});
   await page.waitForSelector('#file-tree-more',{visible:true});await page.click('#file-tree-more');await page.waitForSelector('#file-tree-menu [data-command="collapse"]',{visible:true});await page.click('#file-tree-menu [data-command="collapse"]');
   await page.waitForFunction(()=>[...document.querySelectorAll('#file-tree .dir')].every(n=>n.getAttribute('aria-expanded')==='false'));assert.equal(await hidden('top.txt'),false);checks.push('root context menu collapses all folders while root files remain visible');
   await command('top.txt','label');await page.waitForSelector('#file-label-dialog[open]');
@@ -74,15 +99,22 @@ try {
   await page.screenshot({path:path.join(output,'01-label-editor.png')});
   await page.click('#file-label-save');await page.waitForSelector('#file-label-dialog:not([open])');await page.waitForSelector(selector('top.txt')+' [data-color="red"]');assert.ok(await page.$(selector('top.txt')+' [data-color="blue"]'));assert.ok(await page.$(selector('top.txt')+' .file-note-icon'));
   assert.equal(await page.evaluate(()=>window.__fileLabelInjected),undefined);assert.match(await page.$eval(selector('top.txt'),n=>n.title),/优先阅读/);assert.equal(await readFile(path.join(project,'top.txt'),'utf8'),'Top original');
-  await page.type('#file-filter','核心接口');assert.equal(await hidden('top.txt'),false);assert.equal(await hidden('src'),true);await page.$eval('#file-filter',n=>{n.value='';n.dispatchEvent(new Event('input',{bubbles:true}));});
-  checks.push('native file menu saves multiple colors/plain note safely; note search works and source unchanged');
+  await page.type('#file-filter','核心接口');await page.waitForSelector(result('top.txt'),{visible:true});
+  assert.equal(await page.$('#project-search-results button[data-path^="src/"]'),null);
+  assert.equal(await page.evaluate(()=>window.__fileLabelInjected),undefined);await clearSearch();
+  checks.push('file menu saves multiple colors/plain note safely; unified note search works and source is unchanged');
   await page.waitForFunction(()=>window.__fileTreeIdle?.());
   await command('top.txt','label');await page.waitForSelector('#file-label-dialog[open]');await page.click('#file-label-clear');await page.click('#file-label-cancel');assert.ok(await page.$(selector('top.txt')+' [data-color="red"]'));
   await page.waitForFunction(()=>window.__fileTreeIdle?.());await page.focus(selector('top.txt'));await page.keyboard.press('F2');await page.waitForSelector('#file-tree-dialog[open]');await page.$eval('#file-tree-name',n=>{n.value='已标记.txt';});await page.click('#file-tree-dialog button[type="submit"]');await page.waitForSelector(selector('已标记.txt')+' [data-color="red"]');
-  await page.waitForFunction(()=>window.__fileTreeIdle?.());await page.focus(selector('已标记.txt'));await page.keyboard.down('Control');await page.keyboard.press('c');await page.keyboard.press('v');await page.keyboard.up('Control');await page.waitForSelector(selector('已标记 副本.txt')+' [data-color="blue"]');
+  await page.waitForFunction(()=>window.__fileTreeIdle?.());await page.focus(selector('已标记.txt'));
+  await page.keyboard.down('Control');await page.keyboard.press('c');await page.keyboard.up('Control');
+  await page.waitForFunction(()=>window.__fileTreeIdle?.());
+  await page.keyboard.down('Control');await page.keyboard.press('v');await page.keyboard.up('Control');
+  await page.locator('#file-tree-dialog[open] button[type="submit"]').click();
+  await page.waitForSelector(selector('已标记 副本.txt')+' [data-color="blue"]');
   await command('已标记 副本.txt','label');await page.waitForSelector('#file-label-dialog[open]');await page.click('#file-label-clear');await page.click('#file-label-save');await page.waitForFunction(()=>!document.querySelector('#file-tree button[data-path="已标记 副本.txt"] .file-note-icon'));
   assert.ok(await page.$(selector('已标记.txt')+' [data-color="red"]'));checks.push('cancel preserves marks; rename and copy carry labels; clearing copied marks leaves original intact');
-  await page.reload();await prepareReading(page);await page.waitForSelector(selector('已标记.txt')+' [data-color="red"]');assert.match(await page.$eval(selector('已标记.txt'),n=>n.title),/核心接口/);
+  await reopen();await page.waitForSelector(selector('已标记.txt')+' [data-color="red"]');assert.match(await page.$eval(selector('已标记.txt'),n=>n.title),/核心接口/);
   await page.screenshot({path:path.join(output,'02-tree-labels.png')});checks.push('file colors and notes restore after reload');assert.deepEqual(errors,[]);
   await writeFile(path.join(output,'result.json'),JSON.stringify({passed:true,checks,output},null,2));console.log(JSON.stringify({passed:true,checks,output}));
   await page.evaluate(()=>window.nozeli.invoke('session.requestClose'));await Promise.race([exited,new Promise((_,reject)=>{const t=setTimeout(()=>reject(Error('shutdown timeout')),10000);t.unref();})]);

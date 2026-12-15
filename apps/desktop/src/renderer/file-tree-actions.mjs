@@ -1,6 +1,6 @@
 import {treeMenuItems} from '../main/file-tree-menu.mjs';
 import {mountContextMenu} from './context-menu.mjs';
-import {panelButton,panelMenuPosition,menuNotice} from './panel-menu.mjs';
+import {panelButton,panelMenuPosition} from './panel-menu.mjs';
 export function mountFileTreeActions({ invoke, projectId, perform, open, openAt, targets=()=>[], quickOpen, selection=()=>[], openExternal, label, collapse, refresh, toast, visibility, changeVisibility,dropFiles=files=>window.nozeli.fileDrop(files) }) {
   const tree = document.getElementById('file-tree');
   tree.tabIndex = 0;
@@ -8,11 +8,17 @@ export function mountFileTreeActions({ invoke, projectId, perform, open, openAt,
   const more=panelButton('file-tree-more','项目文件更多操作，也可在文件树右键');
   const filter=document.getElementById('file-filter');
   const row=document.createElement('div');row.className='file-navigation';filter.before(row);row.append(filter,more);
-  const popup=mountContextMenu({id:'file-tree-menu',label:'文件操作',onError:toast,onClose:()=>more.setAttribute('aria-expanded','false')});
+  let contextRow;
+  const popup=mountContextMenu({id:'file-tree-menu',label:'文件操作',onError:toast,onClose:()=>{
+    more.setAttribute('aria-expanded','false');
+    contextRow?.classList.remove('tree-context-target');contextRow=null;
+  }});
+  more.setAttribute('aria-controls','file-tree-menu');
   const dialog = document.createElement('dialog'); dialog.id = 'file-tree-dialog';
   const form = document.createElement('form');
   const title = document.createElement('h2'); title.id = 'file-tree-dialog-title'; dialog.setAttribute('aria-labelledby',title.id);
   const description = document.createElement('p');
+  description.id='file-tree-dialog-description';dialog.setAttribute('aria-describedby',description.id);
   const input = document.createElement('input'); input.id='file-tree-name';input.required=true; input.setAttribute('aria-label','名称');
   const writeLabel=document.createElement('label');writeLabel.hidden=true;
   const ownerWrite=document.createElement('input');ownerWrite.type='checkbox';ownerWrite.id='file-tree-owner-write';
@@ -20,10 +26,12 @@ export function mountFileTreeActions({ invoke, projectId, perform, open, openAt,
   const buttons = document.createElement('div');
   const cancel = document.createElement('button'); cancel.type='button';cancel.textContent='取消';
   const accept = document.createElement('button'); accept.type='submit';accept.textContent='确定';
+  cancel.className=accept.className='ui-action';
   buttons.append(cancel,accept);form.append(title,description,input,writeLabel,buttons);dialog.append(form);document.body.append(dialog);
   const ask = (label, value, deletion=false, permissions=null) => new Promise(resolve=>{
     title.textContent=label;description.textContent=permissions ? `“${value}” · 只更改所有者的写入权限。` : deletion ? `将“${value}”移至系统回收站。文件夹包含的所有文件也会移入；标签恢复资料会保留。` : '同名文件不会被覆盖。';
     input.hidden=input.disabled=deletion||!!permissions;input.value=value;accept.textContent=permissions?'应用':deletion?'移至回收站':'确定';
+    accept.dataset.uiAction=deletion?'danger':'primary';
     writeLabel.hidden=!permissions;ownerWrite.checked=!!permissions?.ownerWritable;
     const finish=value=>{form.onsubmit=null;cancel.onclick=null;dialog.oncancel=null;dialog.close();resolve(value);};
     form.onsubmit=e=>{e.preventDefault();finish(permissions?ownerWrite.checked:deletion?true:input.value);};cancel.onclick=()=>finish(null);dialog.oncancel=e=>{e.preventDefault();finish(null);};
@@ -32,6 +40,7 @@ export function mountFileTreeActions({ invoke, projectId, perform, open, openAt,
   const confirmBatch = (label,paths,destination='') => new Promise(resolve=>{
     const effect=destination?'不会覆盖同名文件；逐项执行，发生错误立即停止，已完成项不会回滚。':'只更改项目文件栏中的显示状态，不移动或删除实际文件。';
     title.textContent=label;description.textContent=`${paths.join('、')} → ${destination||'当前项目'}。${effect}`;writeLabel.hidden=true;input.hidden=true;input.disabled=true;accept.textContent='确认执行';
+    accept.dataset.uiAction='primary';
     const finish=value=>{form.onsubmit=null;cancel.onclick=null;dialog.oncancel=null;dialog.close();resolve(value);};form.onsubmit=e=>{e.preventDefault();finish(true);};cancel.onclick=()=>finish(false);dialog.oncancel=e=>{e.preventDefault();finish(false);};dialog.showModal();cancel.focus();
   });
   function topLevel(paths){
@@ -41,13 +50,20 @@ export function mountFileTreeActions({ invoke, projectId, perform, open, openAt,
       return !!path;
     });
   }
-  function sources(ctx){
-    if(ctx.paths)return ctx.paths;
+  function captureSelection(ctx){
+    if(!ctx.relPath)return;
     const chosen=selection();
-    return chosen.includes(ctx.relPath)?topLevel(chosen):[ctx.relPath];
+    if(chosen.length>1&&chosen.includes(ctx.relPath)){
+      ctx.selectionCount=chosen.length;
+      ctx.paths=topLevel(chosen);
+    }
   }
+  const sources=ctx=>ctx.paths||[ctx.relPath];
   const parent = rel => rel.split('/').slice(0,-1).join('/');
-  const target = node => ({ projectId:projectId(), relPath:node?.dataset.path || '', directory:!node || node.classList.contains('dir'), hidden:node?.dataset.hiddenRoot==='true' });
+  const target = node => ({
+    projectId:projectId(), relPath:node?.dataset.path || '', directory:!node || node.classList.contains('dir'),
+    hidden:node?.dataset.hiddenRoot==='true', expanded:node?.getAttribute('aria-expanded')==='true',
+  });
   const paint = () => {
     more.disabled=!projectId();
     const cuts=buffer?.projectId===projectId()&&buffer?.action==='cut'?buffer.sources:null;
@@ -67,6 +83,7 @@ export function mountFileTreeActions({ invoke, projectId, perform, open, openAt,
   };
   async function execute(action, ctx, dropped=null) {
     if(!action || busy || !ctx.projectId || ctx.projectId!==projectId()) return;
+    if(action==='trash'&&window.nozeli.platform==='win32')return;
     if(action==='rename'||action==='trash'){
       const chosen=selection();
       if(!ctx.relPath||ctx.paths||(chosen.length>1&&chosen.includes(ctx.relPath)))return;
@@ -89,7 +106,7 @@ export function mountFileTreeActions({ invoke, projectId, perform, open, openAt,
       if(action==='refresh'){await refresh();paint();return;}
       if(['hide','unhide','toggleHidden'].includes(action)){
         const paths=action==='toggleHidden'?[]:sources(ctx);
-        if((paths.length>1||paths.length===1&&paths[0]!==source)&&!await confirmBatch(action==='hide'?'批量隐藏':'批量恢复',paths))return;
+        if(ctx.paths&&paths.length&&!await confirmBatch(action==='hide'?'批量隐藏':'批量恢复',paths))return;
         if(ctx.projectId!==projectId())return;
         await changeVisibility(action,{...ctx,paths});paint();return;
       }
@@ -158,20 +175,24 @@ export function mountFileTreeActions({ invoke, projectId, perform, open, openAt,
     }catch(e){toast(e.message||'文件操作失败');}finally{busy=false;}
   }
   function menuItems(ctx,panel){
-    const root=!ctx.relPath,chosen=root?[]:selection();
-    const multiple=chosen.length>1&&chosen.includes(ctx.relPath);
-    if(multiple)ctx.paths=topLevel(chosen);
+    captureSelection(ctx);
+    const root=!ctx.relPath,multiple=!!ctx.paths;
     const locations=ctx.directory||multiple?[]:[
-      {label:'在右侧打开',id:'right'},{label:'在下方打开',id:'bottom'},{label:'在新窗口打开',id:'window'},
-      ...targets().map(group=>({label:'在指定组打开 · '+group.label,id:'group:'+group.id})),
+      {label:'右侧分屏',id:'right'},{label:'下方分屏',id:'bottom'},{label:'新窗口',id:'window'},
+      ...targets().map(group=>({label:`在${group.label}打开`,id:'group:'+group.id})),
     ];
-    return treeMenuItems({directory:ctx.directory,root,locations,multiple,quickOpen:root,searchOptions:panel,
-      permissions:window.nozeli.platform!=='win32',visibility:true,hidden:ctx.hidden,showHidden:visibility().showHidden});
+    return treeMenuItems({
+      directory:ctx.directory,expanded:ctx.expanded,root,locations,multiple,selectionCount:ctx.selectionCount,
+      quickOpen:root,searchOptions:panel,submenus:true,platform:window.nozeli.platform,
+      permissions:true,visibility:true,hidden:ctx.hidden,showHidden:visibility().showHidden,
+    });
   }
   function showMenu(ctx,position,panel=false){
     const version=++menuVersion;
     const items=menuItems(ctx,panel);
-    if(panel)items.push(menuNotice);
+    if(panel)items.push({notice:'右键文件或文件夹可查看对应操作'});
+    const scope=ctx.paths?`已选 ${ctx.selectionCount} 项`:ctx.relPath||'项目根目录';
+    popup.menu.setAttribute('aria-label',scope+' · 文件操作');
     popup.open(items,{...position,run:action=>execute(action,ctx)});
     if(panel)more.setAttribute('aria-expanded','true');
     if(ctx.paths)return;
@@ -180,9 +201,35 @@ export function mountFileTreeActions({ invoke, projectId, perform, open, openAt,
       const paste=popup.menu.querySelector('[data-command="paste"]');if(paste)paste.disabled=busy||!clip;
     }).catch(error=>{if(version===menuVersion&&ctx.projectId===projectId()&&popup.isOpen())toast(error.message);});
   }
-  function menu(node,event){const ctx=target(node);if(!ctx.projectId)return;node?.focus({preventScroll:true});const b=node?.getBoundingClientRect()||tree.getBoundingClientRect();showMenu(ctx,{x:event?.clientX??b.left+20,y:event?.clientY??b.bottom});}
-  more.addEventListener('click',()=>{const ctx=target();if(ctx.projectId)showMenu(ctx,panelMenuPosition(more),true);});
-  tree.addEventListener('contextmenu',e=>{e.preventDefault();menu(e.target.closest('button[data-path]'),e);});
+  function menu(node,event){
+    const ctx=target(node);if(!ctx.projectId)return;
+    const focus=node||tree;
+    focus.focus({preventScroll:true});
+    const b=focus.getBoundingClientRect();
+    showMenu(ctx,{focus,x:event?.clientX??b.left+20,y:event?.clientY??(node?b.bottom:b.top+20),onDismiss:()=>{
+      // A directory refresh can replace a virtual row while its menu is open.
+      if(node&&!node.isConnected&&ctx.projectId===projectId()){
+        (tree.querySelector(`[data-path="${CSS.escape(ctx.relPath)}"]`)||tree).focus({preventScroll:true});
+      }
+    }});
+    contextRow=node;node?.classList.add('tree-context-target');
+  }
+  function panelMenu(){
+    const ctx=target();if(!ctx.projectId)return;
+    const position=panelMenuPosition(more);
+    if(position.focus===document.body||position.focus?.closest('.nozeli-context-menu'))position.focus=more;
+    showMenu(ctx,position,true);
+  }
+  more.addEventListener('click',panelMenu);
+  more.addEventListener('keydown',e=>{
+    if(e.key==='ArrowDown'||e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){
+      e.preventDefault();e.stopPropagation();panelMenu();
+    }
+  });
+  tree.addEventListener('contextmenu',e=>{
+    if(e.defaultPrevented||e.target.closest('input,textarea,[contenteditable="true"]'))return;
+    e.preventDefault();menu(e.target.closest('button[data-path]'),e);
+  });
   tree.addEventListener('keydown',e=>{
     if(e.defaultPrevented||e.isComposing||e.target.closest('input,textarea,[contenteditable="true"]'))return;
     if(e.key==='Escape' && buffer?.action==='cut'){buffer=null;paint();return;}
@@ -190,9 +237,14 @@ export function mountFileTreeActions({ invoke, projectId, perform, open, openAt,
     if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){e.preventDefault();e.stopPropagation();menu(node);return;}
     if(e.ctrlKey||e.metaKey)action=({c:'copy',x:'cut',v:'paste'})[e.key.toLowerCase()];
     else action=({F2:'rename',Delete:'trash',F5:'refresh'})[e.key];
-    if(action){e.preventDefault();e.stopPropagation();void execute(action,target(node));}
+    if(action){
+      e.preventDefault();e.stopPropagation();
+      const ctx=target(node);
+      if(action==='copy'||action==='cut')captureSelection(ctx);
+      void execute(action,ctx);
+    }
   });
-  tree.addEventListener('dragstart',event=>{const node=event.target.closest('button[data-path]');if(!node)return;const ctx=target(node);event.dataTransfer.setData('application/x-nozeli-files',JSON.stringify({projectId:ctx.projectId,paths:sources(ctx)}));event.dataTransfer.effectAllowed='copyMove';});
+  tree.addEventListener('dragstart',event=>{const node=event.target.closest('button[data-path]');if(!node)return;const ctx=target(node);captureSelection(ctx);event.dataTransfer.setData('application/x-nozeli-files',JSON.stringify({projectId:ctx.projectId,paths:sources(ctx)}));event.dataTransfer.effectAllowed='copyMove';});
   tree.addEventListener('dragover',event=>{event.preventDefault();for(const b of tree.querySelectorAll('.tree-drop-target'))b.classList.remove('tree-drop-target');event.target.closest('button.dir')?.classList.add('tree-drop-target');if(event.dataTransfer)event.dataTransfer.dropEffect=Array.from(event.dataTransfer.types).includes('application/x-nozeli-files')?event.ctrlKey||event.metaKey?'copy':'move':'copy';});
   tree.addEventListener('dragleave',event=>event.target.closest('.tree-drop-target')?.classList.remove('tree-drop-target'));
   tree.addEventListener('drop',event=>{event.preventDefault();for(const b of tree.querySelectorAll('.tree-drop-target'))b.classList.remove('tree-drop-target');const ctx=target(event.target.closest('button[data-path]'));void(async()=>{try{const raw=event.dataTransfer.getData('application/x-nozeli-files');if(!raw){const result=await dropFiles([...event.dataTransfer.files]);if(!result.ok)throw Error(result.error.message);await execute('paste',ctx,result.value);return;}const data=JSON.parse(raw);if(data.projectId!==projectId())throw Error('不能跨项目拖动文件。');if(!Array.isArray(data.paths)||!data.paths.length||data.paths.some(p=>typeof p!=='string'||!p||p.startsWith('/')||p.split('/').includes('..')))throw Error('无效拖动路径');const paths=topLevel(data.paths);const dropped={projectId:data.projectId,source:paths[0],sources:paths,action:event.ctrlKey||event.metaKey?'copy':'cut'};await execute('paste',ctx,dropped);}catch(error){toast(error.message);}})();});

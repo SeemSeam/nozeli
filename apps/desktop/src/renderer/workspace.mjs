@@ -201,7 +201,13 @@ export function mountWorkspace({ save, saveProjectSettings, openProject, addNote
   document.addEventListener('pointerdown',event=>{
     if(!ownsDrawers || innerWidth>1000)return;
     let touched=false;
-    if(state.drawerFilesOpen && !event.target.closest('#files,#file-tree-dialog,#file-label-dialog,#file-tree-menu,#project-search-options,#quick-open')){state.drawerFilesOpen=false;touched=true;}
+    if(state.drawerFilesOpen){
+      const menus='#file-tree-menu,#navigator-editor-menu,#file-tab-menu';
+      const inSubmenu=event.target.closest('.nozeli-submenu')&&document.querySelector(`:is(${menus}):not([hidden])`);
+      if(!inSubmenu&&!event.target.closest(`#files,#file-tree-dialog,#file-label-dialog,#project-search-options,#quick-open,${menus}`)){
+        state.drawerFilesOpen=false;touched=true;
+      }
+    }
     if(sidebarVisit.open && !event.target.closest('#side')){sidebarVisit.set(false);touched=true;}
     if(touched)changed();
   });

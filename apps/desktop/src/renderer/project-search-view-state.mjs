@@ -24,7 +24,7 @@ export function searchFeedback({count,files,done,stopped,failure,incomplete,mode
   if(!done)return `搜索中… ${count} 个匹配`;
   if(count)return `${count} 个匹配 · ${files} 个文件`;
   if(incomplete)return '覆盖受限 · 已返回 0 个匹配';
-  return mode==='files'?'文件名或路径未找到匹配':'正文未找到匹配';
+  return mode==='files'?'文件名或路径未找到匹配':'未找到匹配';
 }
 
 // Keep the query identity beyond the final poll, even with zero results.
@@ -55,7 +55,7 @@ export function createSearchQueue({projectId,canSearch,invoke,run}) {
     timer=setTimeout(flush,delay);
   }
   function refresh(detail){
-    if(!session||session.stopped||session.options.mode!=='content'||!current(session)||
+    if(!session||session.stopped||session.options.mode==='files'||!current(session)||
        detail?.projectId!==session.projectId||typeof detail.relPath!=='string'||!detail.relPath)return false;
     // Never filter by existing results: a write can introduce the first hit.
     schedule(session.options,300);

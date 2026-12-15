@@ -73,6 +73,7 @@ async function invoke(page, operation, payload = {}) {
 function isolatedEnvironment(port) {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
+    if (key === 'XAUTHORITY') continue;
     if (/AUTH|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|API_?KEY|PRIVATE_?KEY/i.test(key) || /^(?:CCB_|CODEX_|OMP_|PI_|ANTHROPIC_|OPENAI_|NOZELI_)/.test(key) || ['NODE_OPTIONS', 'ELECTRON_RUN_AS_NODE'].includes(key)) delete env[key];
   }
   return Object.assign(env, {

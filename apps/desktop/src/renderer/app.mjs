@@ -1928,7 +1928,7 @@ async function refreshNotes() {
 const fileTreeStates = new Map();
 function fileTreeState() {
   const id = ui.project?.id;
-  if (!fileTreeStates.has(id)) fileTreeStates.set(id, { closed: new Set(), searchClosed: new Set(), hidden: new Set(), showHidden:false, loaded: false });
+  if (!fileTreeStates.has(id)) fileTreeStates.set(id, { closed: new Set(), hidden: new Set(), showHidden:false, loaded: false });
   return fileTreeStates.get(id);
 }
 async function persistTree() {
@@ -1939,7 +1939,9 @@ async function persistTree() {
 const fileLabels = mountFileLabels({ invoke, projectId: () => ui.project?.id, refresh: () => enqueue(renderTree), toast: message => workspace.toast(message) });
 const treeActions = mountFileTreeActions({
   invoke, projectId: () => ui.project?.id, toast: message => workspace.toast(message),
-  openExternal:ctx=>enqueue(async()=>{if(ctx.projectId!==ui.project?.id)return {ok:false,error:{message:'项目已切换'}};const saved=await flushNow();if(!saved.ok)return saved;return invoke('tree.path',{projectId:ctx.projectId,relPath:ctx.relPath,action:'openExternal'});}),
+  openExternal:ctx=>enqueue(()=>ctx.projectId===ui.project?.id
+    ?invoke('tree.path',{projectId:ctx.projectId,relPath:ctx.relPath,action:'openExternal'})
+    :{ok:false,error:{message:'项目已切换'}}),
   open: openFile, refresh: () => enqueue(renderTree),
   openAt:(path,target)=>fileNavigator.openAt(path,target), quickOpen:()=>fileNavigator.search(), selection:()=>fileNavigator.selection(),
   targets:()=>{const layout=workspaceGroups?.snapshot();return layout?.projectId===ui.project?.id&&layout?layoutGroups(layout).map((group,index)=>({id:group.id,label:`分区 ${index+1}`})):[];},
@@ -1953,7 +1955,9 @@ const treeActions = mountFileTreeActions({
     if(!result.ok)throw Error(result.error.message);
     if(ctx.projectId!==ui.project?.id)return;
     state.hidden=new Set(result.value.hidden);state.showHidden=result.value.showHidden;
-    if(action==='toggleHidden'&&state.showHidden){$('file-filter').value='';state.searchClosed.clear();}
+    if(action==='toggleHidden'&&state.showHidden&&$('file-filter').value){
+      $('file-filter').value='';$('file-filter').dispatchEvent(new Event('input'));
+    }
     await renderTree();
     workspace.toast(action==='hide'?'已在 Nozeli 文件栏隐藏；真实文件与已打开内容保持不变。':action==='unhide'?'已恢复显示。':state.showHidden?'正在显示已隐藏项；右键“显示”可恢复。':'已隐藏检查视图中的隐藏项。');
   }),
@@ -1979,13 +1983,13 @@ const treeActions = mountFileTreeActions({
         if (tag.material?.relPath) tag.material.relPath = tag.relPath;
       }
       const state = fileTreeState();
-      for (const key of ['closed','searchClosed']) state[key] = new Set([...state[key]].map(p => affected(p) ? relPath + p.slice(from.length) : p));
+      state.closed = new Set([...state.closed].map(p => affected(p) ? relPath + p.slice(from.length) : p));
     }
     if (['createFile','createFolder','paste','import'].includes(request.action)) {
       const state = fileTreeState(), paths = request.action === 'import' ? result.value.files || [] : [relPath];
       for (const imported of paths) {
         const parts = imported.split('/'); parts.pop();
-        while (parts.length) { const dir = parts.join('/'); state.closed.delete(dir); state.searchClosed.delete(dir); parts.pop(); }
+        while (parts.length) { state.closed.delete(parts.join('/')); parts.pop(); }
       }
     }
     if (affected(current)) {
@@ -2024,7 +2028,6 @@ async function renderTree() {
   if (navigation) await fileLabels.load(id);
   if(project!==ui.project)return;
   if (navigation) await fileNavigator.render();
-  const tree = $('file-tree');
   // Link resolution is independent of lazy/hidden tree presentation.
   const links=await invoke('project.list',{projectId:id});
   if(project!==ui.project)return;
@@ -2032,13 +2035,12 @@ async function renderTree() {
   await refreshOpenFileAvailability(project);
   if(project!==ui.project)return;
   window.dispatchEvent(new CustomEvent('nozeli-project-files-refreshed',{detail:{projectId:id}}));
-  // Search is host-backed; directory expansion is managed by the navigator.
-  if (navigation) {
-    treeActions.paint();
-    for(const node of tree.querySelectorAll('button'))node.setAttribute('aria-current',String(node.dataset.path===ui.file?.relPath));
-  }
+  if (navigation) treeActions.paint();
 }
-const fileNavigator = mountFileNavigator({invoke, projectId:()=>ui.project?.id, open:relPath=>openFile(relPath), revealHit:hit=>invoke('project.search.reveal',{projectId:ui.project?.id,hit}), toast:message=>workspace.toast(message), workspaceGroups:()=>workspaceGroups, visibility:fileTreeState, onRendered:()=>{for(const b of document.querySelectorAll('#file-tree button[data-path]:not(.dir)'))fileLabels.decorate(b);treeActions.paint();}});
+const fileNavigator = mountFileNavigator({invoke, projectId:()=>ui.project?.id, open:relPath=>openFile(relPath), revealHit:hit=>invoke('project.search.reveal',{projectId:ui.project?.id,hit}), toast:message=>workspace.toast(message), workspaceGroups:()=>workspaceGroups, visibility:fileTreeState, onRendered:()=>{
+  for(const b of document.querySelectorAll('#file-tree button[data-path]:not(.dir,[data-search-text])'))fileLabels.decorate(b);
+  treeActions.paint();
+}});
 mountProjectFileRefresh({subscribe:fn=>window.nozeli.subscribe('agent',fn),getProject:()=>ui.project,
   refresh:project=>enqueue(async()=>{if(ui.project===project)await renderTree();}),onError:error=>workspace.toast('目录刷新失败：'+error.message)});
 window.addEventListener('nozeli-report-exported',event=>{const project=ui.project;if(project?.id===event.detail?.projectId)void enqueue(async()=>{if(ui.project===project)await renderTree();}).catch(showFailure);});
@@ -2564,10 +2566,6 @@ async function exportCurrentTextCopy(){
 $('export-draft').addEventListener('click', () => {void exportCurrentTextCopy().catch(error=>workspace.toast(error.message));});
 $('overwrite-draft').addEventListener('click', () => enqueue(() => flushNow(true), true));
 
-function filterTree() {
-  // Only already loaded tree nodes are affected; Quick Open performs bounded host search.
-  if(typeof fileNavigator!=='undefined')fileNavigator.applyClosed(fileTreeState().closed);
-}
 function settleNoteEdit(projectId, id, submitted, text, saved) {
   if (!submitted || ui.project?.id !== projectId) return;
   const current = workspace.editDraft(projectId, id);
@@ -3308,7 +3306,6 @@ window.addEventListener('nozeli-context-menu-open',event=>{if(['word','sheet','p
 $('documents').addEventListener('pointerdown',event=>{if(event.button===0&&!event.target.closest('.tag-window,.note-anchor,#note-form,input,button,a')&&event.target.closest('#text-host,#text-preview,#pdf-host,#image-host,#secondary-text,#secondary-pdf'))documentMenu.resumeSelection();},true);
 $('documents').addEventListener('keydown',event=>{if((event.shiftKey&&/^(Arrow|Home|End)/.test(event.key))||((event.ctrlKey||event.metaKey)&&event.key.toLowerCase()==='a'))documentMenu.resumeSelection();},true);
 
-$('file-filter').addEventListener('input', () => { fileTreeState().searchClosed.clear(); filterTree(); });
 // The empty workspace is its own base layer under files and reports; it never
 // forces the conversation layout and keeps whatever the user last arranged.
 function renderEmptyState() {

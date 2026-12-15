@@ -344,6 +344,8 @@ form.note-form #note-input {
 .file-tree .tree-label { min-width:0; overflow:hidden; text-overflow:ellipsis; }
 
 .file-tree button.tree-cut { opacity:.45; }
+#file-tree button.tree-context-target,#file-tree button[data-path]:focus-visible,#file-tree:focus-visible { outline:2px solid var(--ui-control-focus);outline-offset:-2px; }
+#file-tree-menu .panel-menu-notice { color:var(--muted);border-color:var(--line); }
 #file-tree-dialog { width:min(430px,calc(100vw - 32px));border:1px solid var(--line);border-radius:10px;padding:20px;color:var(--ink);background:var(--paper); }
 #file-tree-dialog form { display:flex;flex-direction:column;gap:14px; }
 #file-tree-dialog h2 {font-size:17px;} #file-tree-dialog p {font-size:13px;overflow-wrap:anywhere;}

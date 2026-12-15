@@ -4,6 +4,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { spawn } from 'node:child_process';
+import { FILE_COLORS } from '../domain/file-label.mjs';
 
 const require = createRequire(import.meta.url);
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -124,10 +125,10 @@ function matchArgs(options) {
 function globs(value) { return value.split(/[\n,]/).map(s => s.trim()).filter(Boolean); }
 
 export class ProjectSearchEngine {
-  constructor({ host, readDocument }) { this.host = host; this.readDocument = readDocument; }
+  constructor({ host, readDocument, readLabels }) { this.host = host; this.readDocument = readDocument; this.readLabels = readLabels; }
 
   async search({ projectId, query, mode = 'files', caseSensitive = false, regex = false, wholeWord = false, include = '', exclude = '', overlays = [], signal, onBatch = () => {} }) {
-    if (typeof query !== 'string' || query.length > 256 || !query.trim() || !['files', 'content'].includes(mode) || typeof include !== 'string' || typeof exclude !== 'string' || include.length > 4096 || exclude.length > 4096 || [caseSensitive, regex, wholeWord].some(v => typeof v !== 'boolean')) throw fail('SEARCH_INPUT', '搜索参数无效（查询上限为 256 字符）。');
+    if (typeof query !== 'string' || query.length > 256 || !query.trim() || !['files', 'content', 'all'].includes(mode) || typeof include !== 'string' || typeof exclude !== 'string' || include.length > 4096 || exclude.length > 4096 || [caseSensitive, regex, wholeWord].some(v => typeof v !== 'boolean')) throw fail('SEARCH_INPUT', '搜索参数无效（查询上限为 256 字符）。');
     check(signal);
     const binary = resolveSearchRipgrep(), project = await this.host.requireProject(projectId);
     const root = await fs.realpath(project.root), view = await this.host.navigationView?.(projectId, true);
@@ -149,22 +150,31 @@ export class ProjectSearchEngine {
     // Validate regex even for an empty project and distinguish invalid/no results.
     await run(binary, [...matchArgs(options), '--json', '-'], { root, signal, input: '', consume: () => {} });
     await run(binary, [...args, '.'], { root, signal, delimiter: '\0', consume: value => { const rel = safeRel(value); if (rel && visible(rel)) paths.push(rel); } });
-    const overlayMap = new Map();
-    for (const overlay of overlays) { const rel = safeRel(overlay?.relPath); if (rel) overlayMap.set(rel, overlay); }
+    // Both phases share discovery, coverage and the same result budget. Publish
+    // the first hit of each phase immediately and never hold paths for content.
+    let firstInPhase = 1;
+    const flush = async () => {
+      check(signal);
+      if (!batch.length) return;
+      const hits = batch;
+      batch = [];
+      await onBatch(hits);
+      check(signal);
+    };
     const emit = async hit => {
       if (count === MAX_MATCHES) { truncated = true; return false; }
       count++; batch.push(hit);
-      if (count === 1 || batch.length >= 50) { await onBatch(batch); batch = []; check(signal); }
+      if (count === firstInPhase || batch.length >= 50) await flush();
       return true;
     };
-    if (mode === 'files') {
+    if (mode !== 'content') {
       const matches = [];
       // NUL is used for discovery; filename matching uses JSON line records so
       // Unicode is handled by the same pinned engine as content matching.
-      const byLine = paths.filter(p => !/[\r\n]/.test(p));
-      await run(binary, [...matchArgs(options), '--json', '-'], { root, signal, input: byLine.join('\n'), consume: raw => {
+      // safeRel already excludes CR and LF, so each path occupies one line.
+      await run(binary, [...matchArgs(options), '--json', '-'], { root, signal, input: paths.join('\n'), consume: raw => {
         const event = JSON.parse(raw); if (event.type !== 'match') return;
-        const rel = byLine[event.data.line_number - 1]; if (rel) matches.push(rel);
+        const rel = paths[event.data.line_number - 1]; if (rel) matches.push(rel);
       } });
       const needle = caseSensitive ? query : query.toLowerCase();
       const rank = rel => { const name = path.posix.basename(caseSensitive ? rel : rel.toLowerCase()); return name === needle ? 0 : name.startsWith(needle) ? 1 : name.includes(needle) ? 2 : 3; };
@@ -174,11 +184,45 @@ export class ProjectSearchEngine {
         try { await locate(this.host, project, relPath); } catch (error) { issue(relPath, error.message); continue; }
         if (!await emit({ relPath, kind: 'file' })) break;
       }
-    } else {
-      const textCandidates = [], extracted = [];
+      await flush();
+      if (mode === 'all' && this.readLabels && !truncated) {
+        let labels;
+        try { labels = await this.readLabels(projectId); }
+        catch { issue('', '文件标签与备注读取失败。'); }
+        check(signal);
+        if (labels && Object.keys(labels).length) {
+          // Intersect with discovered files: never resurrect ignored, missing or hidden paths.
+          const seen = new Set(matches), rows = [], owners = [], found = new Set();
+          for (const rel of paths) {
+            if (!Object.hasOwn(labels,rel) || seen.has(rel)) continue;
+            const { colors, note } = labels[rel];
+            const names = FILE_COLORS.filter(c => colors.includes(c.id)).map(c => c.name);
+            for (const line of [...names, ...note.split(/[\r\n\0]/)]) if (line) { owners.push(rel); rows.push(line); }
+          }
+          if (rows.length) await run(binary, [...matchArgs(options), '--json', '-'], { root, signal, input: rows.join('\n'), consume: raw => {
+            const event = JSON.parse(raw);
+            if (event.type === 'match') found.add(owners[event.data.line_number - 1]);
+          } });
+          for (const relPath of found) {
+            check(signal);
+            try { await locate(this.host, project, relPath); } catch (error) { issue(relPath, error.message); continue; }
+            if (!await emit({ relPath, kind:'file', source:'label' })) break;
+          }
+          await flush();
+        }
+      }
+    }
+    if (mode !== 'files' && !truncated) {
+      firstInPhase = count + 1;
+      // A mixed session defers editor IPC until the ranked paths are available.
+      const snapshots = typeof overlays === 'function' ? await overlays() : overlays;
+      check(signal);
+      const overlayMap = new Map();
+      for (const overlay of snapshots) { const rel = safeRel(overlay?.relPath); if (rel) overlayMap.set(rel, overlay); }
+      const textCandidates = [], buffers = [], extracted = [];
       for (const rel of paths) {
         check(signal);
-        if (overlayMap.has(rel)) { extracted.push(rel); continue; }
+        if (overlayMap.has(rel)) { buffers.push(rel); continue; }
         try { await assertNoDirtyDraft(this.host, projectId, rel); }
         catch (error) { issue(rel, error.message); continue; }
         if (documents.test(rel)) { extracted.push(rel); continue; }
@@ -214,7 +258,7 @@ export class ProjectSearchEngine {
         for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) nextLine++;
       }
       await filterGroup();
-      for (const relPath of [...extracted.filter(rel => overlayMap.has(rel)), ...matched, ...extracted.filter(rel => !overlayMap.has(rel))]) {
+      for (const relPath of [...buffers, ...matched, ...extracted]) {
         check(signal);
         let text, kind = 'text', source = 'disk', segments;
         try {
@@ -266,9 +310,8 @@ export class ProjectSearchEngine {
         }
         if (truncated) break;
       }
+      await flush();
     }
-    check(signal);
-    if (batch.length) await onBatch(batch);
     return { truncated, issues };
   }
 }

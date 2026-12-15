@@ -6,10 +6,11 @@ import {treeMenuItems} from '../src/main/file-tree-menu.mjs';
 
 const source=(await readFile(new URL('../src/renderer/file-tree-actions.mjs',import.meta.url),'utf8')).replace(/^import .*;\n/gm,'').replace('export function mountFileTreeActions','function mountFileTreeActions');
 const tick=()=>new Promise(resolve=>setImmediate(resolve));
-function fixture({targets,openAt}={}){
+function fixture({targets,openAt,platform='linux'}={}){
   class Node {
     constructor(){this.dataset={};this.listeners={};this.children=[];this.attrs={};this.classList={contains:name=>name==='dir'&&this.directory,toggle(){},remove(){},add(){}};}
     setAttribute(name,value){this.attrs[name]=value;}
+    getAttribute(name){return this.attrs[name];}
     append(...nodes){this.children.push(...nodes);}
     before(){} focus(){} select(){} close(){this.open=false;} showModal(){this.open=true;}
     addEventListener(name,fn){this.listeners[name]=fn;}
@@ -22,7 +23,7 @@ function fixture({targets,openAt}={}){
   const requests=[],notices=[],calls=[];
   const document={getElementById:id=>id==='file-tree'?tree:filter,createElement:()=>new Node(),body};
   const selection=[];
-  const context=vm.createContext({document,window:{nozeli:{platform:'linux'}},CSS:{escape:v=>v},panelButton:()=>more,panelMenuPosition:()=>({}),menuNotice:{notice:'help'},treeMenuItems,mountContextMenu:()=>popup={visible:false,menu:{querySelector:()=>paste},isOpen(){return this.visible;},open(items,options){this.visible=true;this.options=options;this.items=items;paste.disabled=items.find(item=>item.id==='paste')?.enabled===false;}}});
+  const context=vm.createContext({document,window:{nozeli:{platform}},CSS:{escape:v=>v},panelButton:()=>more,panelMenuPosition:()=>({}),treeMenuItems,mountContextMenu:()=>popup={visible:false,menu:Object.assign(new Node(),{querySelector:()=>paste}),isOpen(){return this.visible;},open(items,options){this.visible=true;this.options=options;this.items=items;paste.disabled=items.find(item=>item.id==='paste')?.enabled===false;}}});
   vm.runInContext(source+';globalThis.mount=mountFileTreeActions;',context);
   context.mount({targets,openAt,projectId:()=>project,invoke:async(name,args)=>{calls.push({name,args});if(name==='tree.clipboard.mark'){clipboard={kind:'internal',generation:'mark'};return {ok:true,value:{generation:'mark'}};}reads++;return {ok:true,value:clipboard};},perform:async request=>{requests.push(request);return fixtureState.result;},refresh:async()=>{refreshes++;},toast:value=>notices.push(value),selection:()=>selection,visibility:()=>({showHidden:false})});
   const dialog=body.children[0],form=dialog.children[0],description=form.children[1];
@@ -87,6 +88,7 @@ test('mixed cut uses top-level roots once, reports partial failure and retries o
   const f=fixture();f.selection.push('dir/child','a.txt','dir','dir','dir/nested/file');
   f.menu(f.node('dir/child',false));
   assert(!f.popup.items.some(item=>['trash','rename','label','permissions'].includes(item.id)));
+  f.selection.length=0;
   f.popup.options.run('cut');await tick();
   assert.deepEqual([...f.calls[0].args.paths],['a.txt','dir']);
   f.key(f.node('dest'),'v');await tick();
@@ -101,7 +103,9 @@ test('only the root exposes Quick Open; file and folder commands fit their targe
   const menu=node=>{f.menu(node);return f.popup.items.map(item=>item.id);};
   const root=menu(f.tree);assert(root.includes('quickOpen'));assert(!root.includes('trash'));
   const file=menu(f.node('a',false));assert(file.includes('permissions'));assert(!file.includes('quickOpen'));
-  for(const id of ['open','right','bottom','window','label'])assert(file.includes(id));
+  for(const id of ['open','openWith','label'])assert(file.includes(id));
+  const placements=f.popup.items.find(item=>item.id==='openWith').children;
+  for(const id of ['right','bottom','window','openExternal'])assert(placements.some(item=>item.id===id));
   const dir=menu(f.node('folder'));assert(dir.includes('createFile'));assert(!dir.includes('permissions'));
 });
 
@@ -109,9 +113,30 @@ test('opening in a designated group keeps the original project and file',async()
   const opened=[];
   const f=fixture({targets:()=>[{id:'g2',label:'阅读'}],openAt:(path,target)=>opened.push({path,target})});
   f.menu(f.node('dir/a.txt',false));
-  const location=f.popup.items.find(item=>item.label?.includes('阅读'));
+  const location=f.popup.items.find(item=>item.id==='openWith').children.find(item=>item.label?.includes('阅读'));
   await f.popup.options.run(location.id);
   assert.deepEqual(opened,[{path:'dir/a.txt',target:'group:g2'}]);
   f.project='another';await f.popup.options.run(location.id);
   assert.equal(opened.length,1);
+});
+
+test('a selected folder with a selected descendant still confirms hiding its one effective root',async()=>{
+  const f=fixture();f.selection.push('dir','dir/note.txt');f.menu(f.node('dir'));
+  assert.match(f.popup.menu.getAttribute('aria-label'),/2 项/);
+  const action=f.popup.options.run('hide');
+  assert(f.dialog.open);assert.match(f.description.textContent,/dir → 当前项目/);
+  f.dialog.oncancel({preventDefault(){}});await action;
+  assert.deepEqual(f.notices,[]);assert.deepEqual(f.calls,[]);
+});
+
+test('a single-item menu cannot acquire additional clipboard sources while open',async()=>{
+  const f=fixture();f.menu(f.node('one.txt',false));
+  f.selection.push('one.txt','two.txt');await f.popup.options.run('copy');
+  assert.deepEqual([...f.calls.find(call=>call.name==='tree.clipboard.mark').args.paths],['one.txt']);
+});
+
+test('Windows Delete cannot bypass disabled trash',async()=>{
+  const f=fixture({platform:'win32'}),target=f.node('test.txt',false);
+  f.tree.listeners.keydown({target,key:'Delete',preventDefault(){},stopPropagation(){}});
+  await tick();assert(!f.dialog.open);assert.deepEqual(f.requests,[]);
 });

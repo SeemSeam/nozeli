@@ -2,7 +2,8 @@ import {createFileIcon} from './file-icons.mjs';
 import './file-navigator.css';
 import {readFileAvailability} from './file-availability.mjs';
 import {mountContextMenu} from './context-menu.mjs';
-import {setActionButton} from './ui-actions.mjs';
+import {uiIcon} from './ui-icons.mjs';
+import {bindOpenMenu,createOpenRow,createOpenSection,setOpenAvailability} from './open-files.mjs';
 import {mountProjectSearchView} from './project-search-view.mjs';
 import {findView,layoutGroups} from '../domain/workspace-layout.mjs';
 
@@ -12,21 +13,30 @@ export function mountFileNavigator({invoke, projectId, open, revealHit, toast=()
   const tree=document.getElementById('file-tree'), filter=document.getElementById('file-filter');
   const canvas=document.createElement('div');canvas.className='tree-virtual-canvas';tree.replaceChildren(canvas);
   const editorMenu=mountContextMenu({id:'navigator-editor-menu',label:'已打开文件',onError:toast});
+  const {section:editors,entries:editorList,replace:replaceEditors}=createOpenSection('workspace-open-editors','workspace-open-editor-list');
+  const projectHeading=document.createElement('h2');
+  projectHeading.id='file-tree-heading';projectHeading.className='navigator-heading';projectHeading.textContent='项目文件';projectHeading.hidden=true;
+  tree.setAttribute('aria-labelledby',projectHeading.id);
   tree.addEventListener('contextmenu',()=>editorMenu.close());
   const directories=new Map(), expanded=new Set(), selected=new Set(), sessions=new Map(), requests=new Map(), pendingLoads=new Map();
   let owner=null, revision=0, anchor=null, focusedPath=null, visible=[], frame=0, paintedStart=-1, paintedEnd=-1, paintedVisible=null;
   let transitioning=false,transitionGeneration=0;
   let editorFrame=0,editorPathRequest=0,editorPathPending=null,editorPathFlight=null;
+  let currentEditorId;
   const unavailable = new Set();
   window.nozeli?.subscribe?.('workspace.control', event => {
     if (event.type === 'project-unavailable') unavailable.add(event.projectId);
     if (['project-unavailable','project-closed'].includes(event.type) && event.projectId === owner) {
       revision++; transitionGeneration++; searchView.invalidate(); directories.clear(); visible=[]; selected.clear();
-      editorList.replaceChildren();
+      resetEditors();projectHeading.hidden=true;
       tree.replaceChildren(); tree.textContent = event.type === 'project-unavailable' ? '项目目录不可用；可关闭或移除入口。' : '';
     }
   });
-  window.addEventListener('nozeli-project-transition',event=>{transitioning=event.detail.active;transitionGeneration++;searchView.invalidate();if(!transitioning){paintEditors();void checkEditorPaths();}});
+  window.addEventListener('nozeli-project-transition',event=>{
+    transitioning=event.detail.active;transitionGeneration++;searchView.invalidate();
+    if(transitioning)editorMenu.close();
+    else{paintEditors();void checkEditorPaths();}
+  });
   rowHeight=Math.max(20,Number(rowHeight)||32);overscan=Math.max(0,Math.min(20,Number(overscan)||8));
   tree.style.setProperty('--tree-row-height',`${rowHeight}px`);
   tree.setAttribute('aria-multiselectable','true');
@@ -58,12 +68,16 @@ export function mountFileNavigator({invoke, projectId, open, revealHit, toast=()
     canvas.style.height=`${visible.length*rowHeight}px`;if(canvas.parentNode!==tree)tree.replaceChildren(canvas);
     for(let index=start;index<end;index++){
       const retained=mounted.get(index);if(retained?._treeItem===visible[index]){fragment.append(retained);continue;}
-      const {entry,depth,parent,more}=visible[index],b=document.createElement('button');b.type='button';b.dataset.index=String(index);b.style.paddingLeft=`${12+depth*12}px`;b.className='tree-virtual-row';
+      const {entry,depth,parent,more}=visible[index],b=document.createElement('button');
+      b.type='button';b.dataset.index=String(index);b.style.setProperty('--tree-indent',`${depth*12}px`);b.className='tree-virtual-row';
       b._treeItem=visible[index];
       b.style.position='absolute';b.style.top=`${index*rowHeight}px`;b.style.left='0';
       if(!entry){b.dataset.parent=parent;b.classList.add('tree-load-more');b.textContent=more?'加载更多…':'目录不完整，请刷新后重试。';b.disabled=!more||pendingLoads.get(parent)?.token===revision;b.onclick=async()=>{b.disabled=true;if(await load(parent,true))render();else b.disabled=pendingLoads.get(parent)?.token===revision;};fragment.append(b);continue;}
       b.dataset.path=entry.relPath;b.dataset.hiddenRoot=String(entry.hiddenRoot===true);b.dataset.kind=entry.kind;b.draggable=true;b.setAttribute('role','treeitem');b.setAttribute('aria-level',String(depth+1));b.setAttribute('aria-selected',String(selected.has(entry.relPath)));b.title=entry.relPath;
-      const arrow=document.createElement('span');arrow.className='tree-expander';arrow.setAttribute('aria-hidden','true');arrow.textContent=entry.kind==='dir'?(expanded.has(entry.relPath)?'▾':'▸'):'';const label=document.createElement('span');label.className='tree-label';label.textContent=entry.name;b.append(arrow,createFileIcon(entry.relPath,{directory:entry.kind==='dir',expanded:expanded.has(entry.relPath)}),label);
+      const arrow=document.createElement('span');arrow.className='tree-expander';arrow.setAttribute('aria-hidden','true');
+      if(entry.kind==='dir'&&!entry.hiddenRoot)arrow.append(uiIcon(expanded.has(entry.relPath)?'chevron-down':'chevron-right'));
+      const label=document.createElement('span');label.className='tree-label';label.textContent=entry.name;
+      b.append(arrow,createFileIcon(entry.relPath,{directory:entry.kind==='dir',expanded:expanded.has(entry.relPath)}),label);
       if(entry.hidden){b.classList.add('tree-hidden-item');const badge=document.createElement('span');badge.className='tree-hidden-label';badge.textContent='已隐藏';b.append(badge);}
       if(entry.kind==='dir'){
         b.classList.add('dir');
@@ -82,15 +96,25 @@ export function mountFileNavigator({invoke, projectId, open, revealHit, toast=()
       fragment.append(b);
     }
     canvas.replaceChildren(fragment);
+    markCurrentFile(workspaceGroups()?.activeView?.());
     if(hadFocus){const node=focusedPath?rows().find(b=>b.dataset.path===focusedPath):tree.querySelector(`button[data-index="${activeIndex}"]`);node?.focus({preventScroll:true});}onRendered();
   }
   function render(){flatten();tree.scrollTop=Math.min(tree.scrollTop,Math.max(0,visible.length*rowHeight-tree.clientHeight));paint();}
   tree.addEventListener('scroll',()=>{if(!frame)frame=requestAnimationFrame(()=>{frame=0;paint();});},{passive:true});
   if(typeof ResizeObserver!=='undefined')new ResizeObserver(()=>paint()).observe(tree);
   async function refresh(){
-    if (unavailable.has(projectId())) return;
     const id=projectId(),switching=id!==owner;
-    if(switching){revision++;if(owner)sessions.set(owner,[...expanded]);owner=id;expanded.clear();selected.clear();directories.clear();anchor=null;focusedPath=null;tree.scrollTop=0;searchView.invalidate();editorList.replaceChildren();tree.replaceChildren();if(id){const state=await invoke('tree.view',{projectId:id});if(id!==projectId())return;for(const path of sessions.get(id)||state.value?.expanded||[])expanded.add(path);}}
+    projectHeading.hidden=!id||unavailable.has(id);
+    if(switching){
+      revision++;if(owner)sessions.set(owner,[...expanded]);owner=id;
+      expanded.clear();selected.clear();directories.clear();visible=[];anchor=null;focusedPath=null;tree.scrollTop=0;
+      searchView.invalidate();resetEditors();tree.replaceChildren();
+      if(id&&!unavailable.has(id)){
+        const state=await invoke('tree.view',{projectId:id});if(id!==projectId())return;
+        for(const path of sessions.get(id)||state.value?.expanded||[])expanded.add(path);
+      }
+    }
+    if(unavailable.has(id))return;
     if(!id){render();return;}
     if(directories.has(''))await refreshDirectory('');else if(!await load(''))return;
     for(const path of expanded){if(id!==projectId())return;if(directories.has(path))await refreshDirectory(path);else await load(path);}
@@ -148,25 +172,98 @@ export function mountFileNavigator({invoke, projectId, open, revealHit, toast=()
     if(writer)await api.focusView(writer.id);
   }});
   const showSearch=searchView.search;
-  const editors=document.createElement('details');editors.id='workspace-open-editors';editors.open=true;const heading=document.createElement('summary');heading.textContent='已打开';const editorList=document.createElement('div');editorList.className='workspace-open-editor-list';editors.append(heading,editorList);tree.before(editors);
-  function paintEditors(){
-    const api=workspaceGroups(),layout=api?.snapshot();editorList.replaceChildren();if(!layout||layout.projectId!==projectId())return;
-    for(const [id,view] of Object.entries(layout.views||{})){
-      if(view.kind==='conversation')continue;
-      const row=document.createElement('div');row.className='workspace-open-editor-row';
-      const b=document.createElement('button');b.type='button';b.dataset.editorView=id;
-      const status=view.viewState?.documentStatus||{},review=view.documentSource&&view.documentSource.type!=='project'?view.documentSource:null;
-      const origin=review?` · ${review.type==='review-version'?'冻结版本':'审核候选'} · ${review.workId} · ${review.objectId}`:'';
-      b.dataset.documentSource=view.documentSource?.type||'project';
-      b.textContent=(view.relPath?.split('/').pop()||view.viewState?.title||({report:'报告',diff:'Diff',history:'历史','project-terminal':'终端'}[view.kind])||view.kind)+origin+(status.dirty?' ●':'')+((view.readOnly||status.readOnly)?' [只读]':'')+(status.missing&&!review?' [缺失]':'');
-      b.title=(view.relPath||b.textContent)+origin+(status.dirty?' · 未保存':'');
-      if(view.relPath?.includes('/')){const parent=document.createElement('small');parent.textContent=' · '+view.relPath.split('/').slice(0,-1).join('/');b.append(parent);}
-      const hidden=isProjectDocument(view)&&Array.from(visibility().hidden||[]).some(p=>view.relPath===p||view.relPath?.startsWith(p+'/'));if(hidden)b.title+=' · 已隐藏';
-      b.onclick=()=>void api.command({type:'activate',viewId:id,groupId:api.activeGroup?.()}).catch(e=>toast(e.message));
-      const close=document.createElement('button');close.type='button';close.dataset.editorClose=id;setActionButton(close,'close-view',{label:'关闭 '+b.textContent,text:''});close.onclick=()=>void api.command({type:'close',viewId:id}).catch(e=>toast(e.message));row.append(b,close);editorList.append(row);
+  // Keep headings out of the canvas: row indices, scroll offsets and drag
+  // targets are exclusively relative to the virtualized project entries.
+  tree.before(editors,projectHeading);
+  let editorProjection;
+  function resetEditors(){
+    editorProjection=undefined;
+    currentEditorId=undefined;editorMenu.close();replaceEditors(document.createDocumentFragment());
+  }
+  function markCurrentFile(view){
+    const path=isProjectDocument(view)?view.relPath:null;
+    for(const button of tree.querySelectorAll('button[data-path]')){
+      const active=String(button.dataset.path===path);
+      if(button.getAttribute('aria-current')!==active)button.setAttribute('aria-current',active);
     }
   }
-  editorList.addEventListener('contextmenu',event=>{const node=event.target.closest('[data-editor-view]'),view=workspaceGroups()?.snapshot()?.views[node?.dataset.editorView],id=projectId();if(!view)return;event.preventDefault();const api=workspaceGroups();editorMenu.open([{id:'split-x',label:'分屏打开（右侧）'},{id:'split-y',label:'分屏打开（下方）'},{id:'float',label:'在独立窗口打开'},...(isProjectDocument(view)?[{id:'locate',label:'在文件树中定位'}]:[]),{id:'close',label:'关闭'}],{x:event.clientX,y:event.clientY,run:key=>{if(id!==projectId())return;const viewId=view.id;if(key==='locate')return isProjectDocument(view)&&view.relPath&&locate(view.relPath);if(key==='split-x'||key==='split-y')return api.command({type:'splitOpen',viewId,groupId:api.activeGroup?.(),axis:key==='split-x'?'x':'y',side:'after'});if(key==='float')return api.command({type:'floatOpen',viewId});if(key==='close')return api.command({type:'close',viewId});}});});
+  function markCurrentEditor(){
+    const current=workspaceGroups()?.activeView?.();
+    markCurrentFile(current);
+    for(const button of editorList.querySelectorAll('[data-editor-view]')){
+      const active=button.dataset.editorView===current?.id;
+      if(button.getAttribute('aria-current')===String(active))continue;
+      button.setAttribute('aria-current',String(active));button.parentElement.dataset.active=String(active);
+      if(active&&current.id!==currentEditorId&&editors.open&&!editorList.contains(document.activeElement)){
+        button.scrollIntoView({block:'nearest'});
+      }
+    }
+    currentEditorId=current?.id;
+  }
+  function paintEditors(){
+    const api=workspaceGroups(),layout=api?.snapshot(),project=projectId();
+    if(!project||unavailable.has(project)||layout?.projectId!==project){resetEditors();return;}
+    const hiddenPaths=Array.from(visibility().hidden||[]);
+    // Workspace updates include cursor/scroll changes. Keep buttons connected
+    // between pointerdown and click when none of their displayed data changed.
+    const entries=Object.entries(layout.views||{}).filter(([,view])=>view.kind!=='conversation');
+    const projection=JSON.stringify([project,hiddenPaths,entries.map(([id,v])=>{
+      const status=v.viewState?.documentStatus;
+      return [id,v.kind,v.relPath,v.viewState?.title,v.title,v.documentSource,
+        !!(v.readOnly||status?.readOnly),!!status?.dirty,!!status?.missing];
+    })]);
+    if(projection===editorProjection){markCurrentEditor();return;}
+    const fragment=document.createDocumentFragment();
+    const focused=editorList.contains(document.activeElement)?document.activeElement.dataset:null;
+    let restore;
+    for(const [id,view] of entries){
+      const status=view.viewState?.documentStatus||{},review=view.documentSource&&view.documentSource.type!=='project'?view.documentSource:null;
+      const origin=review?`${review.type==='review-version'?'冻结版本':'审核候选'} · ${review.workId} · ${review.objectId}`:'';
+      const path=view.relPath,parts=path?.split('/');
+      const name=parts?.pop()||view.viewState?.title||view.title||({report:'报告',diff:'Diff',history:'历史',terminal:'终端预览','project-terminal':'终端','task-process':'任务过程',web:'网页'}[view.kind])||view.kind;
+      const hidden=isProjectDocument(view)&&hiddenPaths.some(p=>path===p||path?.startsWith(p+'/'));
+      const {row,button,close}=createOpenRow({path,name,detail:[origin,parts?.join('/')].filter(Boolean).join(' · '),origin,
+        dirty:status.dirty,readOnly:view.readOnly||status.readOnly,hidden,terminal:view.kind==='project-terminal'});
+      row.classList.add('workspace-open-editor-row');
+      button.dataset.editorView=id;button.dataset.documentSource=view.documentSource?.type||'project';
+      if(status.missing&&!review)setOpenAvailability(button,'missing');
+      button.onclick=()=>void api.command({type:'activate',viewId:id,groupId:api.activeGroup?.()}).catch(e=>toast(e.message));
+      close.dataset.editorClose=id;
+      close.onclick=()=>void api.command({type:'close',viewId:id}).catch(e=>toast(e.message));
+      if(focused?.editorView===id)restore=button;
+      if(focused?.editorClose===id)restore=close;
+      fragment.append(row);
+    }
+    replaceEditors(fragment);editorProjection=projection;markCurrentEditor();
+    if(editors.hidden)editorMenu.close();
+    restore?.focus({preventScroll:true});
+  }
+  bindOpenMenu(editorList,(button,position)=>{
+    const viewId=button.dataset.editorView,api=workspaceGroups(),layout=api?.snapshot(),id=projectId();
+    const view=layout?.views[viewId];
+    if(!view||layout.projectId!==id||transitioning)return;
+    const items=[];
+    if(isProjectDocument(view)&&view.relPath)items.push({id:'locate',label:'在文件树中定位'},{separator:true});
+    if(view.kind!=='project-terminal'||!findView(layout,viewId))items.push(
+      {id:'split-x',label:'在右侧分屏打开'},{id:'split-y',label:'在下方分屏打开'});
+    items.push({id:'float',label:'在独立窗口打开'},{separator:true},
+      {id:'close',label:view.kind==='project-terminal'?'关闭终端并结束 Shell':'关闭'});
+    // A layout update may have replaced the button while its menu had focus.
+    editorMenu.open(items,{...position,onDismiss:()=>{
+      if(position.focus.isConnected||id!==projectId())return;
+      const key=position.focus===button?'editorView':'editorClose';
+      for(const node of editorList.querySelectorAll('button')){
+        if(node.dataset[key]===viewId){node.focus();break;}
+      }
+    },run:key=>{
+      const latest=api.snapshot(),target=latest?.views[viewId];
+      if(transitioning||id!==projectId()||latest?.projectId!==id||!target)return;
+      if(key==='locate')return isProjectDocument(target)&&target.relPath&&locate(target.relPath);
+      if(key==='split-x'||key==='split-y')return api.command({type:'splitOpen',viewId,groupId:api.activeGroup?.(),axis:key==='split-x'?'x':'y',side:'after'});
+      if(key==='float')return api.command({type:'floatOpen',viewId});
+      if(key==='close')return api.command({type:'close',viewId});
+    }});
+  });
   function checkEditorPaths(){
     const request=++editorPathRequest,id=projectId(),generation=transitionGeneration,layout=workspaceGroups()?.snapshot();
     editorPathPending=null;
@@ -188,9 +285,7 @@ export function mountFileNavigator({invoke, projectId, open, revealHit, toast=()
           const view=layout.views[node.dataset.editorView],next=latest.views[node.dataset.editorView];
           if(!isProjectDocument(next)||!isProjectDocument(view)||view.relPath!==next.relPath)continue;
           const entry=availability.get(view.relPath);
-          if(entry?.status==='missing')node.dataset.missing='true';
-          else if(entry?.status==='unavailable')node.dataset.missing='unavailable';
-          else delete node.dataset.missing;
+          setOpenAvailability(node,next.viewState?.documentStatus?.missing?'missing':entry?.status);
         }
       }catch(e){if(current())toast(e.message);}
     }
@@ -206,15 +301,19 @@ export function mountFileNavigator({invoke, projectId, open, revealHit, toast=()
     else if(event.type==='content-search')searchView.searchContent();
   });
   if(document.documentElement.dataset.workspaceRole==='shell'){
+    // Pane focus can move without a layout revision or an availability read.
+    window.nozeli?.subscribe?.('workspace.control',event=>{
+      if(event.type==='surface-focus'||event.type==='group-focus')markCurrentEditor();
+    });
+    document.getElementById('workspace-groups')?.addEventListener('pointerdown',markCurrentEditor);
     window.nozeli?.subscribe?.('workspace.changed',scheduleEditors);
     window.nozeli?.subscribe?.('workspace.control',event=>{if(event.type==='file-tree-changed'&&event.projectId===projectId())void refreshDirectory(event.parentRelPath||'');if(event.type==='file-tree-watch-error'&&event.projectId===projectId())toast('目录监听不可用：'+event.message+'；可手动刷新。');});
   }
   function collapse(parent=''){for(const path of expanded)if(!parent||path===parent||path.startsWith(parent+'/'))expanded.delete(path);persistExpanded();render();}
-  function applyClosed(closed){let changed=false;for(const path of closed||[])if(expanded.delete(path))changed=true;if(changed)persistExpanded();render();}
   async function locate(path){
     const id=projectId(),parts=path.split('/');
     for(let i=0;i<parts.length;i++){const parent=parts.slice(0,i).join('/'),child=parts.slice(0,i+1).join('/');if(!directories.has(parent)&&!await load(parent))return;while(!directories.get(parent)?.entries.some(e=>e.relPath===child)&&directories.get(parent)?.nextCursor){if(!await load(parent,true))return;}if(id!==projectId())return;if(i<parts.length-1){expanded.add(child);}}
     persistExpanded();render();const index=visible.findIndex(v=>v.entry?.relPath===path);if(index>=0)focusIndex(index);
   }
-  return {render:refresh,refreshDirectory,search:showSearch,searchContent:searchView.searchContent,openAt,selection:()=>[...selected],paintEditors,collapse,applyClosed,locate};
+  return {render:refresh,refreshDirectory,search:showSearch,searchContent:searchView.searchContent,openAt,selection:()=>[...selected],paintEditors,collapse,locate};
 }

@@ -72,9 +72,35 @@ test('metadata failure and symlink rejection leave original files intact',async 
  assert.equal(await f.host.storage.getProject(projectId,'file_tags',tagKey),'broken');
  assert.equal(await fs.readFile(path.join(f.root,'a.txt'),'utf8'),'original');await assert.rejects(fs.stat(path.join(f.root,'b.txt')));
 });
-test('native menus expose target-specific commands',()=>{
- const file=treeMenuItems({directory:false,root:false,canPaste:false});assert.ok(file.some(x=>x.id==='rename'));assert.ok(file.some(x=>x.id==='openExternal'));assert.ok(!file.some(x=>x.id==='createFile'));assert.equal(file.find(x=>x.id==='paste').enabled,false);
- const root=treeMenuItems({directory:true,root:true,canPaste:true});assert.ok(root.some(x=>x.id==='createFolder'));assert.ok(!root.some(x=>x.id==='trash'));assert.ok(!root.some(x=>x.id==='openExternal'));
+test('native menu callbacks can reach every command without descending into renderer submenus',()=>{
+ const file=treeMenuItems({directory:false,root:false,canPaste:false});
+ for(const id of ['rename','openExternal','label','absolutePath','relativePath','reveal'])assert(file.some(item=>item.id===id));
+ assert(!file.some(item=>item.children||item.id==='createFile'));
+ assert.equal(file.find(item=>item.id==='paste').enabled,false);
+ const root=treeMenuItems({directory:true,root:true,canPaste:true});
+ assert(root.some(item=>item.id==='createFolder'));assert(root.find(item=>item.id==='paste').enabled);
+ assert(!root.some(item=>item.children||['trash','rename','openExternal'].includes(item.id)));
+});
+
+test('tree menus keep placement, paths and view commands scoped and isolate trash',()=>{
+ const options={submenus:true,visibility:true,permissions:true,platform:'linux',locations:[{id:'right'},{id:'group:2'}]};
+ const file=treeMenuItems(options),folder=treeMenuItems({...options,directory:true,expanded:true,hidden:true,showHidden:true});
+ const children=(items,id)=>items.find(item=>item.id===id).children;
+ for(const items of [file,folder]){
+   assert.equal(items.at(-1).id,'trash');assert.equal(items.at(-2).type,'separator');
+   assert(!items.some(item=>['openExternal','right','group:2','relativePath','absolutePath','reveal'].includes(item.id)));
+   for(const id of ['relativePath','absolutePath','reveal'])assert(children(items,'paths').some(item=>item.id===id));
+   assert(items.some(item=>item.id==='rename'));assert(items.some(item=>item.id==='paste'));
+ }
+ for(const id of ['right','group:2','openExternal'])assert(children(file,'openWith').some(item=>item.id===id));
+ assert(file.some(item=>item.id==='permissions'));assert(!children(file,'treeView').some(item=>item.id==='collapse'));
+ assert(!folder.some(item=>['permissions','openWith','label'].includes(item.id)));
+ assert(children(folder,'treeView').some(item=>item.id==='unhide'));
+ assert(children(folder,'treeView').find(item=>item.id==='toggleHidden').checked);
+ const windows=treeMenuItems({...options,platform:'win32'});
+ assert.equal(windows.find(item=>item.id==='trash').enabled,false);assert(!windows.some(item=>item.id==='permissions'));
+ const multi=treeMenuItems({...options,multiple:true});
+ assert.deepEqual(multi.filter(item=>item.id).map(item=>item.id).sort(),['copy','cut','hide','toggleHidden']);
 });
 
 test('file labels persist with annotations, follow moves/copies and never change source',async t=>{

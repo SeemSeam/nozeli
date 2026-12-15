@@ -36,7 +36,7 @@ async function realPackage(directory, version, fails) {
   const app = path.join(directory, 'resources/app');
   await fs.mkdir(path.join(app, 'src/main'), {recursive: true});
   await fs.mkdir(path.join(app, 'dist/renderer'), {recursive: true});
-  for (const name of ['auto-update.mjs', 'auto-update-helper.mjs', 'auto-update-files.mjs', 'auto-update-extract.mjs', 'auto-update-macos.mjs']) await fs.copyFile(path.join(source, 'src/main', name), path.join(app, 'src/main', name));
+  for (const name of ['auto-update.mjs', 'auto-update-download.mjs', 'auto-update-platform.mjs', 'auto-update-helper.mjs', 'auto-update-files.mjs', 'auto-update-extract.mjs', 'auto-update-macos.mjs']) await fs.copyFile(path.join(source, 'src/main', name), path.join(app, 'src/main', name));
   await fs.cp(path.join(source, 'src/platform'), path.join(app, 'src/platform'), {recursive: true, mode: fs.constants.COPYFILE_FICLONE});
   await copyDependency('tar', app);
   await fs.writeFile(path.join(app, 'package.json'), JSON.stringify({name: 'nozeli-desktop', version, type: 'module', main: 'src/main/main.cjs'}));
@@ -69,13 +69,26 @@ for (const kind of ['managed', 'portable']) for (const fails of [false, true]) t
   const archiveFile = path.join(root, label + '.tar.gz');
   await tar.c({cwd: publish, gzip: true, file: archiveFile}, [label]);
   const bytes = await fs.readFile(archiveFile), checksum = crypto.createHash('sha256').update(bytes).digest('hex');
+  let archiveRequests = 0, servedBytes = 0;
   const server = http.createServer((request, response) => {
     const origin = 'http://127.0.0.1:' + server.address().port;
     if (request.url.startsWith('/releases')) {
       response.setHeader('Content-Type', 'application/json');
       response.end(JSON.stringify([{tag_name: 'v1.0.0-alpha.2', prerelease: true, assets: [{name: label + '.tar.gz', size: bytes.length, browser_download_url: origin + '/archive'}, {name: 'SHA256SUMS.txt', size: 150, browser_download_url: origin + '/sums'}]}]));
     } else if (request.url === '/sums') response.end(checksum + '  ' + label + '.tar.gz\n');
-    else if (request.url === '/archive') { response.setHeader('Content-Length', bytes.length); response.end(bytes); }
+    else if (request.url === '/archive') {
+      archiveRequests++;
+      const range = /^bytes=(\d+)-(\d+)$/.exec(request.headers.range || '');
+      if (kind === 'managed' && range) {
+        const start = Number(range[1]), end = Math.min(Number(range[2]), bytes.length - 1);
+        response.writeHead(206, {'Content-Range': `bytes ${start}-${end}/${bytes.length}`, 'Content-Length': end - start + 1});
+        servedBytes += end - start + 1;
+        response.end(bytes.subarray(start, end + 1));
+      } else {
+        servedBytes += bytes.length;
+        response.setHeader('Content-Length', bytes.length); response.end(bytes);
+      }
+    }
     else if (request.url === '/git/ref/tags/v1.0.0-alpha.2') response.end(JSON.stringify({ref: 'refs/tags/v1.0.0-alpha.2', object: {type: 'commit', sha: 'a'.repeat(40)}}));
     else { response.statusCode = 404; response.end(); }
   });
@@ -86,6 +99,9 @@ for (const kind of ['managed', 'portable']) for (const fails of [false, true]) t
   driver = spawn(path.join(old, 'nozeli'), [driverFile], {env: {...process.env, ELECTRON_RUN_AS_NODE: '1', NOZELI_SMOKE_LOG: path.join(root, 'launches.jsonl')}, stdio: ['ignore', 'pipe', 'pipe']});
   let output = ''; driver.stdout.on('data', data => { output += data; }); driver.stderr.on('data', data => { output += data; });
   const [exit] = await once(driver, 'exit'); assert.equal(exit, 0, output);
+  assert.equal(servedBytes, bytes.length, 'only one archive transferred');
+  if (kind === 'managed') assert.ok(archiveRequests > 1, 'managed update used ranges');
+  else assert.equal(archiveRequests, 1, 'portable server ignored Range; consume first response');
   const handoff = await waitFor(async () => { const value = await json(path.join(stateDir, 'handoff.json')).catch(() => null); return ['installed', 'rolled-back', 'error'].includes(value?.phase) ? value : null; }, 150000);
   assert.equal(handoff.phase, fails ? 'rolled-back' : 'installed', JSON.stringify(handoff));
   const active = kind === 'managed' ? await fs.realpath(path.join(installation, 'current')) : old;

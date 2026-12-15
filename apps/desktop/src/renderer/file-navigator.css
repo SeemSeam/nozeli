@@ -1,4 +1,76 @@
-#file-tree [aria-selected=true]{background:var(--green-soft);outline:1px solid var(--line);outline-offset:-1px}#file-tree .tree-load-more{padding-left:24px;font-style:italic}
-#workspace-open-editors{max-height:25vh;overflow:auto;padding:6px;font-size:11px}#workspace-open-editors button{display:block;width:100%;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#workspace-open-editors p{color:var(--muted);margin-top:6px}.files-collapsed #workspace-open-editors{display:none}#file-tree .tree-drop-target{outline:2px solid var(--green)}
-#file-tree{min-height:0;overflow:auto;overflow-anchor:none;padding:0}#file-tree .tree-virtual-canvas{position:relative;width:100%;flex:none}#file-tree .tree-virtual-row{box-sizing:border-box;height:var(--tree-row-height,32px);min-height:var(--tree-row-height,32px);max-height:var(--tree-row-height,32px);margin:0;padding-top:0;padding-bottom:0;flex:none}
-#workspace-open-editors{border-bottom:1px solid var(--line);padding-bottom:12px;margin-bottom:8px;flex-shrink:0}
+/* Section titles stay in the sidebar flow, outside both scrollports. */
+#files .navigator-heading {
+  display:flex;align-items:center;gap:5px;flex:none;min-width:0;min-height:29px;
+  margin:0 4px;padding:3px 6px;color:var(--muted);font-weight:600;line-height:1.4;
+  white-space:nowrap;overflow:hidden;user-select:none;
+}
+#files .navigator-open {flex:none;min-width:0;padding:0 0 5px;margin:0 0 4px;border-bottom:1px solid var(--line)}
+#files summary.navigator-heading {cursor:pointer;list-style:none;border-radius:var(--ui-control-radius)}
+#files summary.navigator-heading:hover {background:var(--ui-control-hover);color:var(--ink)}
+#files summary.navigator-heading .ui-icon {width:14px;height:14px}
+#files .navigator-open[open] summary .ui-icon {transform:rotate(90deg)}
+#files .navigator-count {font-weight:400;font-variant-numeric:tabular-nums}
+#app #files > :is(#file-tree-heading,#workspace-open-editors,#open-files)[hidden],
+#app #files.project-search-active > :is(#file-tree-heading,#workspace-open-editors,#open-files),
+#app.files-collapsed:not(.drawer-files-open) #files > :is(#file-tree-heading,#workspace-open-editors,#open-files),
+#files:has(>#workspace-open-editors:not([hidden])) > #open-files {display:none!important}
+#app.narrow-layout.drawer-files-open #files > #file-tree {min-height:0;max-height:none}
+
+/* Only the entries scroll; name, secondary information and close button
+   have separate tracks so a long path never pushes controls out of view. */
+#files .navigator-open > div {max-height:min(26vh,250px);overflow:hidden auto;overscroll-behavior:contain;padding:0 4px}
+#files .open-file-item {
+  display:flex;align-items:center;min-width:0;padding-right:3px;border:0;border-radius:var(--ui-control-radius);
+  color:var(--ink);background:transparent;
+}
+#files .open-file-select {
+  display:flex;align-items:center;gap:5px;flex:1;min-width:0;min-height:32px;
+  text-align:left;border:0;background:transparent;padding:4px 2px 4px 6px;color:inherit;
+}
+.open-file-caption {display:block;min-width:0;line-height:1.4}
+.open-file-name {display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;white-space:normal;overflow-wrap:anywhere}
+.open-file-detail {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-weight:400}
+#files .open-file-availability {display:inline;white-space:nowrap;color:var(--red)}
+.open-file-availability:not(:empty) {margin-right:4px}
+.open-file-dirty {width:6px;height:6px;flex:none;border-radius:50%;background:var(--amber)}
+#files .open-file-close.ui-icon-button {
+  flex:none;width:24px;min-width:24px;height:24px;min-height:24px;padding:4px;
+  color:var(--muted);background:transparent;opacity:0;
+}
+#files .open-file-close .ui-icon {width:14px;height:14px}
+#files .open-file-item[data-active=true] .open-file-close {opacity:.7}
+#files .open-file-item:is(:hover,:focus-within) .open-file-close {opacity:1}
+#files .open-file-close:is(:hover,:focus-visible) {background:var(--ui-control-active);color:var(--ink)}
+@media (hover:none) {#files .open-file-close.ui-icon-button {opacity:1}}
+
+/* Virtual row height must remain identical to the navigation/overscan step. */
+#file-tree {flex:1;min-height:0;min-width:0;overflow:hidden auto;overflow-anchor:none;padding:0 4px}
+#file-tree .tree-virtual-canvas {position:relative;width:100%;flex:none}
+#file-tree .tree-virtual-row {
+  box-sizing:border-box;display:flex;align-items:center;gap:3px;
+  height:var(--tree-row-height,32px);min-height:var(--tree-row-height,32px);max-height:var(--tree-row-height,32px);
+  width:100%;margin:0;padding:0 5px 0 calc(3px + min(var(--tree-indent),20%));
+  border-radius:var(--ui-control-radius);color:var(--ink);line-height:1.4;
+}
+#file-tree .tree-expander {color:var(--muted);width:14px;flex:0 0 14px}
+#file-tree .tree-expander .ui-icon {width:14px;height:14px}
+#file-tree .tree-label {flex:1;min-width:2.25em;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#file-tree .tree-hidden-label {margin-left:0;min-width:0;max-width:32%;overflow:hidden;text-overflow:ellipsis}
+#file-tree .file-label-marks {min-width:0;max-width:32%;flex-shrink:1;overflow:hidden;flex-wrap:wrap;gap:2px;padding:0}
+#file-tree .file-color-dot {width:6px;height:6px}
+#file-tree .tree-load-more {padding-left:calc(20px + min(var(--tree-indent),20%));color:var(--muted);display:block}
+
+/* Current is an edge + accent; selection is independent and survives hover. */
+#files .open-file-item:hover,#file-tree .tree-virtual-row:hover:where(:not(:disabled)) {background:var(--ui-control-hover)}
+#files .open-file-item[data-active=true],#file-tree .tree-virtual-row[aria-current=true] {
+  color:var(--green);background:var(--green-soft);box-shadow:inset 2px 0 var(--green);
+}
+#files .open-file-item[data-active=true] .open-file-name,#file-tree [aria-current=true] .tree-label {font-weight:600}
+#file-tree .tree-virtual-row[aria-selected=true] {background:var(--ui-control-active)}
+#files .navigator-open :is(button,summary):focus-visible,#file-tree .tree-virtual-row:focus-visible,
+#file-tree .tree-drop-target {outline:2px solid var(--ui-control-focus);outline-offset:-2px}
+@media (forced-colors:active) {
+  #files .open-file-item[data-active=true],#file-tree [aria-current=true] {text-decoration:underline}
+  #file-tree [aria-selected=true] {border:1px solid Highlight}
+  .open-file-dirty {border:3px solid CanvasText}
+}

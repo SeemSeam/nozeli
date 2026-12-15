@@ -33,7 +33,7 @@ assert(app.includes('window.__fileNotify=fn') && app.includes('function invokeRe
 await fs.writeFile(appFile,app);
 const build=spawn(process.execPath,[path.join(root,'tools/build-renderer.mjs')],{cwd:root,stdio:['ignore','pipe','pipe']});let buildLog='';build.stdout.on('data',c=>buildLog+=c);build.stderr.on('data',c=>buildLog+=c);assert.equal(await new Promise(r=>build.once('exit',r)),0,buildLog);
 const projects=[];const host=new DesktopHost(profile);
-for(const name of ['甲','乙']){const dir=path.join(out,name);await fs.mkdir(path.join(dir,'folded'),{recursive:true});await fs.writeFile(path.join(dir,'folded/old.txt'),'old');await fs.writeFile(path.join(dir,'note.txt'),'original note\n');for(let i=0;i<65;i++)await fs.writeFile(path.join(dir,'row-'+String(i).padStart(2,'0')+'.txt'),'row');projects.push({dir,id:(await host.pick(dir)).project.id,name});}
+for(const name of ['甲','乙']){const dir=path.join(out,name);await fs.mkdir(path.join(dir,'folded'),{recursive:true});await fs.writeFile(path.join(dir,'folded/old.txt'),'old folded text');await fs.writeFile(path.join(dir,'note.txt'),'original note\n');for(let i=0;i<65;i++)await fs.writeFile(path.join(dir,'row-'+String(i).padStart(2,'0')+'.txt'),'row');projects.push({dir,id:(await host.pick(dir)).project.id,name});}
 const [a,b]=projects;
 // Persist an offline draft-only conversation alongside the document pane.
 const layout=createLayout(b.id,{minimized:true});
@@ -41,7 +41,7 @@ const split=reduceLayout(layout,{type:'split',groupId:layout.mainRoot.id,axis:'x
 await host.storage.putLocal(b.id,'workspace:layout',reduceLayout(split,{type:'open',groupId:split.mainRoot.second.id,view:{kind:'conversation',viewState:{draftOnly:true}}}));
 await host.storage.db.close();
 const port=await new Promise(r=>{const s=net.createServer();s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>r(p));});});
-const child=spawn(createRequire(import.meta.url)('electron'),[path.join(root,'src/main/main.cjs'),'--ozone-platform=wayland'],{cwd:root,env:{...process.env,XDG_RUNTIME_DIR:'/run/user/1000',WAYLAND_DISPLAY:'wayland-0',DBUS_SESSION_BUS_ADDRESS:'unix:path=/run/user/1000/bus',NOZELI_CONFIG_ROOT:config,NOZELI_USER_DATA:profile,NOZELI_TEST_INSTANCE:'1',NOZELI_DEBUG_PORT:String(port)},stdio:['ignore','pipe','pipe']});
+const child=spawn(createRequire(import.meta.url)('electron'),[path.join(root,'src/main/main.cjs'),'--ozone-platform='+(process.env.NOZELI_OZONE||'wayland')],{cwd:root,env:{...process.env,NOZELI_CONFIG_ROOT:config,NOZELI_USER_DATA:profile,NOZELI_TEST_INSTANCE:'1',NOZELI_DEBUG_PORT:String(port)},stdio:['ignore','pipe','pipe']});
 let log='',browser,page,doc,chat,failure;const exited=new Promise(r=>child.once('exit',r)),checks=[],errors=[],pause=ms=>new Promise(r=>setTimeout(r,ms));child.stdout.on('data',c=>log+=c);child.stderr.on('data',c=>log+=c);
 const check=name=>{checks.push(name);console.log(name);};
 const notify=async(id=b.id,count=1)=>page.evaluate(({id,count})=>{for(let i=0;i<count;i++)window.__fileNotify({kind:'managed-files-changed',projectId:id,reason:'worker-turn-settled'});},{id,count});
@@ -83,7 +83,7 @@ try{
  assert.deepEqual(await docState(),before);assert.equal(await chat.$eval('#composer',n=>n.value),'unsent conversation draft');assert.equal(await fs.readFile(path.join(b.dir,'note.txt'),'utf8'),'original note\n');assert(await page.$(visibleDocument));check('editor buffer, selection, disk original, composer and current file remain untouched');
  await page.click(row('generated'));await page.waitForSelector(row('generated/new.md'));check('nested real file appears when the new directory is expanded');
  await page.locator('#file-filter').fill('folded');
- const hit='#project-search-results [data-path="folded/old.txt"]';
+ const hit='#project-search-results .project-search-content-hit [data-path="folded/old.txt"]';
  await page.waitForSelector(hit,{visible:true});
  await page.locator('#project-search-results summary[title="folded/old.txt"]').click();
  const completed=await completedRefreshes();await fs.writeFile(path.join(b.dir,'folded/new.txt'),'new');await notify();

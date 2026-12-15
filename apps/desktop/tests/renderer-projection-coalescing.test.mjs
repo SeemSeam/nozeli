@@ -65,6 +65,11 @@ try{
  await page.evaluate(()=>{fixture.resetPaints();for(let i=0;i<20;i++)fixture.change('new.txt');fixture.flush();});
  assert.equal(await page.evaluate(()=>fixture.calls.length),1,'new visual state does not overlap an in-flight read');
  assert.equal(await page.evaluate(()=>fixture.stats().paints),1,'one editor list replacement for an event burst');
+ assert(await page.evaluate(()=>{
+   const button=document.querySelector('[data-editor-view="doc"]');button.focus();
+   fixture.change('new.txt');fixture.flush();
+   return button.isConnected&&document.activeElement===button;
+ }),'an unchanged workspace notification keeps the focused editor button mounted');
  await page.evaluate(()=>fixture.settle('missing'));
  await page.waitForFunction(()=>fixture.calls.length===2);
  assert.equal(await page.$eval('[data-editor-view="doc"]',node=>node.dataset.missing||null),null,'old path response cannot mark reused view id missing');
