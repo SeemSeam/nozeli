@@ -9,6 +9,15 @@ import {dependencyIncluded, applicationDependencyIncluded} from '../tools/local-
 import {pruneNodeHeaders,separateNodeSymbols,exportNodeSymbols} from '../tools/package-pi-runtime.mjs';
 import {canonicalSections,canonicalDefinedSymbols,canonicalDynamicSymbols,qualifyStrippedNode} from '../tools/elf-strip-qualification.mjs';
 
+test('production packages retain the main-process PDF search engine and its worker', async () => {
+  const desktopLock = JSON.parse(await fs.readFile(new URL('../package-lock.json', import.meta.url), 'utf8'));
+  for (const file of ['pdf.mjs', 'pdf.worker.mjs']) {
+    const relative = path.join('pdfjs-dist', 'legacy', 'build', file);
+    assert.equal(applicationDependencyIncluded(desktopLock, relative), true, relative);
+    await fs.access(path.resolve(import.meta.dirname, '../node_modules', relative));
+  }
+});
+
 const lock={packages:{}};
 test('application and Pi production filters retain only proven target Canvas variants',()=>{
  for(const include of [dependencyIncluded,applicationDependencyIncluded]){
