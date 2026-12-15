@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {atomicJson, ownedDirectory, readJson, semver, compareVersions, detectInstallation, extractPackage, validatePackage, downloadFile, processIdentity, MAX_ARCHIVE} from './auto-update-files.mjs';
+import {archiveResponse} from './auto-update-download.mjs';
 import {acquireInstallLock} from './auto-update-helper.mjs';
 import {updatePlatformSupport, requireUpdatePlatform} from './auto-update-platform.mjs';
 import {prepareMacHelper} from './auto-update-macos.mjs';
@@ -216,14 +217,16 @@ export class AutoUpdater {
     if (kind === 'asset' && url.origin === 'https://github.com' && url.pathname.startsWith('/SeemSeam/nozeli/releases/download/') && !url.pathname.includes('%')) return url.href;
     throw Error('Untrusted release URL');
   }
-  async request(url, kind, signal) {
+  async request(url, kind, signal, range) {
     requireUpdatePlatform();
     const value = this.url(url, kind);
     // GitHub assets redirect to an HTTPS object store; fetch never carries credentials.
     // The production wiring installs a session guard that allowlists the host of every
     // request and redirect hop before it is sent (session.fetch reports no final URL);
     // the final-URL check below still runs on stacks that report one.
-    const response = await this.fetch(value, {signal, credentials: 'omit', headers: {'User-Agent': 'Nozeli-updater', 'Accept': kind === 'feed' ? 'application/vnd.github+json' : 'application/octet-stream'}, redirect: 'follow'});
+    const headers = {'User-Agent': 'Nozeli-updater', 'Accept': kind === 'feed' ? 'application/vnd.github+json' : 'application/octet-stream'};
+    if (range) headers.Range = range;
+    const response = await this.fetch(value, {signal, credentials: 'omit', headers, redirect: 'follow'});
     if (response.url) {
       const final = new URL(response.url);
       const loopback = this.testEndpoint && final.protocol === 'http:' && ['127.0.0.1', '[::1]', 'localhost'].includes(final.hostname);
@@ -327,7 +330,8 @@ export class AutoUpdater {
       }else archive=path.join(this.options.stateDir,'download-'+nonce+(this.installation.kind==='macos'?'.zip':'.tar.gz'));
       this.update({phase: 'downloading', progress: {received: 0, total: 0}});
       let lastProgress = 0;
-      await downloadFile({response: await this.request(release.archive, 'asset', signal), file: archive, expected, signal, onProgress: progress => {
+      const response = await archiveResponse((transfer, range) => this.request(release.archive, 'asset', transfer, range), signal);
+      await downloadFile({response, file: archive, expected, signal, onProgress: progress => {
         if (this.clock() - lastProgress > 200 || progress.received === progress.total) { lastProgress = this.clock(); this.update({progress}); }
       }});
       this.update({phase: 'staging', progress: null});
