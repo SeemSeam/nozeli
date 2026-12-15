@@ -43,15 +43,17 @@ async function resumeOnce(hint,reading){
   },'one continue click resumes the same countdown',5000);
   await shell.mouse.move(250,210,{steps:8});
 }
-async function playChapter(id,fromSettings=false){
+async function playChapter(id,fromHelp=false){
   const chapter=demoChapters.find(item=>item.id===id);
-  if(fromSettings){
-    await shell.click('#open-settings');
-    await shell.waitForSelector('#settings-dialog[open] #settings-open-demo',{visible:true});
-    assert(await shell.$eval('#settings-open-demo',node=>{const b=node.getBoundingClientRect();return document.elementFromPoint(b.x+8,b.y+8)===node;}));
-    await h.capture(shell,'settings-entry');
+  const entry=fromHelp?await h.openDemoHelp(shell):home;
+  if(fromHelp){
+    assert(await shell.$eval(entry,node=>{
+      const b=node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2));
+    }),'Help demo launcher must be reachable');
+    await h.capture(shell,'help-entry');
   }
-  controls=await h.startLearning(shell,id,fromSettings?'#settings-open-demo':home);
+  controls=await h.startLearning(shell,id,entry);
   const {page:hint}=await h.scope(s=>s.role==='demo-hint');
   const first=(await bootstrap(controls)).model;
   assert.equal(first.stepIndex,0);
@@ -95,7 +97,7 @@ async function playChapter(id,fromSettings=false){
       if(index===0){
         await hint.waitForFunction(()=>document.getElementById('hint-phase').innerText.includes('自动继续'));
         assert.equal(await hint.$eval('#hint-dismiss',node=>node.innerText),'跳过等待');
-        await h.capture(shell,fromSettings?'settings-workspace':'home-workspace');
+        await h.capture(shell,fromHelp?'help-workspace':'home-workspace');
         await controls.mouse.move(25,15);await shell.mouse.move(155,120,{steps:12});
       }
       if(index===1){await controls.click(play);await resumeOnce(hint,reading);}
@@ -103,7 +105,7 @@ async function playChapter(id,fromSettings=false){
         const {page}=await h.scope(s=>s.projectId===model.projectId&&s.kind==='conversation');
         await page.mouse.move(100,120,{steps:8});
         await h.until(async()=>(await bootstrap(hint)).model.remainingMs<reading.remainingMs-300,'moving over content keeps playing',3000);
-        if(fromSettings){
+        if(fromHelp){
           await page.focus('#composer');await page.keyboard.type('x');
           await controls.waitForSelector(`${play}:enabled[aria-label="继续"]`);
           assert.equal(await page.$eval('#composer',n=>n.value),'x');
@@ -142,7 +144,7 @@ async function playChapter(id,fromSettings=false){
   await shell.waitForSelector(home,{visible:true});
   assert.equal((await bootstrap(shell)).projectId,null);
   assert(!(await bootstrap(controls)).visible);
-  report.chapters.push({id,fromSettings,sessionId:first.sessionId});
+  report.chapters.push({id,fromHelp,sessionId:first.sessionId});
   console.log('Completed',id);
 }
 try{

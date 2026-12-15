@@ -90,6 +90,7 @@ const table = [
   ]],
   ['app','应用入口','Application',[
     ['open-store','storefront','icon','资源商店','Resource store'],
+    ['open-help','circle-help','icon','关于与帮助','About & help','关于与帮助 · 体验演示','About, help & demos'],
     ['settings','settings','icon','设置','Settings'],
     ['terminal','terminal','icon','终端','Terminal'],
     ['web','globe','icon','网页','Web'],

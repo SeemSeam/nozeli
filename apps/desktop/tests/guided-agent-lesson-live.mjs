@@ -1,5 +1,5 @@
 // Live evidence: the demo library autoplays each isolated example before practice;
-// Settings → 帮助与演示 runs both in sequence. Verify the fixed management
+// 关于与帮助 runs both in sequence. Verify the fixed management
 // reply and the local skill-import view (source → scan → explicit
 // analysis → per-role grant → install kept separate from project enable), keep the
 // installed skill unusable until the explicit project enable, answer the first
@@ -25,7 +25,7 @@ const DIALOG = '#guided-agent-lesson';
 const library = '#demo-library';
 const adminLauncher = `${library} [data-agent-lesson="admin"]`;
 const migrationLauncher = `${library} [data-agent-lesson="migration"]`;
-const helpLauncher = '#settings-help [data-agent-lesson=""]';
+const helpLauncher = '#help-dialog[open] [data-agent-lesson]';
 const skills = `${DIALOG} [data-agent-lesson-skill]`;
 const action = key => `${DIALOG} [data-agent-lesson-action="${key}"]`;
 const input = key => `${DIALOG} [data-agent-lesson-input="${key}"]`;
@@ -96,9 +96,10 @@ async function openLesson(launcher, mode) {
   const warning = await shell.$eval(`${DIALOG} [data-agent-lesson-offline]`, node => node.innerText);
   assert.match(warning, /离线.*不连接模型/);
   assert.match(warning, mode === 'admin' ? /不读取或修改本机配置/ : /不扫描本机.*不安装/);
-  const parent = mode === 'combined' ? '#settings-dialog' : library;
+  const parent = mode === 'combined' ? '#help-dialog' : library;
   assert(await shell.$eval(parent, node => node.open), `${parent} must stay open beneath the lesson`);
-  assert.equal(await shell.$eval(action('close'), node => node.innerText), mode === 'combined' ? '返回设置' : '返回目录');
+  assert.equal(await shell.$('#settings-dialog[open]'), null, 'lessons do not open settings');
+  assert.equal(await shell.$eval(action('close'), node => node.innerText.trim()), mode === 'combined' ? '返回帮助' : '返回目录');
   if(mode!=='combined')await watchLesson(mode);
   await checkStart(mode);
   await harness.capture(shell, `lesson-open-${mode}`, {launcher});
@@ -340,10 +341,8 @@ try {
   assert(await focusIs('#start-demo-entry'), 'the next Escape closes the library and restores the homepage launcher');
   mark('Escape closes one dialog at a time');
 
-  // Entrance 2: Settings → 帮助与演示 opens the same elective over settings and
-  // restores focus to that launcher on close. No other settings are toured.
-  await shell.click('#open-settings');
-  await shell.click('[data-settings-section="settings-help"]');
+  // The combined elective stays over Help; both close paths return to its launcher.
+  await shell.locator('#open-help').click();
   await openLesson(helpLauncher, 'combined');
   report.bannerSample = (await dialogText()).split('\n').slice(0, 3);
   await exerciseAdmin('combined');
@@ -354,9 +353,11 @@ try {
   await harness.until(dialogOpen, 'combined lesson reopens after reset');
   await checkStart('combined');
   await closeLesson(helpLauncher, true);
-  await shell.click('#settings-close');
-  await harness.until(async () => !(await shell.$eval('#settings-dialog', node => node.open)), 'settings closed directly');
-  mark('settings entrance opens over settings, restores launcher focus, keeps settings open');
+  await shell.keyboard.press('Escape');
+  await shell.waitForSelector('#help-dialog[open]', {hidden: true});
+  await harness.until(() => focusIs('#open-help'), 'Escape returns from Help to the rail');
+  assert.equal(await shell.$('#settings-dialog[open], #demo-library[open]'), null);
+  mark('combined lesson returns to Help; the next Escape restores the rail launcher');
   assert.equal(await shell.$$eval(DIALOG, nodes => nodes.length), 1, 'all three entrances reuse the same dialog');
 
   await harness.auditIsolation();

@@ -142,7 +142,10 @@ try {
   const preview = await openUpdatePreview({browser, page, project: env.NOZELI_TEST_PICK});
   await page.click('#open-settings');
   await page.waitForSelector('#settings-dialog[open]');
-  await page.click('[data-settings-section="settings-help"]');
+  // Only an explicit cross-version baseline can still nest updates under Help.
+  if (oldInput && await page.$('.settings-subnav [data-settings-section="settings-update"]')) {
+    await page.click('[data-settings-section="settings-help"]');
+  }
   await page.click('[data-settings-section="settings-update"]');
   await page.waitForSelector('#settings-update', {visible: true});
   releaseFeed();

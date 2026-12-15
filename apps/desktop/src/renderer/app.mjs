@@ -3374,7 +3374,7 @@ document.addEventListener('keydown',event=>{if(!(event.ctrlKey||event.metaKey)||
 document.addEventListener('keydown', event => {
   if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== 's') return;
   event.preventDefault();
-  if ($('guided-agent-lesson')?.open || $('demo-library')?.open) return;
+  if ($('guided-agent-lesson')?.open || $('demo-library')?.open || $('help-dialog').open) return;
   if (ui.file?.kind === 'text') textSaves.request();
   else flushCurrent();
 });

@@ -99,10 +99,10 @@ try {
   // Starting learning again must retire the stale copy (real retention chain,
   // no ten-second stall, no PROJECT_FLUSH_FAILED) and create a fresh copy of
   // the current template.
-  await shell.locator('#open-settings').click();
-  await shell.waitForSelector('#settings-dialog[open]', { visible: true });
-  await shell.locator('#settings-dialog[open] [data-settings-section="settings-help"]').click();
-  await shell.locator('#settings-dialog[open] #settings-help:not([hidden]) #settings-demo-help').click();
+  const entry = await h.openDemoHelp(shell);
+  await shell.locator(entry).click();
+  await shell.waitForSelector('#demo-library[open]', { visible: true });
+  assert.equal(await shell.$('#help-dialog[open]'), null, 'Help closes before chapter selection');
   await shell.locator('#demo-library[open] [data-demo-chapter="learn"]').click();
   ({ page: controls } = await h.scope(scope => scope.role === 'demo-controls'));
   const fresh = await h.until(async () => {

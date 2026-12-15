@@ -24,7 +24,10 @@ async function playUntil(predicate, label, timeout = 90000) {
   await act('pause');
   return paused();
 }
-async function startFromSettings(){await shell.click('#open-settings');await shell.click('[data-settings-section="settings-help"]');controls=await h.startLearning(shell,'learn','#settings-demo-help');return controls;}
+async function startFromHelp() {
+  const entry = await h.openDemoHelp(shell);
+  return h.startLearning(shell, 'learn', entry);
+}
 async function launch() { await h.launch(); ({page: shell} = await h.scope(s => s.role === 'shell')); if (await shell.$eval('#configuration-setup', e => e.open).catch(() => false)) await shell.click('#configuration-cancel'); }
 
 try {
@@ -86,11 +89,12 @@ try {
   });
   const savedScroll = scroll.top, viewId = original.scope.viewId;
 
-  controls=await startFromSettings();
+  controls = await startFromHelp();
   const learnId = await active();
   assert.notEqual(learnId, normalId, 'learning must use its own project');
   await h.seek(controls, stepIndex('finish'), 'seek to the final step from an original project');
   await h.until(async () => await active() === normalId && !(await h.invoke(controls, 'workspace.bootstrap')).visible, 'finish exits back to the original project', 90000);
+  assert.equal(await shell.$('#help-dialog[open], #demo-library[open]'), null, 'finish returns directly to the original project');
   original = await h.scope(s => s.projectId === normalId && s.relPath === 'original.txt');
   assert.equal(original.scope.viewId, viewId, 'original surface identity must survive the demo');
   assert((await original.page.$eval('#text-host .cm-content', e => e.textContent)).includes('KEEP_ORIGINAL_EDIT '), 'unsaved buffer must survive the demo');
@@ -103,7 +107,7 @@ try {
   mark('original non-demo document and edit restored', {projectId: normalId});
   await h.capture(shell, 'original-work-restored', {projectId: normalId});
 
-  controls=await startFromSettings();
+  controls = await startFromHelp();
   const resultId = await active();
   await h.seek(controls, stepIndex('task-a'), 'seek to the background-task submission');
   current = await playUntil(async () => (await state(resultId)).todos.some(todo => todo.kind === 'result'), 'task A enters the todo list');

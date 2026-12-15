@@ -119,6 +119,8 @@ try{
  }
  await toggleTo('file-toggle',true);await toggleTo('toggle-sidebar',true);
  await shell.focus('#open-settings');await shell.keyboard.down('Shift');await shell.keyboard.press('Tab');await shell.keyboard.up('Shift');
+ assert.equal(await shell.evaluate(()=>document.activeElement.id),'open-help');
+ await shell.keyboard.down('Shift');await shell.keyboard.press('Tab');await shell.keyboard.up('Shift');
  assert.equal(await shell.evaluate(()=>document.activeElement.id),'workspace-open-conversation');
  const outline=await shell.$eval('#workspace-open-conversation',n=>({style:getComputedStyle(n).outlineStyle,width:getComputedStyle(n).outlineWidth}));assert.notEqual(outline.style,'none');assert(parseFloat(outline.width)>=2);
  await call(shell,'settings.appearance.save',{theme:'light',palette:'sage',font:'system',size:20});

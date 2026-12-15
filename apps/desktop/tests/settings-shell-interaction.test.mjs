@@ -60,6 +60,18 @@ async function exercise({mountSettingsPanel,mountConfiguration,mountAutoUpdate})
   window.addEventListener('nozeli-open-admin',()=>admin++);
   const open=async id=>{await panel.open('settings-'+id);await settle();};
   await configuration.ready;
+  let demos=0;
+  window.addEventListener('nozeli-demo-start',()=>demos++);
+  const help=$('#help-dialog');
+  $('#open-help').focus();$('#open-help').click();
+  expect(help.open&&!dialog.open,'help opened settings');
+  $('#help-open-demo').click();
+  expect(!help.open&&!dialog.open&&demos===1,'demo launch left a blocking dialog');
+  $('#open-settings').click();
+  $('.settings-nav [data-settings-section="settings-update"]').click();
+  expect(!root.hidden&&$('.settings-subnav').hidden&&root.innerText.includes(status.currentVersion),'current version not directly available');
+  teaching=true;await open('update');expect(root.inert,'demo allowed changes to the updater');teaching=false;
+  await open('update');expect(!root.inert,'update remained locked after demo');
   await open('initialization');
   expect(!$('#settings-config-retry').hidden&&$('#settings-initialize').hidden,'failed read offered a write');
   failRead=false;$('#settings-config-retry').click();await settle();
@@ -141,13 +153,13 @@ test('settings: initialization, demo, model draft/restart, role batch and projec
   t.after(()=>rm(dir,{recursive:true,force:true}));
   const renderer=path.resolve(import.meta.dirname,'../src/renderer');
   const html=await readFile(path.join(renderer,'index.html'),'utf8');
-  const dialogs=html.match(/<dialog id="(?:settings-dialog|configuration-setup)"[\s\S]*?<\/dialog>/g);
+  const dialogs=html.match(/<dialog id="(?:help-dialog|settings-dialog|configuration-setup)"[\s\S]*?<\/dialog>/g);
   await build({stdin:{resolveDir:renderer,contents:`
     import {mountSettingsPanel} from './settings-panel.mjs';
     import {mountConfiguration} from './configuration-setup.mjs';
     import {mountAutoUpdate} from './auto-update-view.mjs';
     window.result=(${exercise.toString()})({mountSettingsPanel,mountConfiguration,mountAutoUpdate});`},bundle:true,outfile:path.join(dir,'fixture.js')});
-  await writeFile(path.join(dir,'index.html'),`<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="fixture.css"><body id="app"><button id="open-settings">设置</button><span id="project-name">A</span>${dialogs.join('')}<script>window.nozeli={subscribe(){},invoke:async()=>({ok:true,value:{}})};window.failures=[];window.onerror=m=>failures.push(m);window.onunhandledrejection=e=>failures.push(e.reason.message)</script><script src="fixture.js"></script>`);
+  await writeFile(path.join(dir,'index.html'),`<!doctype html><meta charset="utf-8"><link rel="stylesheet" href="fixture.css"><body id="app"><button id="open-help">帮助</button><button id="open-settings">设置</button><span id="project-name">A</span>${dialogs.join('')}<script>window.nozeli={subscribe(){},invoke:async()=>({ok:true,value:{}})};window.failures=[];window.onerror=m=>failures.push(m);window.onunhandledrejection=e=>failures.push(e.reason.message)</script><script src="fixture.js"></script>`);
   await writeFile(path.join(dir,'main.cjs'),`const {app,BrowserWindow}=require('electron');
     app.whenReady().then(async()=>{
       const win=new BrowserWindow({show:true,webPreferences:{backgroundThrottling:false}});

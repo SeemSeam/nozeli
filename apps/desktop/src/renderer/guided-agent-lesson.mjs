@@ -3,7 +3,7 @@
 // API (wired by app.mjs): mountGuidedAgentLesson() -> {open(opener)}
 //   Appends the singleton <dialog id="guided-agent-lesson"> to document.body.
 //   The library opens an automatic walkthrough with a separate practice
-//   action. Settings opens the combined exercise. Closing restores focus.
+//   action. Help opens the combined exercise. Closing restores launcher focus.
 //
 // Black-box contract (stable selectors for tests):
 //   [data-agent-lesson-action="admin-send" | "migration" | "use-send" | "close" | "restart"]
@@ -108,7 +108,7 @@ export function mountGuidedAgentLesson(){
   const heading=el('header',null,{class:'lesson-heading'});
   const title=el('h2',null,{id:'guided-agent-lesson-title'});
   heading.append(title);
-  const close=el('button','返回设置',{type:'button','data-agent-lesson-action':'close'});
+  const close=el('button',null,{type:'button','data-agent-lesson-action':'close'});
   heading.append(close);
   const offline=el('p',null,{class:'lesson-offline',role:'note','data-agent-lesson-offline':''});
   dialog.append(heading,offline);
@@ -356,7 +356,7 @@ export function mountGuidedAgentLesson(){
     const next=choice==='admin'||choice==='migration'?choice:'';
     if(mode!==next){
       mode=next;
-      close.textContent=mode?'返回目录':'返回设置';
+      close.textContent=mode?'返回目录':'返回帮助';
       if(!mode)title.textContent=lessonName()+' · 离线练习';
       offline.textContent=mode==='admin'?'离线固定样例，不连接模型，不读取或修改本机配置。'
         :'离线固定样例，不连接模型，不扫描本机，不安装文件。授权和启用仅在样例中生效。';

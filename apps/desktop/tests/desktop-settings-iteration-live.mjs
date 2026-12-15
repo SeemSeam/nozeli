@@ -17,7 +17,7 @@ async function until(fn,label){const end=Date.now()+45000;do{if(child?.exitCode!
 async function call(page,op,payload={}){const result=await page.evaluate((op,payload)=>nozeli.invoke(op,payload),op,payload);assert(result.ok,op+JSON.stringify(result.error));return result.value;}
 async function scoped(test){return until(async()=>{for(const page of await browser.pages()){const scope=await page.evaluate(()=>window.__workspaceScope).catch(()=>null);if(scope&&test(scope)&&await page.evaluate(()=>window.__nozeliReady))return {page,scope};}},'surface');}
 async function tab(id){
- const landing={'settings-project-confirmations':'settings-project-reading','settings-project-workspace':'settings-project-reading','settings-reading-display':'settings-appearance','settings-update':'settings-help'}[id];
+ const landing={'settings-project-confirmations':'settings-project-reading','settings-project-workspace':'settings-project-reading','settings-reading-display':'settings-appearance'}[id];
  if(landing)await shell.locator('[data-settings-section="'+landing+'"]').click();
  await shell.locator('[data-settings-section="'+id+'"]').click();await shell.waitForSelector('#'+id+':not([hidden])');
 }
@@ -41,10 +41,28 @@ try{
  if(await shell.$eval('#configuration-setup',n=>n.open))await shell.click('#configuration-cancel');
  await call(shell,'session.resize',{width:1440,height:1000});await shell.waitForFunction(()=>innerWidth===1440&&innerHeight===1000);
  await shell.click('#open-settings');assert.equal(await shell.$eval('[data-settings-section][aria-current="page"]',n=>n.dataset.settingsSection),'settings-appearance');await tab('settings-project-reading');await shell.waitForFunction(()=>!document.querySelector('#settings-project-reading').innerText.includes('正在读取'));assert(!(await shell.$eval('#settings-project-reading',n=>n.innerText)).includes('Cannot read'));await shell.click('#settings-close');report.checks.push('Default appearance category; empty project state does not break reading settings');
+ await shell.click('#open-help');await shell.waitForSelector('#help-dialog[open]');
+ await shell.keyboard.press('Escape');await shell.waitForFunction(()=>document.activeElement.id==='open-help'&&!document.querySelector('#help-dialog').open);
+ await shell.click('#open-help');await shell.click('#help-open-demo');await shell.waitForSelector('#demo-library[open]');
+ await shell.keyboard.press('Escape');await shell.waitForFunction(()=>document.activeElement.id==='open-help'&&!document.querySelector('#demo-library').open);
+ await shell.click('#open-help');
+ await shell.click('#help-dialog summary');await shot('help');
+ await shell.click('#help-shortcuts');await shell.waitForSelector('#settings-general',{visible:true});
+ assert.equal(await shell.$eval('#help-dialog',node=>node.open),false);
+ await shot('shortcuts');await tab('settings-update');await shot('version-update');
+ assert.equal(await shell.$eval('.settings-subnav',node=>node.hidden),true);
+ await shell.click('#settings-close');
+ await call(shell,'session.resize',{width:450,height:800});await shell.waitForFunction(()=>innerWidth===450);
+ await shell.click('#open-settings');await shell.waitForSelector('#settings-update',{visible:true});
+ const fits=node=>node.scrollWidth<=node.clientWidth+1;
+ assert(await shell.$eval('.settings-content',fits));await shot('version-narrow');await shell.click('#settings-close');
+ await shell.click('#open-help');assert(await shell.$eval('.help-body',fits));await shot('help-narrow');await shell.click('#help-close');
+ await call(shell,'session.resize',{width:1440,height:1000});await shell.waitForFunction(()=>innerWidth===1440);
+ report.checks.push('Standalone help opens shortcuts and update is a direct category');
  await shell.click('[data-project-id="'+fixture.a.id+'"]');await until(async()=>(await call(shell,'workspace.bootstrap')).projectId===fixture.a.id,'A project');
  await shell.locator('#file-tree [data-path="reading.txt"]').click();const doc=await scoped(s=>s.kind==='document'&&s.relPath==='reading.txt');await doc.page.waitForSelector('#text-host .cm-content');
  doc.page.on('pageerror',error=>report.errors.push(error.stack));
- for(const section of ['settings-appearance','settings-general','settings-reading-display','settings-provider','settings-models','settings-initialization','settings-agents','settings-recovery','settings-help','settings-update','settings-project-reading','settings-project-workspace','settings-project-tex','settings-project-confirmations','settings-project-agents']){
+ for(const section of ['settings-appearance','settings-general','settings-reading-display','settings-provider','settings-models','settings-initialization','settings-agents','settings-recovery','settings-update','settings-project-reading','settings-project-workspace','settings-project-tex','settings-project-confirmations','settings-project-agents']){
   await doc.page.evaluate(detail=>window.dispatchEvent(new CustomEvent('nozeli-open-settings',{detail})),section);
   await shell.waitForFunction(id=>document.querySelector('#settings-dialog').open&&document.querySelector('.settings-content > section:not([hidden])')?.id===id,{},section);
   assert.deepEqual(await shell.$$eval('.settings-content > section:not([hidden])',nodes=>nodes.map(node=>node.id)),[section]);

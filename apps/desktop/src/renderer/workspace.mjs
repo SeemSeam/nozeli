@@ -15,7 +15,7 @@ const defaults = () => ({ filesCollapsed: false, drawerFilesOpen:false, fontSize
 export function mountWorkspace({ save, saveProjectSettings, openProject, addNote, send, canCloseDocumentSilently }) {
   mountDocumentHeader();
   for(const id of ['composer','code-jump']){const node=$(id);if(node)node.title=menuShortcut(node.title);}
-  const shortcuts=document.querySelector('#settings-general > .settings-hint:last-child');
+  const shortcuts=document.querySelector('#settings-general [data-modifier]');
   if(shortcuts)shortcuts.textContent=menuShortcut(shortcuts.textContent);
   const ownsConversation=window.__workspaceScope?.role==='surface'&&window.__workspaceScope.kind==='conversation';
   const ownsDrawers = !window.__workspaceScope || window.__workspaceScope.role === 'shell';

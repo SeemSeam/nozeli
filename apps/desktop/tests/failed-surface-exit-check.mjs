@@ -139,8 +139,8 @@ const activeProject = async () => (await invoke(shell, 'workspace.bootstrap')).p
 try {
   // Run 1: fresh demo, paused, opens sample.tex through a real layout command.
   await launch();
-  await shell.click('#start-demo-entry');
-  await shell.click('#demo-library [data-demo-chapter="learn"]');
+  await shell.locator('#start-demo-entry').click();
+  await shell.locator('#demo-library[open] [data-demo-chapter="learn"]').click();
   ({ page: controls } = await scope(scope => scope.role === 'demo-controls', 'demo controls'));
   await until(async () => (await controlsState()).model?.status === 'playing', 'learning starts playing');
   const oldId = (await controlsState()).model.projectId;
@@ -165,6 +165,7 @@ try {
   const registry = JSON.parse(await fs.readFile(registryFile, 'utf8'));
   const row = registry.projects[oldId];
   assert(row.expectedFiles['sample.tex'] !== undefined, 'current template must expect sample.tex');
+  const { templateVersion, templateDigest } = row;
   row.templateVersion = '1';
   row.templateDigest = 'legacy-v1-digest';
   delete row.expectedFiles['sample.tex'];
@@ -199,24 +200,26 @@ try {
   report.scenes.push({ name: 'legacy-missing-tex', file: 'legacy-missing-tex.png', projectId: oldId, viewId: broken.scope.viewId });
   report.checks.push('Missing-file surface reports contentFailed, shows honest failure text and stays SURFACE_NOT_READY');
 
-  // Starting learning again retires the stale copy and plays a fresh v2 one.
-  await shell.click('#open-settings');
-  await shell.click('[data-settings-section="settings-help"]');
-  await shell.click('#settings-demo-help');
-  await shell.click('#demo-library [data-demo-chapter="learn"]');
+  // Starting learning from Help must retire the stale copy onto this build's template.
+  await shell.locator('#open-help').click();
+  await shell.locator('#help-dialog[open] #help-open-demo:enabled').click();
+  await shell.waitForSelector('#demo-library[open]', { visible: true });
+  assert.equal(await shell.$('#help-dialog[open], #settings-dialog[open]'), null, 'only the library stays open');
+  await shell.locator('#demo-library[open] [data-demo-chapter="learn"]').click();
   ({ page: controls } = await scope(scope => scope.role === 'demo-controls', 'new demo controls'));
   const fresh = await until(async () => {
     const model = (await controlsState()).model;
     return model?.projectId !== oldId && model?.status === 'playing' ? model : null;
   }, 'legacy copy retires and the new template starts playing', 90_000);
   const newState = await invoke(shell, 'demo.state', { projectId: fresh.projectId });
-  assert.equal(newState.templateVersion, '2');
+  assert.equal(newState.templateVersion, templateVersion);
+  assert.equal(newState.templateDigest, templateDigest);
   assert((await fs.readFile(path.join(newState.project.rootDisplay, 'sample.tex'), 'utf8')).includes('documentclass'));
   assert.equal(await fs.readFile(path.join(oldRoot, 'my-note.txt'), 'utf8'), 'KEEP OLD EXPLORATION');
   await assert.rejects(fs.stat(path.join(oldRoot, 'sample.tex')), { code: 'ENOENT' });
   assert.equal((await invoke(shell, 'demo.state', { projectId: oldId })).isDemo, false);
   assert(!(await invoke(shell, 'project.recent')).projects.some(project => project.id === oldId));
-  report.checks.push('Retirement closes the failed-surface project, creates v2 with sample.tex and preserves old exploration notes');
+  report.checks.push('Retirement closes the failed-surface project, restores the current template with sample.tex and preserves old exploration notes');
 
   // End the demo, then leave through a normal exit 0.
   await controls.click('[data-demo-control="stop"]');

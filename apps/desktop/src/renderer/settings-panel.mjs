@@ -2,6 +2,7 @@ import './settings-panel.css';
 import './management-presentation.css';
 import {settingsGroups,isSettingsSection} from '../domain/settings-sections.mjs';
 import {setActionButton} from './ui-actions.mjs';
+import {uiIcon} from './ui-icons.mjs';
 import {mountProviderSettings} from './provider-settings.mjs';
 import {mountAppearanceSettings} from './settings-appearance.mjs';
 import {mountAgentSettings} from './settings-agents.mjs';
@@ -15,7 +16,7 @@ export function mountSettingsPanel({invoke,configuration,getProjectId=()=>null,i
   setActionButton(trigger,'settings');
   setActionButton($('settings-close'),'close-view',{label:'关闭设置'});
   const zenButton=$('settings-zen');
-  function refreshZen(){const active=$('app').classList.contains('focus-mode');zenButton.textContent=active?'退出 Zen 专注模式':'进入 Zen 专注模式';zenButton.setAttribute('aria-pressed',String(active));}
+  function refreshZen(){const active=$('app').classList.contains('focus-mode');zenButton.querySelector('span').textContent=active?'退出 Zen 专注模式':'进入 Zen 专注模式';zenButton.setAttribute('aria-pressed',String(active));}
   zenButton.addEventListener('click',()=>{dialog.close();$('toggle-focus').click();});
   document.addEventListener('zen:change',refreshZen);
   let returnFocus=trigger,selected='settings-appearance';
@@ -51,7 +52,14 @@ export function mountSettingsPanel({invoke,configuration,getProjectId=()=>null,i
     authorship.checked=event.visible;
     if(!savingDisplay){authorshipRequest++;authorship.disabled=false;displayStatus.textContent='';}
   });
-  function identity(){const source=$('project-name');$('settings-project-name').textContent=getProjectId()?source.textContent:'未打开项目';$('settings-project-path').textContent=getProjectId()?source.title:'';$('settings-copy-project-path').disabled=!getProjectId();}
+  function identity(){
+    const source=$('project-name'),hasProject=!!getProjectId();
+    $('settings-project-name').textContent=hasProject?source.textContent:'未打开项目';
+    $('settings-project-path').textContent=hasProject?source.title:'';
+    $('settings-project-identity').querySelector('summary').textContent='项目路径 · '+source.textContent;
+    $('settings-project-identity').hidden=!hasProject||!selected.startsWith('settings-project-');
+    $('settings-copy-project-path').disabled=!hasProject;
+  }
   $('settings-copy-project-path').onclick=()=>void invoke('document.clipboard',{action:'write',text:$('settings-project-path').textContent});
 
   // Both the manual install button and the host's idle/exit checks query this
@@ -74,6 +82,7 @@ export function mountSettingsPanel({invoke,configuration,getProjectId=()=>null,i
     lastInput.set(selected,{control:event.target,owner:scoped?getProjectId():null});
   });
   const groups=dialog.querySelectorAll('.settings-nav [data-settings-section]');
+  for(const button of dialog.querySelectorAll('.settings-nav [data-icon]'))button.prepend(uiIcon(button.dataset.icon));
   const subpages=new Map();
   for(const group of settingsGroups){
     if(group.length===1)continue;
@@ -92,6 +101,8 @@ export function mountSettingsPanel({invoke,configuration,getProjectId=()=>null,i
     selected=id;identity();error.textContent='';
     for(const button of groups){
       const landing=button.dataset.settingsSection;
+      button.setAttribute('aria-controls',landing===group[0]?id:landing);
+      if(landing===group[0]&&focus)button.scrollIntoView({block:'nearest'});
       button.setAttribute('aria-current',landing===id?'page':landing===group[0]?'location':'false');
     }
     subnav.hidden=group.length===1;
@@ -152,12 +163,25 @@ export function mountSettingsPanel({invoke,configuration,getProjectId=()=>null,i
     if(dialog.open||document.querySelector('dialog[open]'))return;
     if(returnFocus?.isConnected&&!returnFocus.closest('[inert]'))returnFocus.focus({preventScroll:true});
   });
-  dialog.addEventListener('click',event=>{if(event.target===dialog){const r=dialog.getBoundingClientRect();if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)dialog.close();}});
+  function closeOnBackdrop(modal){
+    modal.addEventListener('click',event=>{
+      if(event.target!==modal)return;
+      const r=modal.getBoundingClientRect();
+      if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)modal.close();
+    });
+  }
+  closeOnBackdrop(dialog);
   $('settings-initialize').onclick=()=>{if(!configuration.initialized&&!isDemo()){dialog.close();configuration.open();}};
   $('settings-open-admin').onclick=admin;
-  const openDemo=()=>{dialog.close();window.dispatchEvent(new Event('nozeli-demo-start'));};
-  $('settings-open-demo').onclick=openDemo;
-  $('settings-demo-help').onclick=openDemo;
+  const help=$('help-dialog');
+  closeOnBackdrop(help);
+  setActionButton($('open-help'),'open-help');
+  setActionButton($('help-close'),'close-view',{label:'关闭帮助'});
+  for(const button of help.querySelectorAll('.help-route'))button.append(uiIcon('chevron-right'));
+  $('open-help').onclick=()=>help.showModal();
+  $('help-close').onclick=()=>help.close();
+  $('help-open-demo').onclick=()=>{help.close();window.dispatchEvent(new Event('nozeli-demo-start'));};
+  $('help-shortcuts').onclick=()=>{help.close();void open('settings-general');};
   window.addEventListener('nozeli-open-settings',event=>{
     const detail=event.detail;
     void open(typeof detail==='string'?detail:detail?.section,detail?.projectId);

@@ -1,0 +1,138 @@
+#settings-update {
+  container-type:inline-size;
+  overflow-wrap:anywhere;
+}
+#settings-update p { margin:0; }
+#settings-update :is(.update-version,.update-available,.update-platform,.update-detail):empty { display:none; }
+#settings-update .update-card {
+  border:1px solid var(--line);
+  border-radius:12px;
+  background:var(--paper);
+  padding:18px;
+}
+#settings-update .update-identity {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:12px;
+  padding-block-end:16px;
+  border-bottom:1px solid var(--line);
+}
+#settings-update .update-identity .ui-icon {
+  flex:none;
+  width:24px;
+  height:24px;
+  padding:11px;
+  box-sizing:content-box;
+  border-radius:12px;
+  color:var(--green);
+  background:var(--green-soft);
+}
+#settings-update .update-identity > div { flex:1 1 11em; min-width:0; }
+#settings-update .update-identity strong:first-child { font-size:1.45em; line-height:1.3; }
+#settings-update .update-version, #settings-update .update-available {
+  display:block;
+  margin-top:4px;
+  font-variant-numeric:tabular-nums;
+  font-weight:500;
+  user-select:text;
+}
+#settings-update .update-available { color:var(--green); font-size:inherit; }
+#settings-update .update-platform {
+  padding:3px 9px;
+  border-radius:6px;
+  background:var(--bg);
+  color:var(--ui-control-ink);
+  font-size:max(12px,.92em);
+}
+#settings-update .update-summary {
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:12px;
+  margin-top:16px;
+}
+#settings-update .update-state {
+  display:flex;
+  align-items:baseline;
+  gap:9px;
+  flex:1 1 12em;
+  color:var(--ink);
+  font-size:inherit;
+  font-weight:600;
+}
+#settings-update .update-state::before {
+  content:'';
+  flex:none;
+  width:.6em;
+  height:.6em;
+  border-radius:50%;
+  background:var(--muted);
+}
+#settings-update [data-phase]:not([data-phase="unsupported"],[data-phase="stopped"]) .update-state::before { background:var(--green); }
+#settings-update [data-phase="error"] .update-state { color:var(--status-danger-ink); }
+#settings-update [data-phase="error"] .update-summary .update-state::before { background:currentColor; }
+#settings-update .dialog-actions { display:flex; flex-wrap:wrap; gap:8px; max-width:100%; }
+#settings-update button.update-primary:not(:disabled) {
+  background:var(--ui-action-bg);
+  color:var(--ui-action-ink);
+  border-color:var(--ui-action-bg);
+  font-weight:600;
+}
+#settings-update button.update-primary:hover:not(:disabled) { filter:brightness(1.08); }
+#settings-update .update-transfer:not([hidden]) {
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:8px;
+  margin-top:12px;
+  color:var(--green);
+  font-variant-numeric:tabular-nums;
+}
+#settings-update progress { flex:1 1 8em; min-width:0; accent-color:var(--green); }
+#settings-update .update-detail, #settings-update .update-warning {
+  margin-top:12px;
+  white-space:pre-wrap;
+  user-select:text;
+}
+#settings-update [data-phase="error"] .update-detail, #settings-update .update-warning {
+  padding:10px 12px;
+  border-radius:6px;
+  background:var(--status-danger-bg);
+  color:var(--status-danger-ink);
+}
+#settings-update .update-warning { background:var(--status-review-bg); color:var(--status-review-ink); }
+#settings-update [data-update-back] { margin-top:8px; }
+#settings-update .auto-update-toggle {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:16px;
+  margin:0;
+  padding:20px 0;
+}
+#settings-update .auto-update-toggle span span {
+  display:block;
+  margin-top:4px;
+  color:var(--muted);
+  font-size:max(12px,.92em);
+}
+#settings-update .auto-update-toggle input[type="checkbox"] {
+  flex:none;
+  width:1.3em;
+  height:1.3em;
+  margin:0;
+  accent-color:var(--green);
+}
+#settings-update .auto-update-toggle:has(input:enabled), #settings-update input:enabled { cursor:pointer; }
+#settings-update .update-support { border-top:1px solid var(--line); padding-block-start:18px; }
+#settings-update .update-support h4 { font-size:inherit; margin-bottom:6px; }
+#settings-update .update-support p { line-height:1.8; }
+@container (max-width:28em) {
+  #settings-update .update-card { padding:14px; }
+  #settings-update .update-summary { align-items:stretch; flex-direction:column; }
+  #settings-update .update-state { flex:auto; }
+  #settings-update .dialog-actions button { flex:1 1 auto; }
+  #settings-update .update-identity { display:grid; grid-template-columns:auto minmax(0,1fr); gap:8px; }
+  #settings-update .update-platform { grid-column:2; justify-self:start; }
+}

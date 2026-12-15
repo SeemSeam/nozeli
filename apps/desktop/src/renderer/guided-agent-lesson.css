@@ -3,7 +3,7 @@
 #guided-agent-lesson{box-sizing:border-box;width:min(760px,calc(100vw - 32px));max-height:calc(100dvh - 48px);padding:0;border:1px solid var(--line);border-radius:12px;background:var(--paper);color:var(--ink);box-shadow:0 20px 80px #0004;overflow:hidden;font-family:var(--chrome-font-family,system-ui,sans-serif);font-size:var(--chrome-font-size,13px);line-height:1.6}
 #guided-agent-lesson[open]{display:flex;flex-direction:column}
 #guided-agent-lesson::backdrop{background:#0005}
-body:has(#guided-agent-lesson[open]) #demo-library[open]{opacity:0}
+body:has(#guided-agent-lesson[open]) :is(#demo-library,#help-dialog)[open]{opacity:0}
 #guided-agent-lesson *{box-sizing:border-box}
 #guided-agent-lesson [hidden]{display:none!important}
 #guided-agent-lesson .lesson-heading{display:flex;align-items:center;gap:12px;flex:none;padding:12px 18px;border-bottom:1px solid var(--line)}

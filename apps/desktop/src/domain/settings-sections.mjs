@@ -4,7 +4,7 @@ export const settingsGroups = [
   ['settings-provider', 'settings-models', 'settings-initialization'],
   ['settings-agents'],
   ['settings-recovery'],
-  ['settings-help', 'settings-update'],
+  ['settings-update'],
   ['settings-project-reading', 'settings-project-workspace', 'settings-project-confirmations'],
   ['settings-project-tex'],
   ['settings-project-agents'],

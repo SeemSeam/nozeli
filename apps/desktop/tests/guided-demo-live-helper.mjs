@@ -178,9 +178,20 @@ export async function createGuidedDemoHarness({kind}) {
     }, label);
   }
 
+  async function openDemoHelp(page) {
+    await page.locator('#open-help').click();
+    const entry = '#help-dialog[open] #help-open-demo:enabled';
+    await page.waitForSelector(entry, {visible: true});
+    assert.equal(await page.$('#settings-dialog[open], #demo-library[open]'), null, 'Help opens independently');
+    return entry;
+  }
+
   async function startLearning(page,chapterId='learn',entry='#start-demo-entry') {
     await page.locator(entry).click();
-    await page.locator(`#demo-library[open] [data-demo-chapter="${chapterId}"]`).click();
+    const chapter = `#demo-library[open] [data-demo-chapter="${chapterId}"]`;
+    await page.waitForSelector(chapter, {visible: true});
+    assert.equal(await page.$('#help-dialog[open], #settings-dialog[open]'), null, 'the library must not leave a launcher dialog behind');
+    await page.locator(chapter).click();
     const {page:controls}=await scope(value=>value.role==='demo-controls','native learning controls');
     await until(async()=>{const value=await invoke(controls,'workspace.bootstrap');return value.visible&&value.model.chapterId===chapterId&&value.model.status==='playing';},`start selected demo: ${chapterId}`);
     return controls;
@@ -275,5 +286,5 @@ export async function createGuidedDemoHarness({kind}) {
     await fs.writeFile(path.join(root, 'main.log'), log);
   }
 
-  return {appRoot, binary, root, report, version, launch, until, scope, startLearning, seek, invoke, capture, setPickDirectory, auditIsolation, closeNormally, cleanupAfterFailure, save, get browser() { return browser; }, get child() { return child; }};
+  return {appRoot, binary, root, report, version, launch, until, scope, openDemoHelp, startLearning, seek, invoke, capture, setPickDirectory, auditIsolation, closeNormally, cleanupAfterFailure, save, get browser() { return browser; }, get child() { return child; }};
 }

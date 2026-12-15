@@ -26,6 +26,7 @@
         <button type="button" id="workspace-open-website" class="rail-action" aria-label="打开网站" title="打开网站">网站</button>
         <button type="button" id="workspace-open-terminal" class="rail-action" aria-label="终端" title="终端" disabled>终端</button>
         <button type="button" id="workspace-open-conversation" class="rail-action workspace-conversation-launcher" aria-label="打开当前项目对话" title="打开当前项目对话" disabled>对话</button>
+        <button type="button" id="open-help" class="rail-action" aria-label="关于与帮助" aria-haspopup="dialog" aria-controls="help-dialog">帮助</button>
         <button type="button" id="open-settings" class="rail-action rail-settings" aria-label="设置" aria-haspopup="dialog" aria-controls="settings-dialog" title="设置">设置</button>
       </div>
     </nav>
@@ -107,31 +108,54 @@
     </aside>
   </div>
 
+  <dialog id="help-dialog" aria-labelledby="help-title">
+    <header class="help-heading"><h2 id="help-title">关于与帮助</h2><button type="button" id="help-close" aria-label="关闭帮助">×</button></header>
+    <div class="help-body">
+      <div class="help-brand">
+        <img src="./nozeli-small-icon.png" width="48" height="48" alt="">
+        <div><strong>Nozeli</strong><p>在同一个工作区阅读、批注和编辑本地文档，与 AI 协作处理项目。</p></div>
+      </div>
+      <h3>体验演示</h3>
+      <p>使用离线示例，无需账号。结束导览后回到原工作区，示例中的编辑会保留。</p>
+      <button type="button" id="help-open-demo" class="help-route" aria-haspopup="dialog" aria-controls="demo-library">
+        <span><strong>选择演示</strong><small>完整导览，或单独体验阅读、批注和任务审核</small></span>
+      </button>
+      <button type="button" data-agent-lesson class="help-route" aria-haspopup="dialog">
+        <span><strong>管理助手与技能移植</strong><small>动手练习管理对话、角色授权和首次使用技能</small></span>
+      </button>
+      <h3>使用帮助</h3>
+      <details><summary>如何开始阅读？</summary><p>点左侧栏顶部的「打开项目文件夹」，选择文档所在的文件夹，再从文件树打开文件。阅读和批注不需要配置 AI。</p></details>
+      <details><summary>批注会自动发送给 AI 吗？</summary><p>保存本地备注不会发送给 AI。需要讨论时，选中文字或区域，打开讨论窗口并发送消息。「解释」则会直接向 AI 发送选区。</p></details>
+      <button type="button" id="help-shortcuts" class="help-route" aria-haspopup="dialog" aria-controls="settings-dialog">查看快捷键</button>
+    </div>
+  </dialog>
+
   <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
     <header class="settings-heading"><div><h2 id="settings-title">设置</h2></div><button type="button" id="settings-close" aria-label="关闭设置">×</button></header>
     <div class="settings-layout">
       <nav class="settings-nav" aria-label="设置分类">
-        <div class="settings-scope-label">所有项目共享</div>
-        <button type="button" data-settings-section="settings-appearance" aria-current="page">通用</button>
-        <button type="button" data-settings-section="settings-provider">AI 连接与模型</button>
-        <button type="button" data-settings-section="settings-agents">Agent 资源</button>
-        <button type="button" data-settings-section="settings-recovery">数据与恢复 <span class="badge" id="settings-recovery-count" hidden></span></button>
-        <button type="button" id="settings-open-demo" aria-haspopup="dialog" aria-controls="demo-library">体验演示</button>
-        <button type="button" data-settings-section="settings-help">关于与帮助</button>
-        <div class="settings-scope-label">当前项目设置 <small id="settings-project-name">未打开项目</small><details><summary>项目路径</summary><span id="settings-project-path"></span><button type="button" id="settings-copy-project-path">复制路径</button></details></div>
-        <button type="button" data-settings-section="settings-project-reading">项目偏好</button>
-        <button type="button" data-settings-section="settings-project-tex">TeX 编译</button>
-        <button type="button" data-settings-section="settings-project-agents">技能与角色</button>
+        <div class="settings-scope-label">应用偏好</div>
+        <button type="button" data-settings-section="settings-appearance" data-icon="panel-top" aria-current="page">界面与操作</button>
+        <button type="button" data-settings-section="settings-provider" data-icon="plug-zap">AI 连接与模型</button>
+        <button type="button" data-settings-section="settings-agents" data-icon="list-tree">Agent 资源</button>
+        <div class="settings-scope-label">当前项目 <small id="settings-project-name">未打开项目</small></div>
+        <button type="button" data-settings-section="settings-project-reading" data-icon="book-open">项目偏好</button>
+        <button type="button" data-settings-section="settings-project-agents" data-icon="message-square">技能与角色</button>
+        <button type="button" data-settings-section="settings-project-tex" data-icon="file-cog">TeX 编译</button>
+        <div class="settings-scope-label">本机</div>
+        <button type="button" data-settings-section="settings-recovery" data-icon="reset">本机恢复 <span class="badge" id="settings-recovery-count" hidden></span></button>
+        <button type="button" data-settings-section="settings-update" data-icon="download">版本与更新</button>
         <div class="settings-scope-label">快捷操作</div>
-        <button type="button" id="settings-open-admin">打开管理助手</button>
-        <button type="button" id="settings-zen" aria-pressed="false">进入 Zen 专注模式</button>
+        <button type="button" id="settings-open-admin" data-icon="corner-up-right">打开管理助手</button>
+        <button type="button" id="settings-zen" data-icon="maximize" aria-pressed="false"><span>进入 Zen 专注模式</span></button>
       </nav>
       <div class="settings-content">
+        <details id="settings-project-identity" hidden><summary>项目路径</summary><span id="settings-project-path"></span><button type="button" id="settings-copy-project-path">复制路径</button></details>
         <nav class="settings-subnav" aria-label="组内设置" hidden></nav>
         <p id="settings-error" role="alert"></p>
         <section id="settings-provider" aria-label="AI 连接与账号" hidden></section>
         <section id="settings-models" aria-label="默认模型" hidden></section>
-        <section id="settings-agents" aria-label="Agent 额度" hidden></section>
+        <section id="settings-agents" aria-label="Agent 资源" hidden></section>
         <section id="settings-initialization" aria-label="初始化" hidden>
           <h3>AI 连接初始化</h3>
           <p>Pi 使用独立私有配置；旧版配置、会话与密钥不会自动导入或改写。稍后设置仍可阅读。</p>
@@ -142,13 +166,7 @@
         </section>
         <section id="settings-appearance" aria-label="外观" hidden></section>
         <section id="settings-reading-display" aria-label="阅读显示" hidden></section>
-        <section id="settings-update" aria-label="应用更新" hidden></section>
-        <section id="settings-help" aria-label="帮助与演示" hidden>
-          <h3>帮助与演示</h3>
-          <p class="settings-hint">用独立示例了解阅读、批注、编辑和工作区。回复为本地固定演示内容，不需要账号。</p>
-          <div class="settings-card"><h4>体验演示</h4><p>选择完整导览或单项演示。结束后回到原工作区，示例中的编辑会保留。</p><button type="button" id="settings-demo-help" aria-haspopup="dialog">选择演示</button></div>
-          <div class="settings-card"><h4>管理助手与技能移植</h4><p>用离线样例练习管理对话、角色授权和技能首次使用。</p><button type="button" data-agent-lesson aria-haspopup="dialog">开始选修教学</button></div>
-        </section>
+        <section id="settings-update" aria-label="版本与更新" hidden></section>
         <section id="settings-project-reading" aria-label="当前项目阅读与对话" hidden></section>
         <section id="settings-project-workspace" aria-label="当前项目工作区" hidden></section>
         <section id="settings-project-tex" aria-label="当前项目TeX编译" hidden></section>
@@ -156,9 +174,19 @@
         <section id="settings-project-agents" aria-label="当前项目技能与角色" hidden></section>
         <section id="settings-general" aria-label="快捷键" hidden>
           <h3>快捷键</h3>
-          <button type="button" data-settings-jump="settings-initialization">前往 AI 连接初始化</button>
-          <p class="settings-hint">项目对话及任务讨论：Enter 发送，Shift + Enter 换行，Tab 排队，Esc 后按 Tab 移焦。Zen：Ctrl / Cmd + Shift + F11；退出：Esc。</p>
-          <p class="settings-hint">对话输入框：↑ 调出本对话更早的发送，↓ 回到更新的发送，再按 ↓ 回到正在写的草稿。</p>
+          <h4>对话输入框</h4>
+          <dl class="settings-shortcuts">
+            <dt>发送消息</dt><dd><kbd>Enter</kbd></dd>
+            <dt>换行</dt><dd><kbd>Shift</kbd> + <kbd>Enter</kbd></dd>
+            <dt>排队发送</dt><dd><kbd>Tab</kbd></dd>
+            <dt>移出输入框</dt><dd><kbd>Esc</kbd> 后按 <kbd>Tab</kbd></dd>
+            <dt>浏览发送历史，返回当前草稿</dt><dd><kbd>↑</kbd> / <kbd>↓</kbd></dd>
+          </dl>
+          <h4>工作区</h4>
+          <dl class="settings-shortcuts">
+            <dt>切换 Zen 专注模式</dt><dd><kbd data-modifier>Ctrl / Cmd</kbd> + <kbd>Shift</kbd> + <kbd>F11</kbd></dd>
+            <dt>退出专注模式</dt><dd><kbd>Esc</kbd></dd>
+          </dl>
         </section>
         <section id="settings-recovery" aria-label="本机恢复" hidden>
           <h3>本机恢复</h3>

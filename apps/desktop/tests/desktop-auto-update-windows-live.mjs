@@ -198,7 +198,12 @@ async function openSettings(page) {
   if (await page.$('#configuration-setup[open]')) await page.click('#configuration-cancel');
   await page.click('#open-settings');
   await page.waitForSelector('#settings-dialog[open]');
+  // Supplied release packages may still have the old Help subpage.
+  if (await page.$('.settings-subnav [data-settings-section="settings-update"]')) {
+    await page.click('[data-settings-section="settings-help"]');
+  }
   await page.click('[data-settings-section="settings-update"]');
+  await page.waitForSelector('#settings-update', {visible: true});
 }
 
 async function openSyntheticDocument(shell, project) {
