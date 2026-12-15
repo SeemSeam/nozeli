@@ -68,7 +68,7 @@ Agent 交付得快，不代表人已经理解。Nozeli 希望让你看清成果�
 
 ## 当前状态
 
-**[v0.1.0-beta.12 预发行版](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.12)**（[上一版 Beta.11](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.11)）。本版修复从历史打开任务后待发消息不启动的问题。上轮执行效果不明时，可以保留队列先核查，不必重发。另改进模型目录刷新、报告审阅和体验演示。详见[更新记录](CHANGELOG.md)和[能力边界](docs/status.md)。是否已公开及可下载的附件以 [GitHub Releases](https://github.com/SeemSeam/nozeli/releases) 为准。
+**[v0.1.0-beta.13 预发行版](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.13)**（[上一版 Beta.12](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.12)）。文件栏统一搜索文件名、路径和正文，整理已打开列表与右键菜单。帮助与演示移到左栏，版本更新可从设置直接打开。修复预览窗口影响更新重启的问题。升级到本版后，后续更新在服务器支持时可并行下载。详见[更新记录](CHANGELOG.md)和[能力边界](docs/status.md)。是否已公开及可下载的附件以 [GitHub Releases](https://github.com/SeemSeam/nozeli/releases) 为准。
 
 ### 安装与升级
 
@@ -82,7 +82,7 @@ Agent 交付得快，不代表人已经理解。Nozeli 希望让你看清成果�
 
 启用自动更新后，程序会在校验完成、没有未保存输入或在途任务且系统空闲时重启。启动失败时只回退程序，不回退文档、配置或会话。校验和不是发行者签名，请勿关闭系统安全检查。
 
-**分发审计未完成。** SuperDoc/PPTist 对应源码、Git 对应源码及通告、私有 OMP 对应源码及 Bun 通告、Electron/Chromium 通告、PPTist 传递依赖、Pi 运行时来源与依赖闭包六项均未签收。2026-12-15 用户获知上述缺口后，仅授权 `v0.1.0-beta.12` 三平台公开 Beta 预发行例外；`--public` 仍阻断。这不是合规认证，不适用于其他版本，不标 stable/latest。详见[发布说明](docs/release.md)。
+**分发审计未完成。** SuperDoc/PPTist 对应源码、Git 对应源码及通告、私有 OMP 对应源码及 Bun 通告、Electron/Chromium 通告、PPTist 传递依赖、Pi 运行时来源与依赖闭包六项均未签收。2026-12-15 用户获知上述缺口后，仅授权 `v0.1.0-beta.13` 三平台公开 Beta 预发行例外；`--public` 仍阻断。这不是合规认证，不适用于其他版本，不标 stable/latest。详见[发布说明](docs/release.md)。
 
 ### 历史版本
 

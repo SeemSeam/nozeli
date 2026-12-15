@@ -1,12 +1,12 @@
 # 发布说明与发行边界
 
-当前版本基线：**`0.1.0-beta.12`**（Linux x64、macOS arm64、Windows x64 预发行候选）。基于 [Beta.11](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.11)（`9585a3f925c5c85c2ea197263d03c57b340c6628`）。本版修复任务对话调度和故障核查，改进模型目录、报告审阅和演示播放，详见[更新记录](../CHANGELOG.md)。公开状态以[目标发行页](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.12)为准。
+当前版本基线：**`0.1.0-beta.13`**（Linux x64、macOS arm64、Windows x64 预发行候选）。基于 [Beta.12](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.12)（`82a0454c4374aae36cbbba85f90d51ceca6dbc0d`）。本版统一项目搜索和文件操作，调整设置与帮助入口，修复预览相关重启错误，并为后续升级加入并行下载，详见[更新记录](../CHANGELOG.md)。公开状态以[目标发行页](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.13)为准。
 
 ## R3 授权与发行条件
 
-**分发审计状态：未完成。** SuperDoc/PPTist 对应源码、Git 对应源码及通告、私有 OMP 对应源码及 Bun 通告、Electron/Chromium 通告、PPTist 传递依赖、Pi 运行时来源与依赖闭包共六项均未签收（[清单](../apps/desktop/compliance-inventory.json)中仍为 `pending`）。`node tools/check-repository.mjs --public` 仍阻断。2026-12-15 用户获知六项缺口后，明确授权**仅 `v0.1.0-beta.12` 的上述三平台公开 Beta 预发行例外**。不沿用前版授权，不构成人工签收、合规认证、稳定版或 latest，也不授权其他版本。
+**分发审计状态：未完成。** SuperDoc/PPTist 对应源码、Git 对应源码及通告、私有 OMP 对应源码及 Bun 通告、Electron/Chromium 通告、PPTist 传递依赖、Pi 运行时来源与依赖闭包共六项均未签收（[清单](../apps/desktop/compliance-inventory.json)中仍为 `pending`）。`node tools/check-repository.mjs --public` 仍阻断。2026-12-15 用户获知六项缺口后，明确授权**仅 `v0.1.0-beta.13` 的上述三平台公开 Beta 预发行例外**。不沿用前版授权，不构成人工签收、合规认证、稳定版或 latest，也不授权其他版本。
 
-本版涉及工作区恢复、模型与草稿、文件写回和更新重启，须按风险专项验收。发布前须核对同一最终提交的必需 CI、三平台原生构建、实际解压程序启动／保存／正常退出／冷恢复，以及适用安装上的更新、启动失败回退、中断恢复与未保存输入保护。每个包的 `RELEASE.json` 须与版本、平台和 tag 提交一致，统一校验清单须覆盖三平台包、源码、Node 调试符号和各平台说明。草稿与公开附件须分别核验，旧包和历史结果不能替代。
+本版涉及文件写回、分片下载和更新重启，须按风险专项验收。发布前须核对同一最终提交的必需 CI、三平台原生构建、实际解压程序启动／保存／正常退出／冷恢复，以及适用安装上的更新、启动失败回退、中断恢复与未保存输入保护。每个包的 `RELEASE.json` 须与版本、平台和 tag 提交一致，统一校验清单须覆盖三平台包、源码、Node 调试符号和各平台说明。草稿与公开附件须分别核验，旧包和历史结果不能替代。
 
 ## R3 升级路径
 

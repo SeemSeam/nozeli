@@ -1,6 +1,8 @@
 # 当前状态与能力边界
 
-当前源码基线：`0.1.0-beta.12`（三平台 Beta 预发行候选），上一版为 [Beta.11](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.11)。以下说明源码能力，不代表同一最终提交的 CI、原生包或发布已经完成。公开状态以[发行页](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.12)为准。
+当前源码基线：`0.1.0-beta.13`（三平台 Beta 预发行候选），上一版为 [Beta.12](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.12)。以下说明源码能力，不代表同一最终提交的 CI、原生包或发布已经完成。公开状态以[发行页](https://github.com/SeemSeam/nozeli/releases/tag/v0.1.0-beta.13)为准。
+
+**文件与更新**：文件栏合并名称、路径、标签备注和正文搜索；快速打开仍按文件名和路径查找。安装本版后，更新包可按服务器能力并行或单流下载；安装前仍须完成整包校验。
 
 **任务恢复**：重启不会跳过已就绪的当前报告对话。前台模型失效时，原任务仍须有可用模型和有效线程。服务连接中断且执行效果未知时，不会自动重试；核查后再显式启动保留的队列。
 
