@@ -64,7 +64,7 @@ jobs:
         run: |
           $version = node -p 'require("./package.json").version'
           ./tools/run-windows-native-ci.ps1 -Journey Reading -Version $version -EvidenceParent "C:\nzr-$env:GITHUB_RUN_ID"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: windows-reading-${{ inputs.ref || github.sha }}
@@ -103,7 +103,7 @@ jobs:
           $sourceZip = "$env:RUNNER_TEMP/b10/$old.zip"
           [IO.Compression.ZipFile]::ExtractToDirectory($sourceZip, "$env:RUNNER_TEMP/wx", [Text.Encoding]::UTF8)
           ./tools/run-windows-native-ci.ps1 -Journey Update -Version $version -EvidenceParent "C:\nzu-$env:GITHUB_RUN_ID"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: windows-update-${{ inputs.ref || github.sha }}
@@ -113,7 +113,7 @@ jobs:
       - name: Record draft-only boundary
         run: |
           'Unsigned Windows candidate. Automatic installation requires a registered installation. WINDOWS-SMOKE.json covers the extracted runtimes only.' >> $env:GITHUB_STEP_SUMMARY
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-release-${{ inputs.ref || github.sha }}
           path: ${{ runner.temp }}/nozeli-windows-release/
